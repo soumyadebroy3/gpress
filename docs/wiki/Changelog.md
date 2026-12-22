@@ -1,9 +1,19 @@
 Every pull request merged into `main` (or into a branch that reached it), newest first, with its title as it stands on GitHub. Dates are UTC. What the recent ones give is on [Status and roadmap](Status-and-roadmap).
 
+## 2026-12-22
+
+| Pull request | Change |
+| --- | --- |
+| [#71](https://github.com/soumyadebroy3/gpress/pull/71) | Lossless output looks the same in MuPDF: the few-colours image step off by default |
+| [#69](https://github.com/soumyadebroy3/gpress/pull/69) | Hostile input: linear dictionaries, a time budget that holds at effort 40, /Encrypt in an /XRefStm stream |
+| [#70](https://github.com/soumyadebroy3/gpress/pull/70) | Command line: unknown flags refused, the output written whole or not at all |
+
 ## 2026-11-17
 
 | Pull request | Change |
 | --- | --- |
+| [#64](https://github.com/soumyadebroy3/gpress/pull/64) | Deep check's readers: Pillow 13.0.0 (12.3.0 is named in 43 advisories) |
+| [#63](https://github.com/soumyadebroy3/gpress/pull/63) | Wiki: #36 and #62 done |
 | [#36](https://github.com/soumyadebroy3/gpress/pull/36) | Deep check: a pull request's build and main's over the corpus, reported as one comment |
 
 ## 2026-11-16
