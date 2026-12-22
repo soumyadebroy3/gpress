@@ -310,13 +310,26 @@ fn what_the_tool_does_not_know_is_refused_and_nothing_is_written() {
         refused(&[&["optimize", "in.pdf", "out"], more].concat(), why);
     }
     refused(&["pack", "in.pdf", "out", "--target-size", "1k"], "pack has no flag --target-size");
+    refused(&["optimize", "in.pdf", "out", "--max-input", "9999", "--max-input", "10"], "--max-input is given twice");
     refused(&["deflate", "in.pdf", "out", "--fast", "13"], "--fast: 13 is more than 12");
+    // The library's own ranges.
+    for more in
+        [&["--threads", "65"][..], &["--time-budget", "0"], &["--rule", "lossy_min_saving=101", "--rule", "x=1"]]
+    {
+        let (code, _, said) = gpress_in(&dir, &[&["optimize", "in.pdf", "out"], more].concat());
+        assert!(code == Some(5) && !dir.join("out").exists(), "{more:?}: {code:?} {said}");
+    }
     // The ends of the ranges are in them.
     for more in [["--effort", "100"], ["--engine-effort", "0"], ["--jpeg-quality", "100"], ["--photo-ppi", "65535"]] {
         assert_eq!(gpress_in(&dir, &[&["optimize", "in.pdf", "out"], &more[..]].concat()).0, Some(0), "{more:?}");
     }
     let (code, said, _) = gpress_in(&dir, &["--help"]);
     assert!(code == Some(0) && said.starts_with("usage: gpress optimize IN OUT"), "{said}");
+    // Every flag the usage names is one the tool knows.
+    for f in said.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|f| f.starts_with("--")) {
+        let (_, _, said) = gpress_in(&dir, &["optimize", "none.pdf", "out", f, "1"]);
+        assert!(!said.contains("unknown flag"), "{said}");
+    }
     let version = format!("gpress {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(gpress_in(&dir, &["--version"]), (Some(0), version, String::new()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -335,22 +348,43 @@ fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
     assert_eq!(run("none/out.pdf").0, Some(2));
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt};
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
         let old = |name: &str, mode: u32| {
             std::fs::write(dir.join(name), &pdf).unwrap();
             std::fs::set_permissions(dir.join(name), PermissionsExt::from_mode(mode)).unwrap();
         };
         // Cut short by a limit on the size of a file, first as an error of the write and then as the signal that
-        // ends the run: what was there is still there.
-        old("in.pdf", 0o644);
-        for (trap, code, left) in [("trap '' XFSZ;", Some(2), 1), ("", None, 2)] {
-            let gpress = env!("CARGO_BIN_EXE_gpress");
-            let cut = format!("{trap} ulimit -f 1; exec '{gpress}' optimize in.pdf in.pdf --effort 0");
-            let r = Command::new("sh").current_dir(&dir).args(["-c", &cut]).output().unwrap();
-            assert_eq!(r.status.code(), code, "{}", String::from_utf8_lossy(&r.stderr));
-            assert!(std::fs::read(dir.join("in.pdf")).unwrap() == pdf);
-            assert_eq!(files(), left);
+        // ends the run (which leaves its new file): what was there is still there.
+        let mut cases = vec![("optimize", "in.pdf", pdf.clone())];
+        if cfg!(feature = "archive") {
+            cases.push(("pack", "in.pdf", pdf.clone()));
+            assert_eq!(gpress_in(&dir, &["pack", "in.pdf", "in.gpz"]).0, Some(0));
+            cases.push(("unpack", "in.gpz", std::fs::read(dir.join("in.gpz")).unwrap()));
         }
+        for (op, name, data) in &cases {
+            std::fs::write(dir.join(name), data).unwrap();
+            for (trap, code, left) in [("trap '' XFSZ;", Some(2), 0), ("", None, 1)] {
+                let before = files();
+                let gpress = env!("CARGO_BIN_EXE_gpress");
+                let cut = format!("{trap} ulimit -c 0; ulimit -f 1; exec '{gpress}' {op} {name} {name} --effort 0");
+                let r = Command::new("sh").current_dir(&dir).args(["-c", &cut]).output().unwrap();
+                assert_eq!(r.status.code(), code, "{op}: {}", String::from_utf8_lossy(&r.stderr));
+                assert!(std::fs::read(dir.join(name)).unwrap() == *data, "{op}");
+                assert_eq!(files(), before + left, "{op}");
+            }
+        }
+        old("in.pdf", 0o644);
+        // An empty file, which whoever made it may hold open to read the output, is that file still.
+        let mut held = std::fs::File::options().read(true).write(true).create_new(true).open(dir.join("held")).unwrap();
+        assert_eq!(run("held").0, Some(0));
+        let mut got = Vec::new();
+        std::io::Read::read_to_end(&mut held, &mut got).unwrap();
+        assert!(got == small);
+        // A pipe stays one.
+        let gpress = env!("CARGO_BIN_EXE_gpress");
+        let pipe = format!("mkfifo p; cat p > got & '{gpress}' optimize in.pdf p --effort 0; wait; test -p p");
+        assert!(Command::new("sh").current_dir(&dir).args(["-c", &pipe]).output().unwrap().status.success());
+        assert!(std::fs::read(dir.join("got")).unwrap() == small);
         // The mode is kept, a symbolic link stays one and what it names is written.
         old("out.pdf", 0o600);
         symlink("out.pdf", dir.join("link.pdf")).unwrap();
@@ -365,11 +399,16 @@ fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
         // A second name of the file sees the new content.
         std::fs::hard_link(dir.join("out.pdf"), dir.join("second.pdf")).unwrap();
         old("out.pdf", 0o644);
+        let before = files();
         assert_eq!(run("out.pdf").0, Some(0));
         assert!(std::fs::read(dir.join("second.pdf")).unwrap() == small);
-        // A device stays a device.
-        assert_eq!(run("/dev/null").0, Some(0));
-        assert!(std::fs::metadata("/dev/null").unwrap().file_type().is_char_device());
+        assert_eq!(files(), before);
+        // A file that is not to be written is not replaced (root may write any).
+        old("fixed.pdf", 0o444);
+        if std::fs::File::options().write(true).open(dir.join("fixed.pdf")).is_err() {
+            assert_eq!(run("fixed.pdf").0, Some(2));
+            assert!(std::fs::read(dir.join("fixed.pdf")).unwrap() == pdf);
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -379,7 +418,11 @@ fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_input_over_the_limit_is_never_held() {
-    let (dir, _) = folder("limit");
+    let (dir, pdf) = folder("limit");
+    // One of just the limit is taken.
+    let limit = pdf.len().to_string();
+    assert_eq!(gpress_in(&dir, &["optimize", "in.pdf", "out", "--effort", "0", "--max-input", &limit]).0, Some(0));
+    std::fs::remove_file(dir.join("out")).unwrap();
     std::fs::File::create(dir.join("huge.pdf")).unwrap().set_len(4 << 30).unwrap();
     for op in ["optimize", "pack", "unpack"] {
         for (name, size) in [("huge.pdf", 4u64 << 30), ("/dev/zero", 1001)] {

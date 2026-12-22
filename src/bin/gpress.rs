@@ -22,8 +22,9 @@
 //! engine's tuning values by its name, such as lossy_min_saving=20; several with commas between or the flag
 //! again; docs/reference.md, "Rules", lists them with their defaults and ranges, and a name that is no rule or
 //! a value outside the rule's range is an error, exit 5), --no-decrypt (archive), --no-existing. A value
-//! follows its flag after a space. A flag not listed here, a number outside its range or an argument too many is
-//! a usage error, and nothing is written. The output
+//! follows its flag after a space. Refused, with nothing written, are a flag not listed here, one given twice (but
+//! --rule), one of `only_for` with another command, an argument too many and a number outside its range (exit 2,
+//! or 5 where the library checks it); an option the command has no use for does nothing. The output
 //! never depends on the thread count or the time budget: a budget that runs out gives an error and no file. A
 //! file that keeps earlier saves (incremental updates) is written as its newest save alone; each dropped save
 //! is listed on standard error. OUT may be IN: a run cut short leaves what was there (see `save`).
@@ -50,7 +51,7 @@ use gpress::flate::{self, Options};
 use std::fs::{File, Metadata};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A usage or file error: exit 2.
 fn die(msg: &str) -> ! {
@@ -176,7 +177,7 @@ fn main() {
     let flag = |f: &str| args.iter().any(|a| a == f);
     let mut pos: Vec<&String> = Vec::new();
     let mut skip_next = false;
-    for a in &args {
+    for (i, a) in args.iter().enumerate() {
         if skip_next {
             skip_next = false;
             continue;
@@ -185,6 +186,7 @@ fn main() {
             match a.as_str() {
                 "--help" => return println!("{USAGE}"),
                 "--version" => return println!("gpress {}", env!("CARGO_PKG_VERSION")),
+                f if f != "--rule" && args[..i].contains(a) => die(&format!("{f} is given twice")),
                 f if WITH_VALUE.contains(&f) => skip_next = true,
                 f if SWITCHES.contains(&f) => {}
                 f if f.contains('=') => die(&format!("unknown flag {f} (a value follows its flag after a space)")),
@@ -712,37 +714,55 @@ fn read_input(path: &str, limit: usize) -> Vec<u8> {
 /// Writes `data` to `path` so that a run cut short leaves what was there: into a new file beside it, which then
 /// takes its place, or straight to `path` where that can't be (see `beside`; also a file mounted on its own).
 fn save(path: &str, data: &[u8]) -> std::io::Result<()> {
-    let old = std::fs::metadata(path).ok();
-    let Some((mut file, new, place)) = beside(Path::new(path), old.as_ref()) else {
+    use std::io::ErrorKind::{InvalidInput, QuotaExceeded, StorageFull, Unsupported};
+    let old = std::fs::symlink_metadata(path).ok();
+    let Some((file, new)) = beside(Path::new(path), old.as_ref()) else {
         return std::fs::write(path, data);
     };
-    // On the disk before it replaces anything: a power cut could else leave the name on an empty file.
-    let written = file.write_all(data).and_then(|()| if old.is_some() { file.sync_all() } else { Ok(()) });
+    // On the disk before it replaces anything: a power cut could else leave the name on an empty file. Some
+    // network drives have no such call.
+    let synced = || match file.sync_all() {
+        Err(e) if !matches!(e.kind(), Unsupported | InvalidInput) => Err(e),
+        _ => Ok(()),
+    };
+    let written = (&file).write_all(data).and_then(|()| if old.is_some() { synced() } else { Ok(()) });
     drop(file);
-    if written.is_ok() && std::fs::rename(&new, place).is_ok() {
+    if written.is_ok() && std::fs::rename(&new, path).is_ok() {
         return Ok(());
     }
     let _ = std::fs::remove_file(&new);
     match written {
         // On a full disk a file no larger than the old one still fits in its place; else the old one stays.
-        Err(e) if e.kind() != std::io::ErrorKind::StorageFull || old.is_none_or(|m| m.len() < data.len() as u64) => {
+        Err(e)
+            if !matches!(e.kind(), StorageFull | QuotaExceeded) || old.is_none_or(|m| m.len() < data.len() as u64) =>
+        {
             Err(e)
         }
         _ => std::fs::write(path, data),
     }
 }
 
-/// A new file in the folder of `path`, its name, and the name it is to take: `path`, or what that names as a
-/// symbolic link. None where it couldn't stand in for `old`, what is there: a device or a pipe, a file not to be
-/// written, one with a second name (a hard link) or another owner; or where the folder takes no new file.
-// shortcut: extended attributes and access lists of a replaced file are lost, copy them when someone needs them.
-fn beside(path: &Path, old: Option<&Metadata>) -> Option<(File, PathBuf, PathBuf)> {
-    let place = if path.is_symlink() { std::fs::canonicalize(path).ok()? } else { path.to_path_buf() };
-    if old.is_some_and(|m| !m.is_file() || File::options().write(true).open(path).is_err()) {
+/// A new file in the folder of `path`, and its name. None where it couldn't stand in for `old`, what is there: a
+/// link, a device or a pipe, an empty file (nothing to lose, and who made it may hold it open to read the output),
+/// one not to be written, one with a second name (a hard link) or another owner; or where the folder takes no new
+/// file.
+// shortcut: extended attributes and access lists of a replaced file are lost, and without its list a file can be open
+// to its group; copy them when someone needs them.
+fn beside(path: &Path, old: Option<&Metadata>) -> Option<(File, PathBuf)> {
+    if old.is_some_and(|m| !m.is_file() || m.len() == 0 || File::options().write(true).open(path).is_err()) {
         return None;
     }
-    let new = place.with_file_name(format!(".gpress-{}.tmp", std::process::id()));
-    let file = File::options().write(true).create_new(true).open(&new).ok()?;
+    // The time, because a run that was killed leaves its file, and in a container each run can be the same process.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let new = path.with_file_name(format!(".gpress-{}-{now}.tmp", std::process::id()));
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if old.is_some() {
+        // Nobody else's to open before it has the old one's mode.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let file = options.open(&new).ok()?;
     let stands_in = |old: &Metadata| {
         #[cfg(unix)]
         {
@@ -755,7 +775,7 @@ fn beside(path: &Path, old: Option<&Metadata>) -> Option<(File, PathBuf, PathBuf
         file.set_permissions(old.permissions()).is_ok()
     };
     if old.is_none_or(stands_in) {
-        return Some((file, new, place));
+        return Some((file, new));
     }
     let _ = std::fs::remove_file(&new);
     None
