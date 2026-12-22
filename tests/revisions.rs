@@ -458,6 +458,15 @@ fn a_hybrid_save_whose_stream_says_more_than_the_trailer_is_untouched() {
 }
 
 #[test]
+fn two_sections_that_name_one_xrefstm_are_untouched() {
+    let xs = hybrid_main(Pdf::new(), "").0.at[&11];
+    let (mut p, main) = hybrid_main(Pdf::new(), &format!(" /XRefStm {xs}"));
+    p.table(0, 0, &format!("/XRefStm {xs} /Prev {main} /Size 13 /Root 1 0 R"), None);
+    let why = "unreadable: BadXref(\"two sections with the same /XRefStm\")";
+    untouched_for(&p.d, why, &Options::effort(0));
+}
+
+#[test]
 fn a_table_with_rows_after_a_hybrid_save_is_a_revision() {
     // The second table has a row of its own (a new font 5) and otherwise looks like the empty one.
     let (mut p, main) = hybrid_main(Pdf::new(), "");

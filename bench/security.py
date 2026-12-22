@@ -498,7 +498,12 @@ def hostile_pdfs(cfg, dst):
         f'dictionary nested {n:,} deep')
     n = p['dict_keys']
     keys = b"".join(b"/K%x 0" % i for i in range(n))
-    doc(b"<<" + keys + b">>", 'wide_dict.pdf', f'dictionary of {n:,} keys')
+    # Its first keys name small dictionaries, which share its object streams.
+    small = {5 + i: b"<< /A %d >>" % i for i in range(n // 4)}
+    refs = b"".join(b"/R%x %d 0 R" % (i, i) for i in small)
+    add('wide_dict.pdf', make_pdf({1: b"<< /Type /Catalog /Pages 2 0 R /C 4 0 R >>", 2: PAGES, 3: PAGE,
+                                   4: b"<< /Type /Z" + refs + keys + b">>", **small}),
+        f'dictionary of {n:,} keys beside {len(small):,} small ones')
     add('wide_trailer.pdf', make_pdf({1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: PAGES, 3: PAGE}, extra_trailer=keys),
         f'trailer of {n:,} keys')
     doc(b"<< /Length 9999999999 >>\nstream\nabc\nendstream", 'length_overflow.pdf', '/Length 9,999,999,999 on a 3-byte stream')

@@ -964,6 +964,10 @@ fn repredict(
         ..flate::Options::quick_with(&opt.flate.rules)
     };
     let quick = flate::Options { shared: opt.flate.shared.as_ref().map(|sh| sh.without_store()), ..rank };
+    // Past the deadline the rewrite is given up, whatever comes back from here: nothing more is ranked.
+    if quick.deadline.passed() {
+        return None;
+    }
     let nrows = px.len() / row;
     let rows = predictor_sample(nrows, row, opt.effort, rules);
     let sampled = rows.as_ref().map_or(nrows, |r| r.iter().map(|&(a, b)| b - a).sum());
@@ -1377,7 +1381,8 @@ fn effort_plan(
 /// `object_stream_order`; else they stay in the order of their numbers).
 fn by_kind(packable: &mut [(u32, &Obj)], rules: &RewriteRules) {
     if rules.at(R::object_stream_order) == 0 {
-        packable.sort_by(|a, b| kind_key(a.1).cmp(&kind_key(b.1)).then(a.0.cmp(&b.0)));
+        // Each key is made once: it takes a look at every key of the object's dictionary.
+        packable.sort_by_cached_key(|&(n, o)| (kind_key(o), n));
     }
 }
 
@@ -2568,9 +2573,9 @@ mod effort_tests {
 
     #[test]
     fn out_of_time_no_predictor_is_ranked() {
-        // The ranking encodes the whole image once for each candidate at effort 100. Once the deadline has passed
-        // every one of them goes out stored, so none beats the plain samples; the rewrite is given up afterwards. The
-        // winner would go out stored as well, so the size it has to beat is one that a stored stream beats.
+        // The ranking filters and encodes the whole image once for each candidate at effort 100. Once the deadline
+        // has passed it does neither, for plain samples and for samples stored with a predictor; the rewrite is
+        // given up afterwards. The size to beat is one that a stored stream beats, so None says nothing was ranked.
         let resolve = |o: &Obj| Some(o.clone());
         let px: Vec<u8> = (0..256 * 256).map(|i| ((i % 256) * 3 + (i / 256) * 5) as u8).collect();
         let mut s = flate_stream(&px, &[]);
@@ -2581,9 +2586,12 @@ mod effort_tests {
         s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
         for e in [0u8, 50, 100] {
             let mut opt = Options::effort(e);
-            assert!(repredict(&s, &px, s.data.len(), None, &opt, &resolve).is_some(), "effort {e}");
+            let (d, _) = repredict(&s, &px, s.data.len(), None, &opt, &resolve).expect("a predictor");
             opt.flate.deadline = Deadline::after(std::time::Duration::ZERO);
             assert!(repredict(&s, &px, usize::MAX / 2, None, &opt, &resolve).is_none(), "effort {e}");
+            let up = images::png_filter(&px, 256, 1, images::Choice::Fixed(2));
+            let parms = d.get(b"DecodeParms").and_then(Obj::as_dict);
+            assert!(repredict(&s, &up, usize::MAX / 2, parms, &opt, &resolve).is_none(), "effort {e}");
         }
     }
 
