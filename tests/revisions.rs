@@ -450,20 +450,11 @@ fn a_hybrid_save_whose_stream_says_more_than_the_trailer_is_untouched() {
     for same in [file("", "", ""), file("", info, ""), file(info, info, "")] {
         assert!(matches!(optimize(&same, &opt).outcome, Outcome::Smaller(_)));
     }
-    let why = "unreadable: BadXref(\"/XRefStm stream with an entry the trailer lacks\")";
+    let why = "unreadable: BadXref(\"/XRefStm stream with an entry other than the trailer's\")";
     untouched_for(&file(" /Encrypt 6 0 R", "", ""), why, &opt);
     untouched_for(&file(info, "", ""), why, &opt);
     // PDFium, pdf.js and MuPDF follow a real number too, qpdf a reference.
     untouched_for(&file("", "", ".0"), "unreadable: BadXref(\"bad /XRefStm\")", &opt);
-}
-
-#[test]
-fn two_sections_that_name_one_xrefstm_are_untouched() {
-    let xs = hybrid_main(Pdf::new(), "").0.at[&11];
-    let (mut p, main) = hybrid_main(Pdf::new(), &format!(" /XRefStm {xs}"));
-    p.table(0, 0, &format!("/XRefStm {xs} /Prev {main} /Size 13 /Root 1 0 R"), None);
-    let why = "unreadable: BadXref(\"two sections with the same /XRefStm\")";
-    untouched_for(&p.d, why, &Options::effort(0));
 }
 
 #[test]

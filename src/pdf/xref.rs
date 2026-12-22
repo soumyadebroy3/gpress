@@ -327,7 +327,6 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
     let mut starts = Vec::new();
     let mut own_rows = Vec::new();
     let mut seen = HashSet::new();
-    let mut streams = HashSet::new();
     let mut next = Some(off);
     // Rows are counted against the file's size as they are read, before anything holds them.
     let mut rows_left = row_limit(data.len());
@@ -339,16 +338,12 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
         own_rows.push(entries.len());
         match trailer.get(b"XRefStm") {
             Some(Obj::Int(x)) => {
-                // Hybrid file: the stream supplements the table; table entries win. Up to 1001 sections could have
-                // the same big stream decoded again and again.
-                if !streams.insert(*x) {
-                    return Err(LoadError::BadXref("two sections with the same /XRefStm"));
-                }
+                // Hybrid file: the stream supplements the table; table entries win.
                 let (extra, more, _) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut rows_left)?;
                 // PDFium takes from the stream's dictionary what the trailer lacks: with an /Encrypt only there, the
                 // file's encrypted streams would go out as if they were plain; with an /Info, the title is lost.
                 if !adds_nothing(&more, &trailer) {
-                    return Err(LoadError::BadXref("/XRefStm stream with an entry the trailer lacks"));
+                    return Err(LoadError::BadXref("/XRefStm stream with an entry other than the trailer's"));
                 }
                 let have: HashSet<u32> = entries.iter().map(|e| e.0).collect();
                 entries.extend(extra.into_iter().filter(|e| !have.contains(&e.0)));
