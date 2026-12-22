@@ -191,7 +191,7 @@ strongest setting. The output is the same for any thread count.
 | the input | | 130,469,001 | 22,715,581 | |
 | 0 (`--quick`) | lossless | 107,844,127 (82.7%) | 20,900,345 (92.0%) | The fast path: our fast Flate encoder and the cheap steps. |
 | 20 | lossless | 106,584,006 (81.7%) | 20,585,352 (90.6%) | The strong encoder's first step. |
-| 40 (default) | lossless | 106,271,714 (81.5%) | 20,510,831 (90.3%) | The smallest lossless output: everything the engine knows how to do. |
+| 40 (default) | lossless | 106,271,714 (81.5%) | 20,510,831 (90.3%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
 | 60 | lossy | 104,700,020 (80.2%) | 16,452,996 (72.4%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
 | 80 | lossy | 104,182,079 (79.9%) | 15,935,055 (70.2%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
 | 100 | lossy | 104,148,804 (79.8%) | 15,795,073 (69.5%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |

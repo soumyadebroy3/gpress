@@ -66,7 +66,8 @@ pub const MAX_STORE_BUDGET: usize = crate::flate::deflate::MAX_STORE_BUDGET;
 /// How much to do, 0 to 100 in steps of 20. A value in between counts as the step below it (59 is 40).
 ///
 /// 0, 20 and 40 are lossless: every object's value is kept. 0 is the fast path, 20 the strong encoder's first
-/// step, and 40 (the default) the smallest lossless output: everything the engine knows how to do.
+/// step, and 40 (the default) the smallest lossless output: everything the engine knows how to do but the few-colours
+/// step ([`Options::palette`]).
 ///
 /// 60, 80 and 100 are lossy: the work of 40, after a step that changes images only. At 60 an image shown at
 /// 375 pixels per inch or more (5/4 of 300) is resampled down to 300, and a photo that is resampled, or stored without
