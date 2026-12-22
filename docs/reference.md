@@ -553,7 +553,7 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_predictor_sample_60` | 524,288 | 0 | 1,099,511,627,776 | The same at engine levels 60 to 79. |
 | `rewrite_predictor_sample_80` | 1,048,576 | 0 | 1,099,511,627,776 | The same at engine levels 80 to 99. |
 | `rewrite_predictor_rank_level` | 7 | 0 | 12 | The fast encoder's level the predictors are ranked with on the fast path (0: the strong encoder's quick settings, as from engine level 20). |
-| `rewrite_full_rank_level` | 10 | 0 | 12 | From `rewrite_full_from` on, where the predictors are ranked on the whole image: the fast encoder's level they are ranked with (0: the strong encoder's quick settings, as before). |
+| `rewrite_full_rank_level` | 10 | 0 | 12 | From `rewrite_full_from` on, where the predictors are ranked on the whole image: the fast encoder's level they are ranked with (0: the strong encoder's quick settings, as before). On the fast path `rewrite_predictor_rank_level` decides, also where `rewrite_full_from` is lowered into it. |
 | `rewrite_stored_rank_margin` | 10 | 0 | 101 | From `rewrite_full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only when the ranking puts it at most this percent above the winner (101: always, as before). |
 | `rewrite_rank_together` | 8,388,608 | 0 | 8,388,608 | Predictor candidates whose input is up to this size are ranked side by side, bigger ones one after another. Speed and memory only. |
 | `rewrite_object_streams` | 1 | 0 | 1 | Small objects are packed into object streams (1) or written one by one (0). |

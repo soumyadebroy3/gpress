@@ -647,6 +647,10 @@ fn reencode(
     let searched = rest.is_empty() && data.len() <= opt.rewrite_rules.size(R::max_predictor_image);
     let estimate = opt.flate.fast > 0 && (opt.effort as u64) < opt.rewrite_rules.at(R::trial_predictors_from);
     let ranked = if searched && !estimate { rank(s, &data, carried.as_ref(), opt, resolve) } else { None };
+    // Out of time, nothing more is encoded: the rewrite is given up (the ranking stops at the deadline too).
+    if searched && !estimate && opt.flate.deadline.passed() {
+        return None;
+    }
     let skip_stored = ranked.as_ref().is_some_and(|r| r.stored_loses);
     // The length of our Flate over `data` as it is, once made (repredict() compares with it).
     let mut flate_len = None;
@@ -1074,7 +1078,8 @@ fn repredict(
     let dict_len = |parms: &Option<Dict>| to_bytes(&Obj::Dict(dict_with(parms))).len();
     let z = flate::deflate_zlib(&bytes, &opt.flate);
     // Without a predictor before, `data` is the plain samples: a predictor that saves fewer bytes than its
-    // parameters take is not kept.
+    // parameters take is not kept. When the ranking left the plain samples' full encode out (`stored_rank_margin`)
+    // there is nothing to weigh it against, and the winner stands alone: that is the size the rule trades.
     if let Some(flate_len) = flate_len {
         if parms.is_some() && carried.is_none() && z.len() + dict_len(&parms) >= flate_len + dict_len(&None) {
             return None;
@@ -3120,6 +3125,60 @@ mod effort_tests {
         let (d_all, z_all, encodes_all) = encode(100, 101);
         assert!(d_all == d && z_all == z && encodes_all == 2);
         assert_eq!(encode(50, 10).2, 2);
+        // Out of time, nothing is encoded after the ranking either (the rewrite is given up).
+        let store = flate::deflate::Shared::with_store(par::Pool::new(1), 1 << 20);
+        let late = Options {
+            flate: flate::Options {
+                shared: Some(store.clone()),
+                deadline: Deadline::after(std::time::Duration::ZERO),
+                ..flate::Options::quick()
+            },
+            jbig2: false,
+            palette: false,
+            ..Options::effort(100)
+        };
+        assert!(reencode(&s, &late, &resolve, &mut None).is_none());
+        assert_eq!(store.stats().computed, 0);
+    }
+
+    #[test]
+    fn the_stored_form_loses_only_by_more_than_the_margin_and_never_as_the_winner() {
+        // A noisy gradient stored plainly loses the ranking to a predictor by less than double: it loses at
+        // margin 0, not at 100, and not at any margin above one where it does not lose.
+        let resolve = |o: &Obj| Some(o.clone());
+        let mut x = 1u32;
+        let px: Vec<u8> = (0..128 * 128u32)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                ((i % 128) * 2 + i / 128 + (x >> 27)) as u8
+            })
+            .collect();
+        let mut s = flate_stream(&px, &[]);
+        for (k, v) in [(&b"Width"[..], 128), (b"Height", 128), (b"BitsPerComponent", 8)] {
+            s.dict.set(k, Obj::Int(v));
+        }
+        s.dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        let opt = |margin: u64| {
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("stored_rank_margin", margin));
+            Options { jbig2: false, palette: false, rewrite_rules: Arc::new(rules), ..Options::effort(100) }
+        };
+        let loses = |data: &[u8], carried: Option<&Dict>, margin: u64| {
+            rank(&s, data, carried, &opt(margin), &resolve).expect("ranked").stored_loses
+        };
+        let by_margin: Vec<bool> = (0..=100).map(|m| loses(&px, None, m)).collect();
+        assert!(by_margin[0] && !by_margin[100], "{by_margin:?}");
+        assert!(by_margin.windows(2).all(|w| w[0] || !w[1]), "{by_margin:?}");
+        // Stored as the winner's own bytes, under parameters that take more room than ours, it never loses: its
+        // full encode is the winner's.
+        let how = rank(&s, &px, None, &opt(0), &resolve).and_then(|r| r.winner).expect("a predictor wins");
+        let (d, _) = ranked_winner(&s, &px, s.data.len(), None, &opt(0), &resolve).expect("a predictor");
+        let mut parms = d.get(b"DecodeParms").and_then(Obj::as_dict).expect("parameters").clone();
+        parms.set(b"EarlyChange", Obj::Int(1));
+        assert!(!loses(&images::png_filter(&px, 128, 1, how), Some(&parms), 0));
     }
 
     #[test]
