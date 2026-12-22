@@ -430,6 +430,34 @@ fn one_hybrid_save_with_an_empty_last_table_is_rewritten_with_every_object() {
 }
 
 #[test]
+fn a_hybrid_save_whose_stream_says_more_than_the_trailer_is_untouched() {
+    // PDFium takes from the /XRefStm stream's dictionary what the trailer lacks: with an /Encrypt there alone, what
+    // is encrypted would go out as if it were plain, and with an /Info, the document would lose its title.
+    let file = |stream_more: &str, trailer_more: &str, point: &str| {
+        let mut p = Pdf::new();
+        page(&mut p, "ONE SAVE");
+        p.obj(6, b"<< /Filter /Standard /V 1 /R 2 /O <00> /U <00> /P -4 >>");
+        p.obj(7, b"<< /Title (T) >>");
+        p.obj(11, &stream(&format!("/Type /XRef /Size 12 /Index [0 1] /W [1 2 1]{stream_more}"), &[0; 4]));
+        let xs = p.at[&11];
+        let main = p.table_of(&[(0, 8), (11, 1)], &format!("/Size 12 /Root 1 0 R{trailer_more}"), None);
+        let tail = format!("/XRefStm {xs}{point} /Prev {main} /Size 12 /Root 1 0 R{trailer_more}");
+        p.table(0, 0, &tail, None);
+        p.d
+    };
+    let opt = Options::effort(0);
+    let info = " /Info 7 0 R";
+    for same in [file("", "", ""), file("", info, ""), file(info, info, "")] {
+        assert!(matches!(optimize(&same, &opt).outcome, Outcome::Smaller(_)));
+    }
+    let why = "unreadable: BadXref(\"/XRefStm stream with an entry other than the trailer's\")";
+    untouched_for(&file(" /Encrypt 6 0 R", "", ""), why, &opt);
+    untouched_for(&file(info, "", ""), why, &opt);
+    // PDFium, pdf.js and MuPDF follow a real number too, qpdf a reference.
+    untouched_for(&file("", "", ".0"), "unreadable: BadXref(\"bad /XRefStm\")", &opt);
+}
+
+#[test]
 fn a_table_with_rows_after_a_hybrid_save_is_a_revision() {
     // The second table has a row of its own (a new font 5) and otherwise looks like the empty one.
     let (mut p, main) = hybrid_main(Pdf::new(), "");

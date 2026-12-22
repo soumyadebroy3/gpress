@@ -960,9 +960,14 @@ fn repredict(
     let level = rules.at(R::predictor_rank_level) as u8;
     let rank = flate::Options {
         fast: if opt.flate.fast > 0 { level } else { 0 },
+        deadline: opt.flate.deadline,
         ..flate::Options::quick_with(&opt.flate.rules)
     };
     let quick = flate::Options { shared: opt.flate.shared.as_ref().map(|sh| sh.without_store()), ..rank };
+    // Past the deadline the rewrite is given up, whatever comes back from here: nothing more is ranked.
+    if quick.deadline.passed() {
+        return None;
+    }
     let nrows = px.len() / row;
     let rows = predictor_sample(nrows, row, opt.effort, rules);
     let sampled = rows.as_ref().map_or(nrows, |r| r.iter().map(|&(a, b)| b - a).sum());
@@ -1376,7 +1381,8 @@ fn effort_plan(
 /// `object_stream_order`; else they stay in the order of their numbers).
 fn by_kind(packable: &mut [(u32, &Obj)], rules: &RewriteRules) {
     if rules.at(R::object_stream_order) == 0 {
-        packable.sort_by(|a, b| kind_key(a.1).cmp(&kind_key(b.1)).then(a.0.cmp(&b.0)));
+        // Each key is made once: it takes a look at every key of the object's dictionary.
+        packable.sort_by_cached_key(|&(n, o)| (kind_key(o), n));
     }
 }
 
@@ -1857,12 +1863,9 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
     xd.set(b"Type", Obj::Name(b"XRef".to_vec()));
     xd.set(b"Size", Obj::Int(size as i64));
     xd.set(b"W", Obj::Array(vec![Obj::Int(1), Obj::Int(w1 as i64), Obj::Int(w2 as i64)]));
-    // Every trailer entry that isn't about the old cross-reference structure carries over.
-    for (k, v) in &doc.trailer.0 {
-        if !xref::STRUCTURAL.contains(&k.as_slice()) {
-            xd.set(k, v.clone());
-        }
-    }
+    // Every trailer entry that isn't about the old cross-reference structure carries over: none is in `xd` yet, and
+    // the parser refuses a repeated key.
+    xd.0.extend(doc.trailer.0.iter().filter(|(k, _)| !xref::STRUCTURAL.contains(&k.as_slice())).cloned());
     let structure = |more| structure_flate(opt, objstm_bytes + more, input.len());
     write_xref(&mut out, xn, xd, (&rows, 1 + w1 + w2), &structure, pool, &opt.rewrite_rules)?;
 
@@ -2109,10 +2112,8 @@ fn self_check(
     if !same_crypt {
         return Err("self-check: encryption differs".into());
     }
-    for (k, v) in &trailer.0 {
-        if !xref::STRUCTURAL.contains(&k.as_slice()) && doc2.trailer.get(k) != Some(v) {
-            return Err("self-check: trailer differs".into());
-        }
+    if !xref::adds_nothing(trailer, &doc2.trailer) {
+        return Err("self-check: trailer differs".into());
     }
     let objs2 = load_reachable(&doc2)?;
     let a: BTreeSet<u32> = objs.keys().copied().collect();
@@ -2567,6 +2568,30 @@ mod effort_tests {
             let gone = Options { deadline: Deadline::after(std::time::Duration::ZERO), ..Options::effort(e) };
             assert!(gone.deadline.passed());
             assert!(effort_plan(&streams, &[0], &gone, 1000, None)[0].is_none(), "effort {e}");
+        }
+    }
+
+    #[test]
+    fn out_of_time_no_predictor_is_ranked() {
+        // The ranking filters and encodes the whole image once for each candidate at effort 100. Once the deadline
+        // has passed it does neither, for plain samples and for samples stored with a predictor; the rewrite is
+        // given up afterwards. The size to beat is one that a stored stream beats, so None says nothing was ranked.
+        let resolve = |o: &Obj| Some(o.clone());
+        let px: Vec<u8> = (0..256 * 256).map(|i| ((i % 256) * 3 + (i / 256) * 5) as u8).collect();
+        let mut s = flate_stream(&px, &[]);
+        for (k, v) in [(&b"Width"[..], 256), (b"Height", 256), (b"BitsPerComponent", 8)] {
+            s.dict.set(k, Obj::Int(v));
+        }
+        s.dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        for e in [0u8, 50, 100] {
+            let mut opt = Options::effort(e);
+            let (d, _) = repredict(&s, &px, s.data.len(), None, &opt, &resolve).expect("a predictor");
+            opt.flate.deadline = Deadline::after(std::time::Duration::ZERO);
+            assert!(repredict(&s, &px, usize::MAX / 2, None, &opt, &resolve).is_none(), "effort {e}");
+            let up = images::png_filter(&px, 256, 1, images::Choice::Fixed(2));
+            let parms = d.get(b"DecodeParms").and_then(Obj::as_dict);
+            assert!(repredict(&s, &up, usize::MAX / 2, parms, &opt, &resolve).is_none(), "effort {e}");
         }
     }
 

@@ -197,8 +197,8 @@ pub const STRUCTURAL: [&[u8]; 9] =
     [b"Size", b"Prev", b"XRefStm", b"Index", b"W", b"Type", b"Filter", b"DecodeParms", b"Length"];
 
 /// Whether trailer `a` says nothing about the document that `b` doesn't say too: some readers fill in what the
-/// newest trailer lacks from older ones.
-fn adds_nothing(a: &Dict, b: &Dict) -> bool {
+/// newest trailer lacks from older ones, or from a hybrid file's /XRefStm stream.
+pub fn adds_nothing(a: &Dict, b: &Dict) -> bool {
     let b: HashMap<&[u8], &Obj> = b.0.iter().map(|(k, v)| (k.as_slice(), v)).collect();
     a.0.iter().all(|(k, v)| STRUCTURAL.contains(&k.as_slice()) || b.get(k.as_slice()) == Some(&v))
 }
@@ -336,11 +336,21 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
         }
         let (mut entries, trailer, _) = read_section(data, off, &mut rows_left)?;
         own_rows.push(entries.len());
-        if let Some(Obj::Int(x)) = trailer.get(b"XRefStm") {
-            // Hybrid file: the stream supplements the table; table entries win.
-            let (extra, ..) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut rows_left)?;
-            let have: HashSet<u32> = entries.iter().map(|e| e.0).collect();
-            entries.extend(extra.into_iter().filter(|e| !have.contains(&e.0)));
+        match trailer.get(b"XRefStm") {
+            Some(Obj::Int(x)) => {
+                // Hybrid file: the stream supplements the table; table entries win.
+                let (extra, more, _) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut rows_left)?;
+                // PDFium takes from the stream's dictionary what the trailer lacks: with an /Encrypt only there, the
+                // file's encrypted streams would go out as if they were plain; with an /Info, the title is lost.
+                if !adds_nothing(&more, &trailer) {
+                    return Err(LoadError::BadXref("/XRefStm stream with an entry other than the trailer's"));
+                }
+                let have: HashSet<u32> = entries.iter().map(|e| e.0).collect();
+                entries.extend(extra.into_iter().filter(|e| !have.contains(&e.0)));
+            }
+            None => {}
+            // Readers disagree on whether to follow a real number or a reference.
+            _ => return Err(LoadError::BadXref("bad /XRefStm")),
         }
         next = match trailer.get(b"Prev") {
             Some(Obj::Int(p)) if *p >= 0 => Some(usize::try_from(*p).unwrap_or(usize::MAX)),
