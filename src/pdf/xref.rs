@@ -197,8 +197,8 @@ pub const STRUCTURAL: [&[u8]; 9] =
     [b"Size", b"Prev", b"XRefStm", b"Index", b"W", b"Type", b"Filter", b"DecodeParms", b"Length"];
 
 /// Whether trailer `a` says nothing about the document that `b` doesn't say too: some readers fill in what the
-/// newest trailer lacks from older ones.
-fn adds_nothing(a: &Dict, b: &Dict) -> bool {
+/// newest trailer lacks from older ones, or from a hybrid file's /XRefStm stream.
+pub fn adds_nothing(a: &Dict, b: &Dict) -> bool {
     let b: HashMap<&[u8], &Obj> = b.0.iter().map(|(k, v)| (k.as_slice(), v)).collect();
     a.0.iter().all(|(k, v)| STRUCTURAL.contains(&k.as_slice()) || b.get(k.as_slice()) == Some(&v))
 }
@@ -340,10 +340,10 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
             Some(Obj::Int(x)) => {
                 // Hybrid file: the stream supplements the table; table entries win.
                 let (extra, more, _) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut rows_left)?;
-                // PDFium takes from the stream's dictionary what the trailer lacks: read from the trailer alone,
-                // such a file is not encrypted, and its encrypted streams would go out as if they were plain.
-                if more.has(b"Encrypt") && more.get(b"Encrypt") != trailer.get(b"Encrypt") {
-                    return Err(LoadError::BadXref("/XRefStm stream with an /Encrypt the trailer lacks"));
+                // PDFium takes from the stream's dictionary what the trailer lacks: with an /Encrypt only there, the
+                // file's encrypted streams would go out as if they were plain; with an /Info, the title is lost.
+                if !adds_nothing(&more, &trailer) {
+                    return Err(LoadError::BadXref("/XRefStm stream with an entry the trailer lacks"));
                 }
                 let have: HashSet<u32> = entries.iter().map(|e| e.0).collect();
                 entries.extend(extra.into_iter().filter(|e| !have.contains(&e.0)));

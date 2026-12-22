@@ -1858,12 +1858,9 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
     xd.set(b"Type", Obj::Name(b"XRef".to_vec()));
     xd.set(b"Size", Obj::Int(size as i64));
     xd.set(b"W", Obj::Array(vec![Obj::Int(1), Obj::Int(w1 as i64), Obj::Int(w2 as i64)]));
-    // Every trailer entry that isn't about the old cross-reference structure carries over.
-    for (k, v) in &doc.trailer.0 {
-        if !xref::STRUCTURAL.contains(&k.as_slice()) {
-            xd.set(k, v.clone());
-        }
-    }
+    // Every trailer entry that isn't about the old cross-reference structure carries over: none is in `xd` yet, and
+    // the parser refuses a repeated key.
+    xd.0.extend(doc.trailer.0.iter().filter(|(k, _)| !xref::STRUCTURAL.contains(&k.as_slice())).cloned());
     let structure = |more| structure_flate(opt, objstm_bytes + more, input.len());
     write_xref(&mut out, xn, xd, (&rows, 1 + w1 + w2), &structure, pool, &opt.rewrite_rules)?;
 
@@ -2110,10 +2107,8 @@ fn self_check(
     if !same_crypt {
         return Err("self-check: encryption differs".into());
     }
-    for (k, v) in &trailer.0 {
-        if !xref::STRUCTURAL.contains(&k.as_slice()) && doc2.trailer.get(k) != Some(v) {
-            return Err("self-check: trailer differs".into());
-        }
+    if !xref::adds_nothing(trailer, &doc2.trailer) {
+        return Err("self-check: trailer differs".into());
     }
     let objs2 = load_reachable(&doc2)?;
     let a: BTreeSet<u32> = objs.keys().copied().collect();
@@ -2574,7 +2569,8 @@ mod effort_tests {
     #[test]
     fn out_of_time_no_predictor_is_ranked() {
         // The ranking encodes the whole image once for each candidate at effort 100. Once the deadline has passed
-        // every one of them goes out stored, so none beats the plain samples; the rewrite is given up afterwards.
+        // every one of them goes out stored, so none beats the plain samples; the rewrite is given up afterwards. The
+        // winner would go out stored as well, so the size it has to beat is one that a stored stream beats.
         let resolve = |o: &Obj| Some(o.clone());
         let px: Vec<u8> = (0..256 * 256).map(|i| ((i % 256) * 3 + (i / 256) * 5) as u8).collect();
         let mut s = flate_stream(&px, &[]);
@@ -2587,7 +2583,7 @@ mod effort_tests {
             let mut opt = Options::effort(e);
             assert!(repredict(&s, &px, s.data.len(), None, &opt, &resolve).is_some(), "effort {e}");
             opt.flate.deadline = Deadline::after(std::time::Duration::ZERO);
-            assert!(repredict(&s, &px, s.data.len(), None, &opt, &resolve).is_none(), "effort {e}");
+            assert!(repredict(&s, &px, usize::MAX / 2, None, &opt, &resolve).is_none(), "effort {e}");
         }
     }
 

@@ -430,24 +430,31 @@ fn one_hybrid_save_with_an_empty_last_table_is_rewritten_with_every_object() {
 }
 
 #[test]
-fn a_hybrid_save_whose_stream_alone_names_the_encryption_is_untouched() {
-    // PDFium takes the /Encrypt of the /XRefStm stream's dictionary; read from the trailer alone, the file is not
-    // encrypted, and what is encrypted in it would go out as if it were plain.
-    let file = |more: &str, point: &str| {
+fn a_hybrid_save_whose_stream_says_more_than_the_trailer_is_untouched() {
+    // PDFium takes from the /XRefStm stream's dictionary what the trailer lacks: with an /Encrypt there alone, what
+    // is encrypted would go out as if it were plain, and with an /Info, the document would lose its title.
+    let file = |stream_more: &str, trailer_more: &str, point: &str| {
         let mut p = Pdf::new();
         page(&mut p, "ONE SAVE");
         p.obj(6, b"<< /Filter /Standard /V 1 /R 2 /O <00> /U <00> /P -4 >>");
-        p.obj(11, &stream(&format!("/Type /XRef /Size 12 /Index [5 1] /W [1 2 1]{more}"), &[1, 0, 0, 0]));
+        p.obj(7, b"<< /Title (T) >>");
+        p.obj(11, &stream(&format!("/Type /XRef /Size 12 /Index [0 1] /W [1 2 1]{stream_more}"), &[0; 4]));
         let xs = p.at[&11];
-        p.table_of(&[(0, 7), (11, 1)], &format!("/Size 12 /Root 1 0 R /XRefStm {xs}{point}"), None);
+        let main = p.table_of(&[(0, 8), (11, 1)], &format!("/Size 12 /Root 1 0 R{trailer_more}"), None);
+        let tail = format!("/XRefStm {xs}{point} /Prev {main} /Size 12 /Root 1 0 R{trailer_more}");
+        p.table(0, 0, &tail, None);
         p.d
     };
     let opt = Options::effort(0);
-    assert!(matches!(optimize(&file("", ""), &opt).outcome, Outcome::Smaller(_)));
-    let why = "unreadable: BadXref(\"/XRefStm stream with an /Encrypt the trailer lacks\")";
-    untouched_for(&file(" /Encrypt 6 0 R", ""), why, &opt);
+    let info = " /Info 7 0 R";
+    for same in [file("", "", ""), file("", info, ""), file(info, info, "")] {
+        assert!(matches!(optimize(&same, &opt).outcome, Outcome::Smaller(_)));
+    }
+    let why = "unreadable: BadXref(\"/XRefStm stream with an entry the trailer lacks\")";
+    untouched_for(&file(" /Encrypt 6 0 R", "", ""), why, &opt);
+    untouched_for(&file(info, "", ""), why, &opt);
     // PDFium, pdf.js and MuPDF follow a real number too, qpdf a reference.
-    untouched_for(&file(" /Encrypt 6 0 R", ".0"), "unreadable: BadXref(\"bad /XRefStm\")", &opt);
+    untouched_for(&file("", "", ".0"), "unreadable: BadXref(\"bad /XRefStm\")", &opt);
 }
 
 #[test]
