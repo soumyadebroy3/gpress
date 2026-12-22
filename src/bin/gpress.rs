@@ -744,10 +744,10 @@ fn save(path: &str, data: &[u8]) -> std::io::Result<()> {
 
 /// A new file in the folder of `path`, and its name. None where it couldn't stand in for `old`, what is there: a
 /// link, a device or a pipe, an empty file (nothing to lose, and who made it may hold it open to read the output),
-/// one not to be written, one with a second name (a hard link) or another owner; or where the folder takes no new
-/// file.
+/// one not to be written, one with a second name (a hard link) or another owner or group; or where the folder takes
+/// no new file.
 // shortcut: extended attributes and access lists of a replaced file are lost, and without its list a file can be open
-// to its group; copy them when someone needs them.
+// to its group, or to those the folder's default list names; copy them when someone needs them.
 fn beside(path: &Path, old: Option<&Metadata>) -> Option<(File, PathBuf)> {
     if old.is_some_and(|m| !m.is_file() || m.len() == 0 || File::options().write(true).open(path).is_err()) {
         return None;
