@@ -458,11 +458,18 @@ fn case(rule: &str, value: u64, effort: u8, doc: Doc, with: &'static [(&'static 
 /// at the same time, and where a new stream is compared with the old one.
 const NEVER_SEEN: [&str; 2] = ["rank_together", "job_check_ratio"];
 
-/// Rules with a test of their own: two below, and the JPEG's second pass in src/pdf/rewrite.rs (it changes a
+/// Rules with a test of their own: three below, and in src/pdf/rewrite.rs the JPEG's second pass (it changes a
 /// file only when a JPEG's original bytes suit Flate better than its new ones, which no small JPEG made here
-/// does, so its decision is tested where it is made).
-const TESTED_APART: [&str; 4] =
-    ["xref_predictor", "predictor_rank_level", "jpeg_second_pass_flate_gain", "jpeg_second_pass_table_gain"];
+/// does, so its decision is tested where it is made) and `stored_rank_margin` (it leaves out an encode that
+/// loses by its margin, so it changes a file only when the ranking misjudges, which is tested where it decides).
+const TESTED_APART: [&str; 6] = [
+    "xref_predictor",
+    "predictor_rank_level",
+    "full_rank_level",
+    "stored_rank_margin",
+    "jpeg_second_pass_flate_gain",
+    "jpeg_second_pass_table_gain",
+];
 
 #[test]
 fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
@@ -648,4 +655,19 @@ fn the_ranking_level_decides_between_predictors_that_are_close() {
         out(1) != out(7)
     });
     assert!(differs, "no width at which the ranking level changes the predictor");
+}
+
+#[test]
+fn the_full_ranking_level_decides_between_predictors_that_are_close() {
+    // The same at engine level 100, where the candidates are ranked on the whole image with `full_rank_level`
+    // (0: the strong encoder's quick settings).
+    let differs = (0..32).any(|walk| {
+        let doc = image_doc(128, &text_and_walk(walk));
+        let out = |level: u64| {
+            let what = format!("full_rank_level={level}, {walk} samples");
+            checked(&doc, &with_rules(100, &[("full_rank_level", level)]), &what)
+        };
+        out(0) != out(1)
+    });
+    assert!(differs, "no width at which the full ranking level changes the predictor");
 }

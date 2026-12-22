@@ -1,8 +1,9 @@
 //! The values the lossless rewrite decides by, as rules a caller can set.
 //!
 //! A rule is one value with a name, a default (the value that was fixed in the code before), a lowest and a
-//! highest value. With every rule at its default a rewrite gives the bytes it gave when the values were fixed.
-//! Any value in a rule's range is safe: a rule only moves which candidates are tried or kept, how much work a
+//! highest value. With every rule at its default a rewrite gives the bytes it gave when the values were fixed,
+//! except for the two rules of the cheaper ranking at full effort (`full_rank_level`, `stored_rank_margin`),
+//! which came later: set to 0 and 101 they give those bytes again. Any value in a rule's range is safe: a rule only moves which candidates are tried or kept, how much work a
 //! stream gets, or how the output is laid out. Whatever the rules say, the output is read back and compared
 //! with the input before it is returned, and it is returned only when it is smaller than the input.
 //!
@@ -93,6 +94,12 @@ rules! {
     // The fast encoder's level the candidates are ranked with on the fast path (0: the strong encoder's quick
     // settings, as from effort 20).
     predictor_rank_level = 7, 0, TOP;
+    // From `full_from` on, where the candidates are ranked on the whole image: the fast encoder's level they are
+    // ranked with (0: the strong encoder's quick settings, as before).
+    full_rank_level = 10, 0, TOP;
+    // From `full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only
+    // when the ranking puts it at most this percentage above the winner (101: always, as before).
+    stored_rank_margin = 10, 0, 101;
     // Candidate inputs up to this size are ranked side by side, bigger ones one after another. Speed and
     // memory only; it bounds the memory of each thread (SECURITY.md), so its highest value is its default.
     rank_together = 8 << 20, 0, 8 << 20;
