@@ -4,6 +4,7 @@ Every pull request merged into `main` (or into a branch that reached it), newest
 
 | Pull request | Change |
 | --- | --- |
+| [#73](https://github.com/soumyadebroy3/gpress/pull/73) | Cheaper image ranking at effort 40: 40% less CPU time for 98 bytes |
 | [#71](https://github.com/soumyadebroy3/gpress/pull/71) | Lossless output looks the same in MuPDF: the few-colours image step off by default |
 | [#69](https://github.com/soumyadebroy3/gpress/pull/69) | Hostile input: linear dictionaries, a time budget that holds at effort 40, /Encrypt in an /XRefStm stream |
 | [#70](https://github.com/soumyadebroy3/gpress/pull/70) | Command line: unknown flags refused, the output written whole or not at all |

@@ -640,9 +640,21 @@ fn reencode(
     // so that second pass belongs to effort 100 alone.
     let adds_layer = k == 0 && !rest.is_empty();
     let over_jpeg = adds_layer && rest.iter().any(|st| st.name == b"DCTDecode");
+    // Images: try storing the samples with a different (or no) PNG predictor. The fast path tries one,
+    // chosen without encoding, and compares whole sizes (the dictionaries counted). Otherwise the candidates
+    // are ranked first, and from `full_from` on the data as stored is not encoded in full when the ranking
+    // puts it clearly behind the winner (`stored_rank_margin`).
+    let searched = rest.is_empty() && data.len() <= opt.rewrite_rules.size(R::max_predictor_image);
+    let estimate = opt.flate.fast > 0 && (opt.effort as u64) < opt.rewrite_rules.at(R::trial_predictors_from);
+    let ranked = if searched && !estimate { rank(s, &data, carried.as_ref(), opt, resolve) } else { None };
+    // Out of time, nothing more is encoded: the rewrite is given up (the ranking stops at the deadline too).
+    if searched && !estimate && opt.flate.deadline.passed() {
+        return None;
+    }
+    let skip_stored = ranked.as_ref().is_some_and(|r| r.stored_loses);
     // The length of our Flate over `data` as it is, once made (repredict() compares with it).
     let mut flate_len = None;
-    if !(adds_layer && shape_matters) && !(over_jpeg && !opt.flate_over_jpeg) {
+    if !skip_stored && !(adds_layer && shape_matters) && !(over_jpeg && !opt.flate_over_jpeg) {
         // What the image takes without a general filter: the JPEG with its new tables, or the stored data.
         let bare_len = if jpeg_alone { best_len } else { s.data.len() };
         let mut with_flate = vec![Stage { name: b"FlateDecode".to_vec(), parms: carried.clone() }];
@@ -675,26 +687,28 @@ fn reencode(
         best = Some((d, data.to_vec()));
         best_retabled = false;
     }
-    // Images: try storing the samples with a different (or no) PNG predictor. The fast path tries one,
-    // chosen without encoding, and compares whole sizes (the dictionaries counted). (Without a codec after the
-    // general filters, our Flate over `data` was made above.)
-    let searched = rest.is_empty() && data.len() <= opt.rewrite_rules.size(R::max_predictor_image);
-    if searched && opt.flate.fast > 0 && (opt.effort as u64) < opt.rewrite_rules.at(R::trial_predictors_from) {
-        let plain = match &best {
-            Some(b) => best_len + to_bytes(&Obj::Dict(b.0.clone())).len(),
-            None => (s.data.len() + to_bytes(&Obj::Dict(s.dict.clone())).len()).saturating_sub(cut),
-        };
-        if let Some((d, z)) = repredict_fast(s, &data, carried.as_ref(), opt, resolve, plain) {
-            best = Some((d, z));
-            best_retabled = false;
+    // The predictor search's winner. (Without a codec after the general filters, our Flate over `data` was made
+    // above, unless the ranking left it out.)
+    match ranked {
+        Some(r) => {
+            if let Some((d, z)) = repredict(s, &data, r.winner, flate_len, carried.as_ref(), opt, resolve) {
+                if z.len() < best_len {
+                    best = Some((d, z));
+                    best_retabled = false;
+                }
+            }
         }
-    } else if searched {
-        if let Some((d, z)) = flate_len.and_then(|n| repredict(s, &data, n, carried.as_ref(), opt, resolve)) {
-            if z.len() < best_len {
+        None if searched && estimate => {
+            let plain = match &best {
+                Some(b) => best_len + to_bytes(&Obj::Dict(b.0.clone())).len(),
+                None => (s.data.len() + to_bytes(&Obj::Dict(s.dict.clone())).len()).saturating_sub(cut),
+            };
+            if let Some((d, z)) = repredict_fast(s, &data, carried.as_ref(), opt, resolve, plain) {
                 best = Some((d, z));
                 best_retabled = false;
             }
         }
+        None => {}
     }
     // Every later candidate that won went into `best`, so with none the JPEG alone is the smallest.
     if jpeg_alone && best.is_none() {
@@ -936,16 +950,24 @@ fn best_of(scores: &[u64]) -> Option<usize> {
     (0..scores.len()).min_by_key(|&k| (scores[k], k))
 }
 
-/// The image's samples with the PNG predictor (or none) that suits them best, and their encode. `flate_len` is
-/// the length of our Flate over `data` as it is, which reencode() has already made.
-fn repredict(
+/// The ranking of an image's predictor candidates (see `rank`): the winner (None: no predictor), and whether
+/// the data as stored loses to it by more than the rule `stored_rank_margin`, so that its full encode is not
+/// made. Only the choice is kept: `repredict` makes the winner's bytes again, so that no copy of the image waits
+/// through the encode of the data as stored.
+struct Ranked {
+    winner: Option<images::Choice>,
+    stored_loses: bool,
+}
+
+/// Ranks the image's samples with each PNG predictor candidate (or none) by their size with the quick settings,
+/// before anything is encoded in full. None: not an image the search takes, or out of time.
+fn rank(
     s: &Stream,
     data: &[u8],
-    flate_len: usize,
     carried: Option<&Dict>,
     opt: &Options,
     resolve: &dyn Fn(&Obj) -> Option<Obj>,
-) -> Option<(Dict, Vec<u8>)> {
+) -> Option<Ranked> {
     let rules = &*opt.rewrite_rules;
     let (g, px) = samples(s, data, carried, resolve, rules)?;
     let (row, bpp) = (g.row(), g.bpp());
@@ -956,13 +978,18 @@ fn repredict(
     // first of equal sizes wins. Only their sizes count, so their outputs are not remembered, and they are
     // ranked side by side when threads are free.
     // On the fast path the candidates are ranked with the fast encoder's level of the rule
-    // `predictor_rank_level` (the level effort 0 gives images), else with the quick settings.
-    let level = rules.at(R::predictor_rank_level) as u8;
-    let rank = flate::Options {
-        fast: if opt.flate.fast > 0 { level } else { 0 },
-        deadline: opt.flate.deadline,
-        ..flate::Options::quick_with(&opt.flate.rules)
+    // `predictor_rank_level` (the level effort 0 gives images); from `full_from` on, where they are ranked on the
+    // whole image, with the level of `full_rank_level`; else, and where that rule is 0, with the quick settings.
+    let full = opt.effort as u64 >= rules.at(R::full_from);
+    let level = if opt.flate.fast > 0 {
+        rules.at(R::predictor_rank_level) as u8
+    } else if full {
+        rules.at(R::full_rank_level) as u8
+    } else {
+        0
     };
+    let rank =
+        flate::Options { fast: level, deadline: opt.flate.deadline, ..flate::Options::quick_with(&opt.flate.rules) };
     let quick = flate::Options { shared: opt.flate.shared.as_ref().map(|sh| sh.without_store()), ..rank };
     // Past the deadline the rewrite is given up, whatever comes back from here: nothing more is ranked.
     if quick.deadline.passed() {
@@ -971,18 +998,21 @@ fn repredict(
     let nrows = px.len() / row;
     let rows = predictor_sample(nrows, row, opt.effort, rules);
     let sampled = rows.as_ref().map_or(nrows, |r| r.iter().map(|&(a, b)| b - a).sum());
-    let dict_with = |parms: &Option<Dict>| {
+    let dict_len = |parms: Option<&Dict>| {
         let mut d = s.dict.clone();
-        set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms: parms.clone() }]);
-        d
+        set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms: parms.cloned() }]);
+        to_bytes(&Obj::Dict(d)).len() as u64
     };
-    let dict_len = |parms: &Option<Dict>| to_bytes(&Obj::Dict(dict_with(parms))).len();
     // The parameters of every candidate with a predictor, and both dictionary sizes.
     let png = png_parms(&g);
-    let (dict_plain, dict_png) = (dict_len(&None) as u64, dict_len(&Some(png.clone())) as u64);
+    let (dict_plain, dict_png) = (dict_len(None), dict_len(Some(&png)));
     // A candidate's score: (data for all rows + dictionary) x sampled rows, in whole numbers. Its input (the
     // sampled rows below effort 100) is dropped once encoded; the winner is filtered again below.
     let score = |k: usize| -> u64 {
+        // Out of time, the candidates left are not ranked (the rewrite is given up).
+        if quick.deadline.passed() {
+            return u64::MAX;
+        }
         let input: Cow<[u8]> = match (&rows, candidates[k]) {
             (None, None) => Cow::Borrowed(&px[..]),
             (None, Some(how)) => Cow::Owned(images::png_filter(&px, row, bpp, how)),
@@ -998,22 +1028,67 @@ fn repredict(
     // big image never has more than two copies alive.
     let input_len = rows.as_ref().map_or(px.len() + nrows, |r| r.iter().map(|&(a, b)| (b - a) * (row + 1)).sum());
     let pool = quick.shared.as_ref().map(|sh| &*sh.pool).filter(|_| input_len <= rules.size(R::rank_together));
-    let k = best_of(&par::map(pool, candidates.len(), None, score))?;
-    let parms = candidates[k].map(|_| png);
-    let bytes = match candidates[k] {
+    let scores = par::map(pool, candidates.len(), None, score);
+    let k = best_of(&scores)?;
+    let winner = candidates[k];
+    // From `full_from` on, the data as stored is scored too (the whole image, so `sampled` is every row): the
+    // plain samples' score when it is those, else one more quick encode. It loses when it is not the winner's
+    // bytes and its score is more than the margin above the winner's.
+    let margin = rules.at(R::stored_rank_margin);
+    let stored_loses = full
+        && margin <= 100
+        && !quick.deadline.passed()
+        && match winner {
+            // Without a predictor before, `data` is the plain samples.
+            Some(how) => carried.is_none() || images::png_filter(&px, row, bpp, how) != data,
+            None => *px != *data,
+        }
+        && {
+            let stored = match candidates.iter().position(|c| c.is_none()) {
+                Some(i) if carried.is_none() => scores[i],
+                _ => flate::deflate_zlib(data, &quick).len() as u64 * nrows as u64 + dict_len(carried) * sampled as u64,
+            };
+            stored as u128 * 100 > scores[k] as u128 * (100 + margin as u128)
+        };
+    Some(Ranked { winner, stored_loses })
+}
+
+/// The full encode of the ranking's winner, when it is not `data` itself (whose encode reencode() makes).
+/// `flate_len` is the length of our Flate over `data` as it is, when reencode() has made it.
+fn repredict(
+    s: &Stream,
+    data: &[u8],
+    winner: Option<images::Choice>,
+    flate_len: Option<usize>,
+    carried: Option<&Dict>,
+    opt: &Options,
+    resolve: &dyn Fn(&Obj) -> Option<Obj>,
+) -> Option<(Dict, Vec<u8>)> {
+    let (g, px) = samples(s, data, carried, resolve, &opt.rewrite_rules)?;
+    let parms = winner.map(|_| png_parms(&g));
+    let bytes = match winner {
         None => px,
-        Some(how) => Cow::Owned(images::png_filter(&px, row, bpp, how)),
+        Some(how) => Cow::Owned(images::png_filter(&px, g.row(), g.bpp(), how)),
     };
     // The best is `data` itself (the plain samples without a predictor before, or the same predictor bytes):
     // reencode() has already tried our Flate over it.
-    if bytes == data {
+    if *bytes == *data {
         return None;
     }
+    let dict_with = |parms: &Option<Dict>| {
+        let mut d = s.dict.clone();
+        set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms: parms.clone() }]);
+        d
+    };
+    let dict_len = |parms: &Option<Dict>| to_bytes(&Obj::Dict(dict_with(parms))).len();
     let z = flate::deflate_zlib(&bytes, &opt.flate);
     // Without a predictor before, `data` is the plain samples: a predictor that saves fewer bytes than its
-    // parameters take is not kept.
-    if parms.is_some() && carried.is_none() && z.len() + dict_len(&parms) >= flate_len + dict_len(&None) {
-        return None;
+    // parameters take is not kept. When the ranking left the plain samples' full encode out (`stored_rank_margin`)
+    // there is nothing to weigh it against, and the winner stands alone: that is the size the rule trades.
+    if let Some(flate_len) = flate_len {
+        if parms.is_some() && carried.is_none() && z.len() + dict_len(&parms) >= flate_len + dict_len(&None) {
+            return None;
+        }
     }
     Some((dict_with(&parms), z))
 }
@@ -2586,12 +2661,12 @@ mod effort_tests {
         s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
         for e in [0u8, 50, 100] {
             let mut opt = Options::effort(e);
-            let (d, _) = repredict(&s, &px, s.data.len(), None, &opt, &resolve).expect("a predictor");
+            let (d, _) = ranked_winner(&s, &px, s.data.len(), None, &opt, &resolve).expect("a predictor");
             opt.flate.deadline = Deadline::after(std::time::Duration::ZERO);
-            assert!(repredict(&s, &px, usize::MAX / 2, None, &opt, &resolve).is_none(), "effort {e}");
+            assert!(ranked_winner(&s, &px, usize::MAX / 2, None, &opt, &resolve).is_none(), "effort {e}");
             let up = images::png_filter(&px, 256, 1, images::Choice::Fixed(2));
             let parms = d.get(b"DecodeParms").and_then(Obj::as_dict);
-            assert!(repredict(&s, &up, usize::MAX / 2, parms, &opt, &resolve).is_none(), "effort {e}");
+            assert!(ranked_winner(&s, &up, usize::MAX / 2, parms, &opt, &resolve).is_none(), "effort {e}");
         }
     }
 
@@ -2802,6 +2877,19 @@ mod effort_tests {
         }
     }
 
+    /// `rank`, then `repredict` as reencode() calls it once it has made our Flate over `data` (`flate_len` bytes).
+    fn ranked_winner(
+        s: &Stream,
+        data: &[u8],
+        flate_len: usize,
+        carried: Option<&Dict>,
+        opt: &Options,
+        resolve: &dyn Fn(&Obj) -> Option<Obj>,
+    ) -> Option<(Dict, Vec<u8>)> {
+        let r = rank(s, data, carried, opt, resolve)?;
+        repredict(s, data, r.winner, Some(flate_len), carried, opt, resolve)
+    }
+
     /// `repredict` as it was before the candidates were ranked side by side: one after another, keeping the
     /// best one's bytes. The reference for the test below.
     fn repredict_one_by_one(
@@ -2821,10 +2909,16 @@ mod effort_tests {
         // dictionary (the predictor parameters take room too), and only the best one gets the full encode. Below
         // effort 100 the data is a sample of rows across the image, so the dictionary counts in proportion. The
         // first of equal sizes wins. Only their sizes count, so their outputs are not remembered.
-        // On the fast path the candidates are ranked with the level effort 0 gives images, else with the quick
-        // settings.
+        // On the fast path the candidates are ranked with the level effort 0 gives images, at effort 100 with the
+        // level of `full_rank_level`, else with the quick settings.
         let rank = flate::Options {
-            fast: if opt.flate.fast > 0 { image_level(0, &rules) } else { 0 },
+            fast: if opt.flate.fast > 0 {
+                image_level(0, &rules)
+            } else if opt.effort >= 100 {
+                rules.at(R::full_rank_level) as u8
+            } else {
+                0
+            },
             ..flate::Options::quick()
         };
         let quick = flate::Options {
@@ -2967,7 +3061,7 @@ mod effort_tests {
                     for seed in if threads == 1 { 0..=0 } else { 1..=4 } {
                         let o = opt(&par::Pool::new(threads));
                         let got = par::jitter::with(seed, || {
-                            repredict(s, &s.data, flate_len, carried.as_ref(), &o, &resolve)
+                            ranked_winner(s, &s.data, flate_len, carried.as_ref(), &o, &resolve)
                         });
                         assert!(got == want, "{name}, effort {effort}, {threads} threads, seed {seed}");
                     }
@@ -2996,11 +3090,100 @@ mod effort_tests {
                 flate: flate::Options { shared: Some(store.clone()), ..flate::Options::quick() },
                 ..Options::effort(100)
             };
-            let got = repredict(&s, &s.data, flate_len, None, &opt, &resolve);
+            let got = ranked_winner(&s, &s.data, flate_len, None, &opt, &resolve);
             assert!(got.is_some_and(|(d, _)| d.has(b"DecodeParms")), "{threads} threads");
             let st = store.stats();
             assert_eq!((st.hits, st.computed, st.kept), (0, 1, 1), "{threads} threads");
         }
+    }
+
+    #[test]
+    fn at_full_effort_stored_data_that_loses_the_ranking_is_not_encoded() {
+        // A smooth grey image stored without a predictor: Up beats it by far in the ranking. From `full_from` on
+        // only Up's bytes get the full encode, unless `stored_rank_margin` is 101; the stream comes out the same.
+        // Below `full_from` both get it whatever the rule says.
+        let resolve = |o: &Obj| Some(o.clone());
+        let px: Vec<u8> = (0..128 * 128).map(|i| (i % 128 + i / 128 * 2) as u8).collect();
+        let mut s = flate_stream(&px, &[]);
+        for (k, v) in [(&b"Width"[..], 128), (b"Height", 128), (b"BitsPerComponent", 8)] {
+            s.dict.set(k, Obj::Int(v));
+        }
+        s.dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        let encode = |effort: u8, margin: u64| {
+            let store = flate::deflate::Shared::with_store(par::Pool::new(1), 1 << 20);
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("stored_rank_margin", margin));
+            let opt = Options {
+                flate: flate::Options { shared: Some(store.clone()), ..flate::Options::quick() },
+                jbig2: false,
+                palette: false,
+                rewrite_rules: Arc::new(rules),
+                ..Options::effort(effort)
+            };
+            let (d, z, _) = reencode(&s, &opt, &resolve, &mut None).expect("a predictor");
+            assert!(d.has(b"DecodeParms"), "effort {effort}, margin {margin}");
+            (d, z, store.stats().computed)
+        };
+        let (d, z, encodes) = encode(100, 10);
+        assert_eq!(encodes, 1);
+        let (d_all, z_all, encodes_all) = encode(100, 101);
+        assert!(d_all == d && z_all == z && encodes_all == 2);
+        assert_eq!(encode(50, 10).2, 2);
+        // Out of time, nothing is encoded after the ranking either (the rewrite is given up).
+        let store = flate::deflate::Shared::with_store(par::Pool::new(1), 1 << 20);
+        let late = Options {
+            flate: flate::Options {
+                shared: Some(store.clone()),
+                deadline: Deadline::after(std::time::Duration::ZERO),
+                ..flate::Options::quick()
+            },
+            jbig2: false,
+            palette: false,
+            ..Options::effort(100)
+        };
+        assert!(reencode(&s, &late, &resolve, &mut None).is_none());
+        assert_eq!(store.stats().computed, 0);
+    }
+
+    #[test]
+    fn the_stored_form_loses_only_by_more_than_the_margin_and_never_as_the_winner() {
+        // A noisy gradient stored plainly loses the ranking to a predictor by less than double: it loses at
+        // margin 0, not at 100, and not at any margin above one where it does not lose.
+        let resolve = |o: &Obj| Some(o.clone());
+        let mut x = 1u32;
+        let px: Vec<u8> = (0..128 * 128u32)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                ((i % 128) * 2 + i / 128 + (x >> 27)) as u8
+            })
+            .collect();
+        let mut s = flate_stream(&px, &[]);
+        for (k, v) in [(&b"Width"[..], 128), (b"Height", 128), (b"BitsPerComponent", 8)] {
+            s.dict.set(k, Obj::Int(v));
+        }
+        s.dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        let opt = |margin: u64| {
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("stored_rank_margin", margin));
+            Options { jbig2: false, palette: false, rewrite_rules: Arc::new(rules), ..Options::effort(100) }
+        };
+        let loses = |data: &[u8], carried: Option<&Dict>, margin: u64| {
+            rank(&s, data, carried, &opt(margin), &resolve).expect("ranked").stored_loses
+        };
+        let by_margin: Vec<bool> = (0..=100).map(|m| loses(&px, None, m)).collect();
+        assert!(by_margin[0] && !by_margin[100], "{by_margin:?}");
+        assert!(by_margin.windows(2).all(|w| w[0] || !w[1]), "{by_margin:?}");
+        // Stored as the winner's own bytes, under parameters that take more room than ours, it never loses: its
+        // full encode is the winner's.
+        let how = rank(&s, &px, None, &opt(0), &resolve).and_then(|r| r.winner).expect("a predictor wins");
+        let (d, _) = ranked_winner(&s, &px, s.data.len(), None, &opt(0), &resolve).expect("a predictor");
+        let mut parms = d.get(b"DecodeParms").and_then(Obj::as_dict).expect("parameters").clone();
+        parms.set(b"EarlyChange", Obj::Int(1));
+        assert!(!loses(&images::png_filter(&px, 128, 1, how), Some(&parms), 0));
     }
 
     #[test]

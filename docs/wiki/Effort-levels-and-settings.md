@@ -14,10 +14,10 @@ _As on `main` on 2026-12-22. The README's [Effort levels](https://github.com/sou
 | the input | | 130,469,001 | 22,715,581 | |
 | 0 (`--quick`) | lossless | 107,844,127 (82.7%) | 20,900,345 (92.0%) | The fast path: gpress's fast Flate encoder and the cheap steps. |
 | 20 | lossless | 106,584,006 (81.7%) | 20,585,352 (90.6%) | The strong encoder's first step. |
-| 40 (default) | lossless | 106,271,714 (81.5%) | 20,510,831 (90.3%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
-| 60 | lossy | 104,700,020 (80.2%) | 16,452,996 (72.4%) | As 40, then an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85. Line art never becomes a JPEG: it stays samples behind Flate (still resampled down to 300 when shown at 375 or more). |
-| 80 | lossy | 104,182,079 (79.9%) | 15,935,055 (70.2%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
-| 100 | lossy | 104,148,804 (79.8%) | 15,795,073 (69.5%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
+| 40 (default) | lossless | 106,271,812 (81.5%) | 20,439,269 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
+| 60 | lossy | 104,700,129 (80.2%) | 16,405,242 (72.2%) | As 40, then an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85. Line art never becomes a JPEG: it stays samples behind Flate (still resampled down to 300 when shown at 375 or more). |
+| 80 | lossy | 104,182,188 (79.9%) | 15,887,301 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
+| 100 | lossy | 104,148,913 (79.8%) | 15,747,319 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
 The sizes are all outputs together in bytes and their share of the input, one thread (`bench/effort_table.py`). A file gpress leaves untouched counts with its own size: 177 of the 907 test files. The lossy efforts change 4 of the 907. The photo set is 23 files that `bench/photo_set.py` puts together to show the lossy step; [#52](https://github.com/soumyadebroy3/gpress/pull/52) let its sharp photographs become JPEGs (its lossy rows were 18,255,139, 17,737,195 and 17,703,925 before); bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the photo set.
 
@@ -80,6 +80,6 @@ The project's aim is no hard-coded tuning values: each value that decides whethe
 | `flate_` | the Flate encoders | 181 | on `main` ([#45](https://github.com/soumyadebroy3/gpress/pull/45)) |
 | `archive_` | the archive | 76 | on `main` ([#46](https://github.com/soumyadebroy3/gpress/pull/46)). A change to one of the 51 rules the model shares with `expand` writes a version-10 archive that carries the changed values. |
 | `lossy_` | the lossy image step | 29 | on `main`: 15 from [#49](https://github.com/soumyadebroy3/gpress/pull/49), and the photo test's 14 from [#52](https://github.com/soumyadebroy3/gpress/pull/52) |
-| `rewrite_` | the normal-PDF rewrite | 88 | on `main` ([#55](https://github.com/soumyadebroy3/gpress/pull/55)) |
+| `rewrite_` | the normal-PDF rewrite | 90 | on `main` ([#55](https://github.com/soumyadebroy3/gpress/pull/55)), and the two of the cheaper image ranking at effort 40 and up (`full_rank_level`, `stored_rank_margin`) |
 
 Any rule is set by name on every surface: `--rule name=value` on the command line (the flag again, or commas between, for more), `Options::set_rule(name, value)` or `set_rules("a=1,b=2")` in Rust, a `name=value,...` text in the C options struct, `gpress_rule` in WebAssembly, and a `rules` option by name in TypeScript. A name that is no rule, or a value outside the rule's range, is an error. The reference's [Rules](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#rules) has one table per group, with each rule's default and range, held equal to the code by a test.
