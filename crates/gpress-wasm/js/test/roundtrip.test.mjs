@@ -213,14 +213,15 @@ test("optimizeToSize picks the lowest effort that reaches the target, or else th
   }
 });
 
-/** One page showing a soft grey picture, 320 by 240 pixels of slow ramps with a little noise, at 500 pixels an inch. */
-function photoPdf() {
+/** One page showing a soft grey picture, 320 by 240 pixels of slow ramps with a little noise, at 500 pixels an inch; or,
+ * with `few`, noise of four greys. */
+function photoPdf(few = false) {
   const [w, h] = [320, 240];
   const px = new Uint8Array(w * h);
   let s = 12345;
   for (let i = 0; i < px.length; i++) {
     s = (s * 1103515245 + 12345) % 2147483648;
-    px[i] = 40 + Math.floor(((i % w) * 150) / w) + Math.floor((Math.floor(i / w) * 50) / h) + ((s >> 8) % 9);
+    px[i] = few ? ((s >> 8) & 3) * 80 : 40 + Math.floor(((i % w) * 150) / w) + Math.floor((Math.floor(i / w) * 50) / h) + ((s >> 8) % 9);
   }
   const image = zlibSync(px);
   const content = "q 46 0 0 34.5 20 20 cm /Im0 Do Q";
@@ -248,6 +249,11 @@ function photoPdf() {
   parts.push(enc.encode(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${rows}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${at}\n%%EOF\n`));
   return new Uint8Array(Buffer.concat(parts));
 }
+
+test("an image of few colours becomes an Indexed one only when palette is true", () => {
+  const indexed = (options) => Buffer.from(g.optimize(photoPdf(true), { effort: 0, ...options }).data).includes("/Indexed");
+  assert.deepEqual([{}, { palette: false }, { palette: true }].map(indexed), [false, false, true]);
+});
 
 test("efforts 60, 80 and 100 and the lossy overrides reach the lossy image step", () => {
   const pdf = photoPdf();
