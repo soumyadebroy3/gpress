@@ -410,7 +410,7 @@ that step, the 907 files came to 107,790,202 bytes at effort 0, 106,454,744 at 2
 60, 104,077,694 at 80 and 104,044,424 at 100: 12 files are larger without it. On `main` at 5f4227c, before the
 cheaper ranking, they came to 106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and 104,148,804 at 100, and
 the photo set to 20,510,831, 16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of the 907 files at
-effort 40 (7 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller).
+effort 40 (6 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller).
 
 | Effort | | 907 test files | Photo set, 23 files |
 | ---: | --- | ---: | ---: |
@@ -562,8 +562,9 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
 - That build still wrote images of few colours as Indexed ones by default. Without that step (`palette`, off by
   default now) its share of the 907 files is 0.04 points higher at effort 0, 0.10 at 20 and 0.09 at 40 ("Sizes at the
   six efforts").
-- Of the three other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20,
-  40 and 100, #61 at 0, 40 and 100, and #69 at 0 and 40, and at 20 on a sample of 120. At 20, #61 changes one file,
+- Of the four other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20,
+  40 and 100, #61 at 0, 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it
+  changes 12 files, 98 bytes larger in all). At 20, #61 changes one file,
   pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an
   image Poppler 24.02 misread. Its output is now 7,966 bytes (7,964 before), and Poppler draws it as it draws the
   original.

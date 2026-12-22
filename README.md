@@ -273,10 +273,11 @@ again at engine levels 0, 50 and 100, and at each level its outputs total exactl
 machine about 1.2 times slower by the benchmark's calibration, so the two time columns compare only roughly.
 At those three levels the current code gives the same outputs but for three later changes. Since #71 the
 few-colours step is off by default. At level 100 an image's predictors are now ranked with the fast encoder
-(`rewrite_full_rank_level`): measured on its own on 2026-12-22, on a 4-vCPU cloud machine with the few-colours step
-off, that took 45% less CPU time on this sample (525.8 s to 287.4 s) and changed 4 outputs, 5 bytes larger in
-total. The JBIG2 decoder that reads fax images back (717bf45) was not timed. The other levels were not measured
-again: their times and outputs are the first run's. Both runs, with their builds and calibrations,
+(`rewrite_full_rank_level`): measured on 2026-12-22 on a 4-vCPU cloud machine, with the few-colours step off in
+both builds, that took 45% less CPU time on this sample (525.8 s to 287.4 s, the mean of two runs each) and
+changed 4 outputs, 5 bytes larger in total. The JBIG2 decoder that reads fax images back (717bf45) was not
+timed. The other levels were not measured again: their times and outputs are the first run's. Both runs, with
+their builds and calibrations,
 are in [bench/RESULTS.md](bench/RESULTS.md#effort-levels). In the archive, data that already looks compressed
 is coded plainly below engine level 50 (efforts 0 and 20). The [reference](docs/reference.md#options) has the details.
 
@@ -486,8 +487,9 @@ median memory is the lowest, 5 MiB, and its peak is 76 MiB on one thread and 240
 
 gpress is build 2d3bf64, which still wrote images of few colours as Indexed ones by default. Without that step
 (`palette`, off by default now) its shares of the 907 files are 0.04 points higher at effort 0, 0.10 at 20 and 0.09
-at 40. Of the three other engine changes since, #58 gives the same bytes on these files at efforts 0,
-20, 40 and 100, #61 at 0, 40 and 100, and #69 at 0 and 40, and at 20 on a sample of 120. Effort 20's one
+at 40. Of the four other engine changes since, #58 gives the same bytes on these files at efforts 0,
+20, 40 and 100, #61 at 0, 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at
+40 it changes 12 files, 98 bytes larger in all). Effort 20's one
 wrong output was an image that Poppler 24.02 misread; #61 fixed it: that file's output is 2 bytes larger, and
 Poppler draws it as it draws the original. Each tool ran one command at a time on a 4-core 2.1 GHz Xeon cloud
 machine in November 2026. The command lines, how many settings each tool ran and the details are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
