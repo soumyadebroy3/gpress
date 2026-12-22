@@ -76,13 +76,16 @@ def pdfjs(pdf):
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 def mupdf(pdf, dpi):
-    try:
-        r = subprocess.run(['mutool', 'draw', '-q', '-s', '5', '-r', str(dpi), pdf, f'1-{PAGES}'], stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, preexec_fn=limit_memory, timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return {'rc': 'timeout', 'pages': []}
-    # One line for each page, ending with the MD5 of its pixels; a page that could not be drawn has none.
-    return {'rc': r.returncode, 'pages': re.findall(rb'^page .* ([0-9a-f]{32})$', r.stdout, re.M)}
+    # A line on standard error for each page drawn, ending with the MD5 of its pixels; warnings come between, and
+    # inside a line.
+    with tempfile.TemporaryFile() as err:
+        try:
+            rc = subprocess.run(['mutool', 'draw', '-q', '-s', '5', '-r', str(dpi), pdf, f'1-{PAGES}'], stdout=subprocess.DEVNULL,
+                                stderr=err, preexec_fn=limit_memory, timeout=TIMEOUT).returncode
+        except subprocess.TimeoutExpired:
+            rc = 'timeout'
+        err.seek(0)
+        return {'rc': rc, 'pages': [m[1] for m in (re.search(rb' ([0-9a-f]{32})$', line) for line in err) if m]}
 
 def compare(orig, out):
     problems, notes = [], []
