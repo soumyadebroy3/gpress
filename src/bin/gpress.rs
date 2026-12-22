@@ -21,10 +21,15 @@
 //! image step, see `gpress::Lossy`, over the effort's; 0 leaves it as it is), --rule NAME=VALUE (one of the
 //! engine's tuning values by its name, such as lossy_min_saving=20; several with commas between or the flag
 //! again; docs/reference.md, "Rules", lists them with their defaults and ranges, and a name that is no rule or
-//! a value outside the rule's range is an error, exit 5), --no-decrypt (archive), --no-existing. The output
+//! a value outside the rule's range is an error, exit 5), --no-decrypt (archive), --no-existing. A value
+//! follows its flag after a space. Refused, with nothing written, are a flag not listed here, one given twice (but
+//! --rule), one of `only_for` with another command, an argument too many and a number outside its range (exit 2,
+//! or 5 where the library checks it); an option the command has no use for does nothing. The output
 //! never depends on the thread count or the time budget: a budget that runs out gives an error and no file. A
 //! file that keeps earlier saves (incremental updates) is written as its newest save alone; each dropped save
-//! is listed on standard error.
+//! is listed on standard error. OUT may be IN: a run cut short leaves what was there (see `save`).
+//!
+//! --help prints the usage and --version the version.
 //!
 //! Measuring tools (the engine's own modules, for the benchmarks): deflate, inflate, batch, pdf-batch,
 //! repro, expand, cm-test, pack-batch, jpeg, jpeg-batch, jpeg-info, fax-decode, fax-encode, fax-scan,
@@ -43,8 +48,10 @@
 //! this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
 
 use gpress::flate::{self, Options};
-use std::io::{BufRead, Write};
-use std::time::{Duration, Instant};
+use std::fs::{File, Metadata};
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A usage or file error: exit 2.
 fn die(msg: &str) -> ! {
@@ -119,6 +126,49 @@ const WITH_VALUE: &[&str] = &[
     "--rule",
 ];
 
+/// The flags that take none.
+const SWITCHES: &[&str] = &[
+    "--quick",
+    "--raw",
+    "--nosplit",
+    "--noalt",
+    "--nomulti",
+    "--nopolish",
+    "--ignore-conformance",
+    "--no-flate-over-jpeg",
+    "--no-jpeg-tables",
+    "--no-jbig2",
+    "--no-palette",
+    "--keep-encrypted",
+    "--no-decrypt",
+    "--no-existing",
+];
+
+/// The commands that read `flag`, when only some do. Every other flag sets one of the library's options, which go
+/// with every command as they go with every call.
+fn only_for(flag: &str) -> Option<&'static [&'static str]> {
+    match flag {
+        "--target-size" => Some(&["optimize"]),
+        "--raw" => Some(&["deflate", "inflate"]),
+        f if f == "--fast" || TUNING.contains(&f) => Some(&["deflate", "batch"]),
+        _ => None,
+    }
+}
+
+/// The most arguments `command` takes after its name (a batch tool reads standard input).
+fn most_arguments(command: &str) -> usize {
+    match command {
+        "batch" | "pdf-batch" | "pack-batch" | "jpeg-batch" | "repro" => 0,
+        "fax-scan" => 1,
+        "optimize" | "pack" | "unpack" | "deflate" | "inflate" | "expand" | "jpeg" => 2,
+        "claim-archive" | "jbig2-encode" => 3,
+        "fax-encode" | "fax-model" => 4,
+        "cm-test" | "fax-decode" => 5,
+        // jpeg-info takes any number of files.
+        _ => usize::MAX,
+    }
+}
+
 /// The flags that fine-tune the strong encoder's settings in the deflate tools.
 const TUNING: [&str; 8] = ["--iter", "--exact", "--chain", "--nice", "--nosplit", "--noalt", "--nomulti", "--nopolish"];
 
@@ -127,16 +177,35 @@ fn main() {
     let flag = |f: &str| args.iter().any(|a| a == f);
     let mut pos: Vec<&String> = Vec::new();
     let mut skip_next = false;
-    for a in &args {
+    for (i, a) in args.iter().enumerate() {
         if skip_next {
             skip_next = false;
             continue;
         }
         if a.starts_with("--") {
-            skip_next = WITH_VALUE.contains(&a.as_str());
+            match a.as_str() {
+                "--help" => return println!("{USAGE}"),
+                "--version" => return println!("gpress {}", env!("CARGO_PKG_VERSION")),
+                f if f != "--rule" && args[..i].contains(a) => die(&format!("{f} is given twice")),
+                f if WITH_VALUE.contains(&f) => skip_next = true,
+                f if SWITCHES.contains(&f) => {}
+                f if f.contains('=') => die(&format!("unknown flag {f} (a value follows its flag after a space)")),
+                f => die(&format!("unknown flag {f}")),
+            }
             continue;
         }
         pos.push(a);
+    }
+    if let Some(command) = pos.first() {
+        let most = most_arguments(command);
+        if pos.len() - 1 > most {
+            die(&format!("{command} takes at most {most} arguments: what is {}?", pos[most + 1]));
+        }
+        for f in WITH_VALUE.iter().chain(SWITCHES).filter(|f| flag(f)) {
+            if only_for(f).is_some_and(|commands| !commands.contains(&command.as_str())) {
+                die(&format!("{command} has no flag {f}"));
+            }
+        }
     }
     let num = |name: &str| -> Option<u64> {
         let i = args.iter().position(|a| a == name)?;
@@ -144,14 +213,22 @@ fn main() {
         Some(v.parse().unwrap_or_else(|_| die(&format!("{name}: {v} is not a number"))))
     };
     let size = |name: &str| num(name).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+    // A number from 0 to `most`: one past it is refused, never cut down to it.
+    let up_to = |name: &str, most: u16| -> Option<u16> {
+        num(name).map(|n| match u16::try_from(n) {
+            Ok(n) if n <= most => n,
+            _ => die(&format!("{name}: {n} is more than {most}")),
+        })
+    };
     // The library's options, from the flags.
     let mut lib = gpress::Options::default();
+    if let Some(n) = up_to("--effort", 100) {
+        lib = lib.effort(n as u8);
+    }
     if flag("--quick") {
         lib = lib.effort(0);
-    } else if let Some(n) = num("--effort") {
-        lib = lib.effort(n.min(255) as u8);
     }
-    lib.engine_effort = num("--engine-effort").map(|n| n.min(255) as u8);
+    lib.engine_effort = up_to("--engine-effort", 100).map(|n| n as u8);
     if let Some(n) = size("--threads") {
         lib.threads = n;
     }
@@ -187,11 +264,10 @@ fn main() {
     lib.rewrite_encrypted = !flag("--keep-encrypted");
     // The lossy image step: single settings over what the effort means (after --effort and --engine-effort:
     // an override starts from what they mean).
-    let setting = |name: &str, most: u64| num(name).unwrap_or(0).min(most);
     lib = lib.lossy_overrides(
-        setting("--photo-ppi", u16::MAX as u64) as u16,
-        setting("--art-ppi", u16::MAX as u64) as u16,
-        setting("--jpeg-quality", u8::MAX as u64) as u8,
+        up_to("--photo-ppi", u16::MAX).unwrap_or(0),
+        up_to("--art-ppi", u16::MAX).unwrap_or(0),
+        up_to("--jpeg-quality", 100).unwrap_or(0) as u8,
     );
     // Rules by name: every --rule, in the order given.
     for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--rule") {
@@ -232,8 +308,8 @@ fn main() {
     if TUNING.iter().any(|f| flag(f)) {
         opt.fast = 0;
     }
-    if let Some(v) = num("--fast") {
-        opt.fast = v.min(255) as u8;
+    if let Some(v) = up_to("--fast", flate::fast::LEVELS as u16) {
+        opt.fast = v as u8;
     }
     if threads > 0 {
         opt.shared = Some(flate::deflate::Shared::new(threads));
@@ -246,7 +322,7 @@ fn main() {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
             let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
             let out = if flag("--raw") { flate::deflate(&data, &opt) } else { flate::deflate_zlib(&data, &opt) };
-            std::fs::write(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
         }
         Some("inflate") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
@@ -256,7 +332,7 @@ fn main() {
             } else {
                 flate::zlib::unwrap(&data, 1 << 31).map(|x| x.data).unwrap_or_else(|e| die(&format!("{e:?}")))
             };
-            std::fs::write(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
         }
         Some("batch") => {
             let stdin = std::io::stdin();
@@ -285,14 +361,14 @@ fn main() {
                     writeln!(out, "{i}\tMISMATCH\t{}", data.len()).unwrap();
                     continue;
                 }
-                std::fs::write(o, &z).unwrap();
+                save(o, &z).unwrap();
                 writeln!(out, "{i}\t{}\t{}\t{:.1}", data.len(), z.len(), ms).unwrap();
                 out.flush().unwrap();
             }
         }
         Some("optimize") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-            let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
+            let data = read_input(i, lib.max_input);
             let target = args.iter().position(|a| a == "--target-size").map(|k| {
                 let v = args.get(k + 1).unwrap_or_else(|| die("--target-size needs a size"));
                 target_size(v, data.len())
@@ -307,7 +383,7 @@ fn main() {
                 }
                 None => (gpress::optimize(&data, &lib).unwrap_or_else(|e| fail(&e)), String::new()),
             };
-            std::fs::write(o, &r.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(o, &r.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
             println!("{}{picked}", describe(i, data.len(), &r, t.elapsed().as_secs_f64()));
             list_dropped(i, &r);
         }
@@ -329,7 +405,7 @@ fn main() {
                 let t = Instant::now();
                 match gpress::optimize(&data, &lib) {
                     Ok(r) => {
-                        std::fs::write(o, &r.data).unwrap();
+                        save(o, &r.data).unwrap();
                         writeln!(out, "{}", describe(i, data.len(), &r, t.elapsed().as_secs_f64())).unwrap();
                         list_dropped(i, &r);
                     }
@@ -371,17 +447,17 @@ fn main() {
         }
         Some("pack") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-            let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
+            let data = read_input(i, lib.max_input);
             let t = Instant::now();
             let c = gpress::compress(&data, &lib).unwrap_or_else(|e| fail(&e));
-            std::fs::write(o, &c.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(o, &c.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
             println!("{}", describe_archive(i, data.len(), &c, t.elapsed().as_secs_f64()));
         }
         Some("unpack") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-            let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
+            let data = read_input(i, lib.max_input);
             let out = gpress::expand(&data, &lib).unwrap_or_else(|e| fail(&e));
-            std::fs::write(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
         }
         #[cfg(feature = "archive")]
         Some("claim-archive") => {
@@ -390,7 +466,7 @@ fn main() {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
             let claim: u64 = pos.get(3).and_then(|x| x.parse().ok()).unwrap_or_else(|| die("need BYTES"));
             let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
-            std::fs::write(o, gpress::pack::crafted_claim(&data, claim)).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(o, &gpress::pack::crafted_claim(&data, claim)).unwrap_or_else(|e| die(&format!("{o}: {e}")));
         }
         #[cfg(feature = "archive")]
         Some("expand") => {
@@ -399,7 +475,7 @@ fn main() {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
             let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
             let (x, extra) = gpress::pack::expand(&data);
-            std::fs::write(o, &x).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(o, &x).unwrap_or_else(|e| die(&format!("{o}: {e}")));
             println!("{i}\t{}\t{}\t{extra}", data.len(), x.len());
         }
         #[cfg(feature = "archive")]
@@ -446,7 +522,7 @@ fn main() {
                 let t = Instant::now();
                 match gpress::compress(&data, &lib) {
                     Ok(c) => {
-                        std::fs::write(o, &c.data).unwrap();
+                        save(o, &c.data).unwrap();
                         writeln!(out, "{}", describe_archive(i, data.len(), &c, t.elapsed().as_secs_f64())).unwrap();
                     }
                     Err(e) => writeln!(out, "{i}\tERROR\t{}\t{e}", data.len()).unwrap(),
@@ -480,7 +556,7 @@ fn main() {
                     Ok(x) => (x.as_slice(), "optimized".to_string()),
                     Err(e) => (data.as_slice(), format!("refused: {e}")),
                 };
-                std::fs::write(o, bytes).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+                save(o, bytes).unwrap_or_else(|e| die(&format!("{o}: {e}")));
                 format!("{i}\t{}\t{}\t{secs:.3}\t{why}", data.len(), bytes.len())
             };
             if pos[0] == "jpeg" {
@@ -513,7 +589,7 @@ fn main() {
             let p = ccitt::parse(&raw, ccitt::Scheme::from_k(k), cols, align, ccitt::Limits::default())
                 .unwrap_or_else(|| die("bad parameters"));
             let exact = ccitt::encode(&p.image, &p.layout) == raw;
-            std::fs::write(o, pbm(&p.image)).unwrap_or_else(|e| die(&e.to_string()));
+            save(o, &pbm(&p.image)).unwrap_or_else(|e| die(&e.to_string()));
             println!(
                 "rows={} stop={:?} rule={:?} end_codes={} trailing={} exact={exact} why={:?}",
                 p.image.rows(),
@@ -539,7 +615,7 @@ fn main() {
             let n_end = if k < 0 { 2 } else { 6 };
             let end = vec![ccitt::Gap { fill: 0, eol: true, tag: k > 0 }; n_end];
             let lay = ccitt::Layout { scheme, rule: ccitt::Rule::Standard, gaps, end, pad: 0, trailing: Vec::new() };
-            std::fs::write(o, ccitt::encode(&img, &lay)).unwrap_or_else(|e| die(&e.to_string()));
+            save(o, &ccitt::encode(&img, &lay)).unwrap_or_else(|e| die(&e.to_string()));
         }
         #[cfg(feature = "fax")]
         Some("fax-scan") => {
@@ -607,7 +683,7 @@ fn main() {
             let img = read_pbm(&data).unwrap_or_else(|| die("not a binary PBM"));
             let s = gpress::fax::jbig2::pdf_stream(&img, invert);
             let back = gpress::fax::jbig2::read_pdf_stream(&s, invert, usize::MAX);
-            std::fs::write(o, &s).unwrap_or_else(|e| die(&e.to_string()));
+            save(o, &s).unwrap_or_else(|e| die(&e.to_string()));
             println!("{} bytes, our decoder gives the image back: {}", s.len(), back.as_ref() == Some(&img));
         }
         _ => {
@@ -615,6 +691,94 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// The input of an operation. One larger than --max-input is refused before it is held: for its length, or, where
+/// that says nothing (a pipe), once a byte too many has come.
+fn read_input(path: &str, limit: usize) -> Vec<u8> {
+    let unread = |e: &dyn std::fmt::Display| -> ! { die(&format!("{path}: {e}")) };
+    let file = File::open(path).unwrap_or_else(|e| unread(&e));
+    let size = file.metadata().map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
+    let mut data = Vec::new();
+    if size <= limit {
+        data.try_reserve_exact(size).unwrap_or_else(|e| unread(&e));
+        file.take((limit as u64).saturating_add(1)).read_to_end(&mut data).unwrap_or_else(|e| unread(&e));
+    }
+    let size = size.max(data.len());
+    if size > limit {
+        fail(&gpress::Error::TooLarge { size, limit });
+    }
+    data
+}
+
+/// Writes `data` to `path` so that a run cut short leaves what was there: into a new file beside it, which then
+/// takes its place, or straight to `path` where that can't be (see `beside`; also a file mounted on its own).
+fn save(path: &str, data: &[u8]) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, QuotaExceeded, StorageFull, Unsupported};
+    let old = std::fs::symlink_metadata(path).ok();
+    let Some((file, new)) = beside(Path::new(path), old.as_ref()) else {
+        return std::fs::write(path, data);
+    };
+    // On the disk before it replaces anything: a power cut could else leave the name on an empty file. Some
+    // network drives have no such call.
+    let synced = || match file.sync_all() {
+        Err(e) if !matches!(e.kind(), Unsupported | InvalidInput) => Err(e),
+        _ => Ok(()),
+    };
+    let written = (&file).write_all(data).and_then(|()| if old.is_some() { synced() } else { Ok(()) });
+    drop(file);
+    if written.is_ok() && std::fs::rename(&new, path).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&new);
+    match written {
+        // On a full disk a file no larger than the old one still fits in its place; else the old one stays.
+        Err(e)
+            if !matches!(e.kind(), StorageFull | QuotaExceeded) || old.is_none_or(|m| m.len() < data.len() as u64) =>
+        {
+            Err(e)
+        }
+        _ => std::fs::write(path, data),
+    }
+}
+
+/// A new file in the folder of `path`, and its name. None where it couldn't stand in for `old`, what is there: a
+/// link, a device or a pipe, an empty file (nothing to lose, and who made it may hold it open to read the output),
+/// one not to be written, one with a second name (a hard link) or another owner or group; or where the folder takes
+/// no new file.
+// shortcut: extended attributes and access lists of a replaced file are lost, and without its list a file can be open
+// to its group, or to those the folder's default list names; copy them when someone needs them.
+fn beside(path: &Path, old: Option<&Metadata>) -> Option<(File, PathBuf)> {
+    if old.is_some_and(|m| !m.is_file() || m.len() == 0 || File::options().write(true).open(path).is_err()) {
+        return None;
+    }
+    // The time, because a run that was killed leaves its file, and in a container each run can be the same process.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let new = path.with_file_name(format!(".gpress-{}-{now}.tmp", std::process::id()));
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if old.is_some() {
+        // Nobody else's to open before it has the old one's mode.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let file = options.open(&new).ok()?;
+    let stands_in = |old: &Metadata| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let owner = |m: &Metadata| (m.uid(), m.gid());
+            if old.nlink() > 1 || !file.metadata().is_ok_and(|m| owner(&m) == owner(old)) {
+                return false;
+            }
+        }
+        file.set_permissions(old.permissions()).is_ok()
+    };
+    if old.is_none_or(stands_in) {
+        return Some((file, new));
+    }
+    let _ = std::fs::remove_file(&new);
+    None
 }
 
 /// The value of `--target-size`: bytes, with `k` or `m` for KiB or MiB, or `N%` of the input's length (a whole

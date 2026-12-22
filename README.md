@@ -91,6 +91,21 @@ and benchmarks; the comments at the top of
 2 for a usage or file error, and otherwise the library's error code (for example 2 for a damaged archive, 6 when
 `--time-budget` ran out; the full list is in the same comments).
 
+Refused, with nothing written, are a flag the tool doesn't know, a flag given twice (but `--rule`), `--target-size`
+without `optimize`, the deflate tools' own flags without them, an argument too many and a number outside its range.
+The exit status is 2, or 5 where the library checks the number (`--threads`, `--store-budget`,
+`--objects-per-stream`, `--time-budget`, `--rule`, and 0 for `--max-input`). An option the command has no use for,
+such as `--max-len` for `optimize`, does nothing. A value follows its flag after a space (`--max-input 1000`, not
+`--max-input=1000`). `--help` and `--version` do what they say.
+
+The output is written beside its place and then moved there, so a run cut short leaves an old `out.pdf`, or the
+input when both are the same file, as it was (one that was killed can also leave a `.gpress-*.tmp` file, which can be
+deleted). The new file has the old one's mode, but not its extended attributes or access list; where access lists are
+used, its group or those the folder's default list names may be able to read it when they couldn't read the old one.
+Written directly are a symbolic link, a pipe, a device, an empty file, a file whose folder takes no new file, one
+mounted on its own, on Linux and macOS one with a second hard link or another owner or group than a new file gets, and
+on a full disk one no smaller than the output.
+
 </details>
 
 ## Install
