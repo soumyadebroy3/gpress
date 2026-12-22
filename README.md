@@ -89,7 +89,13 @@ error.
 and benchmarks; the comments at the top of
 [`src/bin/gpress.rs`](src/bin/gpress.rs) name them. For `optimize`, `pack` and `unpack` the exit status is 0 when the call worked,
 2 for a usage or file error, and otherwise the library's error code (for example 2 for a damaged archive, 6 when
-`--time-budget` ran out; the full list is in the same comments).
+`--time-budget` ran out; the full list is in the same comments). A flag the tool doesn't know, a flag of another
+command, a number outside its range and an argument too many are usage errors: nothing is read or written. A value
+follows its flag after a space (`--max-input 1000`, not `--max-input=1000`). `--help` and `--version` do what they say.
+
+The output is written beside its place and then moved there, so a run cut short leaves an old `out.pdf`, or the
+input when both are the same file, as it was. (A pipe, a device, a file with a second hard link and a file whose
+folder takes no new file are written directly.)
 
 </details>
 

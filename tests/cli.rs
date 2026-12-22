@@ -1,6 +1,7 @@
 //! The command-line tool's Flate flags: `--fast N`, the engine's level and the effort, the strong encoder's
 //! tuning flags and the thread count, each checked against the library's own output for the same settings;
-//! `--store-budget`; `--target-size`; and the earlier saves it drops.
+//! `--store-budget`; `--target-size`; and the earlier saves it drops. What it refuses: flags it doesn't know, numbers
+//! out of range, inputs over the limit; and how it writes its output.
 
 use gpress::flate::{self, zlib, Options};
 use std::path::{Path, PathBuf};
@@ -261,5 +262,130 @@ fn the_tool_drops_earlier_saves_as_the_library_does() {
     assert!(said.contains(" revisions_dropped=1"), "{said}");
     let line = format!("dropped revision 0 of 2: bytes 0-{first}, 1 object versions the output doesn't hold");
     assert!(listed.contains(&line), "{listed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder of its own for `test`, with `small_pdf` in it as in.pdf.
+fn folder(test: &str) -> (PathBuf, Vec<u8>) {
+    let dir = std::env::temp_dir().join(format!("gpress-cli-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf = small_pdf();
+    std::fs::write(dir.join("in.pdf"), &pdf).unwrap();
+    (dir, pdf)
+}
+
+/// `gpress ARGS...` run in `dir`: its exit status, standard output and standard error.
+fn gpress_in(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let r = Command::new(env!("CARGO_BIN_EXE_gpress")).current_dir(dir).args(args).output().unwrap();
+    (r.status.code(), String::from_utf8_lossy(&r.stdout).into(), String::from_utf8_lossy(&r.stderr).into())
+}
+
+#[test]
+fn what_the_tool_does_not_know_is_refused_and_nothing_is_written() {
+    let (dir, _) = folder("refused");
+    let refused = |args: &[&str], why: &str| {
+        let (code, _, said) = gpress_in(&dir, args);
+        assert_eq!(code, Some(2), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert!(!dir.join("out").exists(), "{args:?}");
+    };
+    for (more, why) in [
+        (&["--no-such-flag"][..], "unknown flag --no-such-flag"),
+        (&["--efort", "0"], "unknown flag --efort"),
+        // Limits that were passed over in silence.
+        (&["--max-input=10"], "unknown flag --max-input=10 (a value follows its flag after a space)"),
+        (&["--time-budget=1"], "after a space"),
+        (&["--effort", "400"], "--effort: 400 is more than 100"),
+        (&["--effort", "101"], "101 is more than 100"),
+        (&["--engine-effort", "101"], "101 is more than 100"),
+        (&["--jpeg-quality", "101"], "101 is more than 100"),
+        (&["--photo-ppi", "65536"], "65536 is more than 65535"),
+        (&["--art-ppi", "4294967596"], "4294967596 is more than 65535"),
+        (&["other.pdf"], "optimize takes at most 2 arguments: what is other.pdf?"),
+        // Flags of other commands.
+        (&["--raw"], "optimize has no flag --raw"),
+        (&["--nice", "5"], "optimize has no flag --nice"),
+    ] {
+        refused(&[&["optimize", "in.pdf", "out"], more].concat(), why);
+    }
+    refused(&["pack", "in.pdf", "out", "--target-size", "1k"], "pack has no flag --target-size");
+    refused(&["deflate", "in.pdf", "out", "--fast", "13"], "--fast: 13 is more than 12");
+    // The ends of the ranges are in them.
+    for more in [["--effort", "100"], ["--engine-effort", "0"], ["--jpeg-quality", "100"], ["--photo-ppi", "65535"]] {
+        assert_eq!(gpress_in(&dir, &[&["optimize", "in.pdf", "out"], &more[..]].concat()).0, Some(0), "{more:?}");
+    }
+    let (code, said, _) = gpress_in(&dir, &["--help"]);
+    assert!(code == Some(0) && said.starts_with("usage: gpress optimize IN OUT"), "{said}");
+    let version = format!("gpress {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(gpress_in(&dir, &["--version"]), (Some(0), version, String::new()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
+    let (dir, pdf) = folder("in-place");
+    let files = || std::fs::read_dir(&dir).unwrap().count();
+    let small = gpress::optimize(&pdf, &gpress::Options::new().effort(0)).unwrap().data;
+    let run = |out: &str| gpress_in(&dir, &["optimize", "in.pdf", out, "--effort", "0"]);
+    assert_eq!(run("in.pdf").0, Some(0));
+    assert!(std::fs::read(dir.join("in.pdf")).unwrap() == small);
+    assert_eq!(files(), 1);
+    // A folder that isn't there: an error, as before.
+    assert_eq!(run("none/out.pdf").0, Some(2));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt, PermissionsExt};
+        let old = |name: &str, mode: u32| {
+            std::fs::write(dir.join(name), &pdf).unwrap();
+            std::fs::set_permissions(dir.join(name), PermissionsExt::from_mode(mode)).unwrap();
+        };
+        // Cut short by a limit on the size of a file: what was there is still there.
+        old("in.pdf", 0o644);
+        let cut = format!("ulimit -f 1; exec '{}' optimize in.pdf in.pdf --effort 0", env!("CARGO_BIN_EXE_gpress"));
+        let r = Command::new("sh").current_dir(&dir).args(["-c", &cut]).output().unwrap();
+        assert!(!r.status.success());
+        assert!(std::fs::read(dir.join("in.pdf")).unwrap() == pdf);
+        // The mode is kept, a symbolic link stays one and what it names is written.
+        old("out.pdf", 0o600);
+        symlink("out.pdf", dir.join("link.pdf")).unwrap();
+        assert_eq!(run("link.pdf").0, Some(0));
+        assert!(dir.join("link.pdf").is_symlink());
+        assert!(std::fs::read(dir.join("out.pdf")).unwrap() == small);
+        assert_eq!(std::fs::metadata(dir.join("out.pdf")).unwrap().mode() & 0o777, 0o600);
+        // One that names nothing yet too.
+        symlink("new.pdf", dir.join("ahead.pdf")).unwrap();
+        assert_eq!(run("ahead.pdf").0, Some(0));
+        assert!(dir.join("ahead.pdf").is_symlink() && std::fs::read(dir.join("new.pdf")).unwrap() == small);
+        // A second name of the file sees the new content.
+        std::fs::hard_link(dir.join("out.pdf"), dir.join("second.pdf")).unwrap();
+        old("out.pdf", 0o644);
+        assert_eq!(run("out.pdf").0, Some(0));
+        assert!(std::fs::read(dir.join("second.pdf")).unwrap() == small);
+        // A device stays a device.
+        assert_eq!(run("/dev/null").0, Some(0));
+        assert!(std::fs::metadata("/dev/null").unwrap().file_type().is_char_device());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An input over the limit is refused before it is held: a sparse file for its length, and one without a length
+/// once it has given a byte too many.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_input_over_the_limit_is_never_held() {
+    let (dir, _) = folder("limit");
+    std::fs::File::create(dir.join("huge.pdf")).unwrap().set_len(4 << 30).unwrap();
+    for op in ["optimize", "pack", "unpack"] {
+        for (name, size) in [("huge.pdf", 4u64 << 30), ("/dev/zero", 1001)] {
+            let gpress = env!("CARGO_BIN_EXE_gpress");
+            let run = format!("ulimit -v 1000000; exec '{gpress}' {op} {name} out --max-input 1000 --threads 1");
+            let r = Command::new("sh").current_dir(&dir).args(["-c", &run]).output().unwrap();
+            let said = String::from_utf8_lossy(&r.stderr);
+            assert_eq!(r.status.code(), Some(1), "{op} {name}: {said}");
+            assert_eq!(said, format!("gpress: input is {size} bytes, over the limit of 1000\n"));
+            assert!(!dir.join("out").exists());
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
