@@ -189,19 +189,17 @@ strongest setting. The output is the same for any thread count.
 | Effort | | 907 test files | Photo set | What it does to a normal PDF |
 | ---: | --- | ---: | ---: | --- |
 | the input | | 130,469,001 | 22,715,581 | |
-| 0 (`--quick`) | lossless | 107,790,202 (82.6%) | 20,900,294 (92.0%) | The fast path: our fast Flate encoder and the cheap steps. |
-| 20 | lossless | 106,454,744 (81.6%) | 20,585,289 (90.6%) | The strong encoder's first step. |
-| 40 (default) | lossless | 106,154,895 (81.4%) | 20,510,774 (90.3%) | The smallest lossless output: everything the engine knows how to do. |
-| 60 | lossy | 104,595,638 (80.2%) | 16,452,936 (72.4%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
-| 80 | lossy | 104,077,694 (79.8%) | 15,934,992 (70.2%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
-| 100 | lossy | 104,044,424 (79.7%) | 15,795,015 (69.5%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
+| 0 (`--quick`) | lossless | 107,844,127 (82.7%) | 20,900,345 (92.0%) | The fast path: our fast Flate encoder and the cheap steps. |
+| 20 | lossless | 106,584,006 (81.7%) | 20,585,352 (90.6%) | The strong encoder's first step. |
+| 40 (default) | lossless | 106,271,714 (81.5%) | 20,510,831 (90.3%) | The smallest lossless output: everything the engine knows how to do. |
+| 60 | lossy | 104,700,020 (80.2%) | 16,452,996 (72.4%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
+| 80 | lossy | 104,182,079 (79.9%) | 15,935,055 (70.2%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
+| 100 | lossy | 104,148,804 (79.8%) | 15,795,073 (69.5%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
-The two size columns are the bytes of all the outputs together and their share of the input, one thread, on
-build 2d3bf64 (`bench/effort_table.py`; bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the
-photo set and how close its pages stay to the input's). The two engine changes since, #58 and #61, give the same
-outputs on the 907 files at efforts 0, 40 and 100, and at 20 #61 makes one 2 bytes larger; efforts 60 and 80 and
-the photo set were not measured again. A file gpress leaves untouched counts with its own size: 177 of the
-907 public test files. The lossy efforts change 4 of the 907. The photo
+The two size columns are the bytes of all the outputs together and their share of the input, one thread, measured
+on 2026-12-22 (`bench/effort_table.py`; bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the
+photo set and how close its pages stay to the input's). A file gpress leaves untouched counts with its own size:
+177 of the 907 public test files. The lossy efforts change 4 of the 907. The photo
 set is 23 files that `bench/photo_set.py` puts together to show the lossy step: two of the test files, three
 photographs from scikit-image's sample data (two by NASA in the public domain, one under CC0), each on a page
 at 150, 300 and 600 pixels per inch as samples and as a JPEG, a camera photograph at 754 pixels per inch and a
@@ -483,7 +481,9 @@ effort 0 is close to those two (25 s against 18 and 17), and mutool is the faste
 median memory is the lowest, 5 MiB, and its peak is 76 MiB on one thread and 240 MiB on all four cores, its default
 (the same output).
 
-gpress is build 2d3bf64. Of the two engine changes since, #58 gives the same bytes on these files at efforts 0,
+gpress is build 2d3bf64, which still wrote images of few colours as Indexed ones by default. Without that step
+(`palette`, off by default now) its shares of the 907 files are 0.04 points higher at effort 0, 0.10 at 20 and 0.09
+at 40. Of the two other engine changes since, #58 gives the same bytes on these files at efforts 0,
 20, 40 and 100, and #61 at 0, 40 and 100. Effort 20's one wrong output was an image that Poppler 24.02 misread;
 #61 fixed it: that file's output is 2 bytes larger, and Poppler draws it as it draws the original. Each tool ran
 one command at a time on a 4-core 2.1 GHz Xeon cloud machine in November 2026. The command lines, how many

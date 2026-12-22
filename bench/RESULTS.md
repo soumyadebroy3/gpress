@@ -403,26 +403,26 @@ share of the input on the 90 files the engine rewrites.
 
 The README's effort table. `python3 -I bench/effort_table.py NAME --set SET` runs `gpress optimize --effort E
 --threads 1` on every file of a set at each effort and adds up the outputs; a file gpress leaves untouched
-counts with its own size. Measured on 2026-11-16 on `main` at 2d3bf64, on a cloud machine. Sizes only: nothing
-here was timed. The two engine changes since, #58 and #61, give the same outputs on the 907 files at efforts 0, 40
-and 100, and at 20 #61 makes one file 2 bytes larger (pypdf-samples/007-imagemagick-images__imagemagick-images.pdf,
-7,966); efforts 60 and 80 and the photo set were not measured again.
+counts with its own size. Measured on 2026-12-22, on a cloud machine, with the engine that no longer writes images
+of few colours as Indexed ones by default (`palette`). Sizes only: nothing here was timed. On `main` at 2d3bf64, with
+that step, the 907 files came to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at
+60, 104,077,694 at 80 and 104,044,424 at 100: 12 files are larger without it.
 
 | Effort | | 907 test files | Photo set, 23 files |
 | ---: | --- | ---: | ---: |
 | the input | | 130,469,001 | 22,715,581 |
-| 0 | lossless | 107,790,202 (82.62%) | 20,900,294 (92.01%) |
-| 20 | lossless | 106,454,744 (81.59%) | 20,585,289 (90.62%) |
-| 40 | lossless | 106,154,895 (81.36%) | 20,510,774 (90.29%) |
-| 60 | lossy | 104,595,638 (80.17%) | 16,452,936 (72.43%) |
-| 80 | lossy | 104,077,694 (79.77%) | 15,934,992 (70.15%) |
-| 100 | lossy | 104,044,424 (79.75%) | 15,795,015 (69.53%) |
+| 0 | lossless | 107,844,127 (82.66%) | 20,900,345 (92.01%) |
+| 20 | lossless | 106,584,006 (81.69%) | 20,585,352 (90.62%) |
+| 40 | lossless | 106,271,714 (81.45%) | 20,510,831 (90.29%) |
+| 60 | lossy | 104,700,020 (80.25%) | 16,452,996 (72.43%) |
+| 80 | lossy | 104,182,079 (79.85%) | 15,935,055 (70.15%) |
+| 100 | lossy | 104,148,804 (79.83%) | 15,795,073 (69.53%) |
 
 - The 907 files are `bench/sets/all.txt`; `bench/results/effort-levels/files.tsv` has a row per file. 177 are
   untouched at every effort and no run failed. The lossy efforts change 4 files:
-  ocrmypdf/tests__resources__2400dpi.pdf (107,144 bytes at effort 40, 25,086 at 60, 80 and 100),
-  pdfjs/bug1815476.pdf (103,311, then 75,033), pdfjs/issue19971.pdf (1,641,084, then 1,272,661, 754,717 and
-  721,447) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,167,654, then 3,087,156). No output at 60, 80
+  ocrmypdf/tests__resources__2400dpi.pdf (119,591 bytes at effort 40, 25,086 at 60, 80 and 100),
+  pdfjs/bug1815476.pdf (103,311, then 75,033), pdfjs/issue19971.pdf (1,641,141, then 1,272,721, 754,780 and
+  721,505) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,195,073, then 3,114,582). No output at 60, 80
   or 100 is larger than the same file's at the effort below.
 - The photo set is `bench/sets/photos.txt`: `python3 -I bench/photo_set.py` makes its pages under
   `bench/corpus/photos/`, and nothing of it is in the repository. It is two files of the corpus as they are
@@ -444,7 +444,7 @@ per inch pages.
 
 | File | Input | 0 | 20 | 40 | 60 | 80 | 100 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| pdfjs/issue19971.pdf | 1,729,186 | 1,670,373 | 1,647,711 | 1,641,084 | 1,272,661 (48.5) | 754,717 (40.2) | 721,447 (40.2) |
+| pdfjs/issue19971.pdf | 1,729,186 | 1,670,424 | 1,647,774 | 1,641,141 | 1,272,721 (48.5) | 754,780 (40.2) | 721,505 (40.2) |
 | pdfjs/issue14200.pdf | 679,384 | 430,425 | 410,605 | 409,826 | 409,826 (same) | 409,826 (same) | 409,826 (same) |
 | photos/astronaut-150-flate.pdf | 628,726 | 446,170 | 433,482 | 423,852 | 53,559 (47.1) | 53,559 (47.1) | 40,277 (45.5) |
 | photos/astronaut-150-jpeg.pdf | 68,853 | 67,167 | 67,164 | 67,164 | 67,164 (same) | 67,164 (same) | 38,786 (47.6) |
@@ -555,7 +555,10 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
 - pdfjs/bomb_giant.pdf makes Poppler write over 1 GB of messages, and the check stops a renderer at 1 GiB: the
   outputs that keep its large stream (gpress's, qpdf's, cpdf's and three of mutool's five settings') count
   unchecked, at the original's size.
-- Of the two engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20,
+- That build still wrote images of few colours as Indexed ones by default. Without that step (`palette`, off by
+  default now) its share of the 907 files is 0.04 points higher at effort 0, 0.10 at 20 and 0.09 at 40 ("Sizes at the
+  six efforts").
+- Of the two other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20,
   40 and 100, and #61 at 0, 40 and 100. At 20, #61 changes one file,
   pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an
   image Poppler 24.02 misread. Its output is now 7,966 bytes (7,964 before), and Poppler draws it as it draws the
