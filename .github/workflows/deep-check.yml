@@ -109,7 +109,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qpdf xz-utils brotli zstd build-essential libjpeg-turbo-progs poppler-utils mupdf-tools jbig2dec python3-venv
+          sudo apt-get install -y -qq qpdf xz-utils brotli zstd build-essential libjpeg-turbo-progs poppler-utils jbig2dec python3-venv
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet -r bench/checkers/requirements.txt
           npm ci --prefix bench/checkers

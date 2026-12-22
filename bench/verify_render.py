@@ -3,7 +3,7 @@
 
   Poppler (pdftoppm, pdftotext): the engine behind many Linux viewers;
   pdf.js (verify_pdfjs.mjs): the engine of Firefox's PDF viewer;
-  MuPDF (mutool draw): the engine of many e-readers and PDF libraries.
+  MuPDF (verify_mupdf.py, through PyMuPDF): the engine of many small viewers and of PDF libraries.
 
 For each renderer, every page (up to 30) must give the same pixels (MuPDF's at 72 and at 150 dpi, since its
 scaling of an image depends on the size it is drawn at), for Poppler and pdf.js also the same text, and Poppler
@@ -17,7 +17,6 @@ import hashlib, json, os, re, resource, subprocess, sys, tempfile, threading
 
 PAGES = 30
 TIMEOUT = 120  # seconds per file and tool
-MUPDF_DPI = (72, 150)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def key(path):
@@ -75,17 +74,15 @@ def pdfjs(pdf):
         return {'error': f'process failed ({r.returncode})'}
     return json.loads(r.stdout.strip().splitlines()[-1])
 
-def mupdf(pdf, dpi):
-    # A line on standard error for each page drawn, ending with the MD5 of its pixels; warnings come between, and
-    # inside a line.
-    with tempfile.TemporaryFile() as err:
-        try:
-            rc = subprocess.run(['mutool', 'draw', '-q', '-s', '5', '-r', str(dpi), pdf, f'1-{PAGES}'], stdout=subprocess.DEVNULL,
-                                stderr=err, preexec_fn=limit_memory, timeout=TIMEOUT).returncode
-        except subprocess.TimeoutExpired:
-            rc = 'timeout'
-        err.seek(0)
-        return {'rc': rc, 'pages': [m[1] for m in (re.search(rb' ([0-9a-f]{32})$', line) for line in err) if m]}
+def mupdf(pdf):
+    try:
+        r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'verify_mupdf.py'), pdf], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, preexec_fn=limit_memory, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return {'error': 'timeout'}
+    if r.returncode != 0 or not r.stdout.strip():
+        return {'error': f'process failed ({r.returncode})'}
+    return json.loads(r.stdout.strip().splitlines()[-1])
 
 def compare(orig, out):
     problems, notes = [], []
@@ -116,20 +113,17 @@ def compare(orig, out):
             problems.append(f'pdf.js pages differ {diff[:5]}')
         if x['text'] != y['text']:
             problems.append('pdf.js text differs')
-    mupdf_pages = 0
-    for dpi in MUPDF_DPI:
-        a, b = mupdf(orig, dpi), mupdf(out, dpi)
-        mupdf_pages = max(mupdf_pages, len(a['pages']))
-        if a['rc'] != b['rc']:
-            problems.append(f"mupdf exit {a['rc']} vs {b['rc']} at {dpi} dpi")
-        elif a['rc'] != 0:
-            notes.append(f"mupdf: both {a['rc']} at {dpi} dpi")
-        if a['pages'] != b['pages']:
-            diff = [i + 1 for i, (p, q) in enumerate(zip(a['pages'], b['pages'])) if p != q]
-            problems.append(f"mupdf pages differ {diff[:5]} at {dpi} dpi (counts {len(a['pages'])} vs {len(b['pages'])})")
-    # Pages pdf.js drew: one it could not draw (no canvas, say) is 'failed: ...' on both sides and compares equal.
+    m, n = mupdf(orig), mupdf(out)
+    if m.get('error') and m.get('error') == n.get('error'):
+        notes.append('mupdf: both ' + m['error'])
+    elif m.get('error') != n.get('error'):
+        problems.append(f"mupdf {m.get('error')} vs {n.get('error')}")
+    elif m['pages'] != n['pages']:
+        diff = [i + 1 for i, (p, q) in enumerate(zip(m['pages'], n['pages'])) if p != q]
+        problems.append(f"mupdf pages differ {diff[:5]} (counts {m['count']} vs {n['count']})")
+    # Pages pdf.js and MuPDF drew: one that could not be drawn (no canvas, say) is 'failed: ...' on both sides and compares equal.
     return {'file': orig, 'poppler_pages': len(a['pages']), 'pdfjs_pages': sum(1 for p in x.get('pages') or [] if not p.startswith('failed')),
-            'mupdf_pages': mupdf_pages, 'problems': problems, 'notes': notes, 'identical': not problems}
+            'mupdf_pages': sum(1 for p in m.get('pages') or [] if not p.startswith('failed')), 'problems': problems, 'notes': notes, 'identical': not problems}
 
 def main():
     out = sys.argv[1]

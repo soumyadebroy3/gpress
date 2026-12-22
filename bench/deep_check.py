@@ -47,7 +47,7 @@ timing out or failing counts the same way: on the output only, it is a problem; 
 "unverified by" it.
 
 Needs what the benchmark needs (docs/tasks/README.md, step 2): the corpus ($CORPUS, bench/fetch_corpus.sh),
-qpdf, xz, brotli, zstd, a C compiler, jpegtran, Poppler, MuPDF's mutool, pikepdf, pypdfium2, Pillow, and pdf.js with
+qpdf, xz, brotli, zstd, a C compiler, jpegtran, Poppler, pikepdf, pypdfium2, PyMuPDF, Pillow, and pdf.js with
 @napi-rs/canvas ($PDFJS_MODULES); bench/checkers/ pins the Python and npm packages the workflow installs (the
 programs come from the runner's apt). And jbig2dec: without
 it verify_pdf.py finds a JBIG2 image's pixels different in a file compared with itself. Run with python3 -I: the
@@ -244,7 +244,7 @@ def read_one(engine, corpus, tmp, t):
 
 def control(corpus):
     """The readers must work before their silence means anything: each draws the control file and agrees with itself."""
-    missing = [t for t in ('qpdf', 'pdftoppm', 'pdftotext', 'node', 'mutool') if not shutil.which(t)]
+    missing = [t for t in ('qpdf', 'pdftoppm', 'pdftotext', 'node') if not shutil.which(t)]
     if missing:
         return [f'{t} is missing' for t in missing]
     src = os.path.join(corpus, CONTROL)
@@ -306,7 +306,7 @@ def machine(runs):
     """What the report says about the two measurements, from their meta.json; missing tools are a finding."""
     metas = [json.load(open(p)) if os.path.exists(p) else {} for p in (os.path.join(run, 'meta.json') for run in runs)]
     missing = sorted(set().union(*(m['missing_tools'] if 'missing_tools' in m else ['meta.json (a measurement did not start)'] for m in metas)))
-    missing += [t for t in ('pdftoppm', 'pdftotext', 'node', 'mutool', 'jbig2dec') if not shutil.which(t)]
+    missing += [t for t in ('pdftoppm', 'pdftotext', 'node', 'jbig2dec') if not shutil.which(t)]
     m = metas[1]
     return {'missing_tools': missing, 'cpus': m.get('cpus'), 'cpu_model': m.get('cpu_model'), 'tools': m.get('tools'),
             'binaries': [x.get('engine_sha256') for x in metas], 'builds': [x.get('build') for x in metas],
@@ -593,10 +593,10 @@ def selftest():
         subprocess.run = lambda *args, **kw: subprocess.CompletedProcess(args, 0, stdout=drew + '\n', stderr='')
         vr.compare = lambda orig, out: {'problems': [], 'notes': [], 'poppler_pages': 14, 'pdfjs_pages': 0, 'mupdf_pages': 14}
         assert control('/nonexistent') == ['pdf.js drew no page'], control('/nonexistent')
-        vr.compare = lambda orig, out: {'problems': ['mupdf pages differ [1] at 72 dpi (counts 1 vs 1)'], 'notes': ['poppler: both 1', 'pdf.js: both timeout'],
+        vr.compare = lambda orig, out: {'problems': ['mupdf pages differ [1] (counts 1 vs 1)'], 'notes': ['poppler: both 1', 'pdf.js: both timeout'],
                                         'poppler_pages': 1, 'pdfjs_pages': 1, 'mupdf_pages': 1}
         r = readers('a', 'b')
-        assert r['problems'] == [['MuPDF', 'mupdf pages differ [1] at 72 dpi (counts 1 vs 1)']] and r['unverified'] == ['Poppler', 'pdf.js'], r
+        assert r['problems'] == [['MuPDF', 'mupdf pages differ [1] (counts 1 vs 1)']] and r['unverified'] == ['Poppler', 'pdf.js'], r
     finally:
         shutil.which, subprocess.run, vr.compare = which, run, compare
     # Which outputs are read: one per file and output bytes, outcome changes and growths first, at most the cap.
