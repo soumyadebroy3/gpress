@@ -354,7 +354,8 @@ fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
             std::fs::set_permissions(dir.join(name), PermissionsExt::from_mode(mode)).unwrap();
         };
         // Cut short by a limit on the size of a file, first as an error of the write and then as the signal that
-        // ends the run (which leaves its new file): what was there is still there.
+        // ends the run (which leaves its new file): what was there is still there. A new file that an earlier run of
+        // the same process number left is in nobody's way.
         let mut cases = vec![("optimize", "in.pdf", pdf.clone())];
         if cfg!(feature = "archive") {
             cases.push(("pack", "in.pdf", pdf.clone()));
@@ -366,11 +367,11 @@ fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
             for (trap, code, left) in [("trap '' XFSZ;", Some(2), 0), ("", None, 1)] {
                 let before = files();
                 let gpress = env!("CARGO_BIN_EXE_gpress");
-                let cut = format!("{trap} ulimit -c 0; ulimit -f 1; exec '{gpress}' {op} {name} {name} --effort 0");
+                let cut = format!("{trap} : > .gpress-$$.tmp; ulimit -c 0; ulimit -f 1; exec '{gpress}' {op} {name} {name} --effort 0");
                 let r = Command::new("sh").current_dir(&dir).args(["-c", &cut]).output().unwrap();
                 assert_eq!(r.status.code(), code, "{op}: {}", String::from_utf8_lossy(&r.stderr));
                 assert!(std::fs::read(dir.join(name)).unwrap() == *data, "{op}");
-                assert_eq!(files(), before + left, "{op}");
+                assert_eq!(files(), before + 1 + left, "{op}");
             }
         }
         old("in.pdf", 0o644);
@@ -385,7 +386,11 @@ fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
         let pipe = format!("mkfifo p; cat p > got & '{gpress}' optimize in.pdf p --effort 0; wait; test -p p");
         assert!(Command::new("sh").current_dir(&dir).args(["-c", &pipe]).output().unwrap().status.success());
         assert!(std::fs::read(dir.join("got")).unwrap() == small);
-        // The mode is kept, a symbolic link stays one and what it names is written.
+        // The mode is kept.
+        old("mode.pdf", 0o640);
+        assert_eq!(run("mode.pdf").0, Some(0));
+        assert_eq!(std::fs::metadata(dir.join("mode.pdf")).unwrap().mode() & 0o777, 0o640);
+        // A symbolic link stays one and what it names is written.
         old("out.pdf", 0o600);
         symlink("out.pdf", dir.join("link.pdf")).unwrap();
         assert_eq!(run("link.pdf").0, Some(0));
