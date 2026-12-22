@@ -221,7 +221,7 @@ function photoPdf(few = false) {
   let s = 12345;
   for (let i = 0; i < px.length; i++) {
     s = (s * 1103515245 + 12345) % 2147483648;
-    px[i] = few ? ((s >> 20) & 3) * 80 : 40 + Math.floor(((i % w) * 150) / w) + Math.floor((Math.floor(i / w) * 50) / h) + ((s >> 8) % 9);
+    px[i] = few ? (Math.sin(i) * 10000 & 3) * 80 : 40 + Math.floor(((i % w) * 150) / w) + Math.floor((Math.floor(i / w) * 50) / h) + ((s >> 8) % 9);
   }
   const image = zlibSync(px);
   const content = "q 46 0 0 34.5 20 20 cm /Im0 Do Q";
