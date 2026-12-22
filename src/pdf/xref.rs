@@ -336,11 +336,21 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
         }
         let (mut entries, trailer, _) = read_section(data, off, &mut rows_left)?;
         own_rows.push(entries.len());
-        if let Some(Obj::Int(x)) = trailer.get(b"XRefStm") {
-            // Hybrid file: the stream supplements the table; table entries win.
-            let (extra, ..) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut rows_left)?;
-            let have: HashSet<u32> = entries.iter().map(|e| e.0).collect();
-            entries.extend(extra.into_iter().filter(|e| !have.contains(&e.0)));
+        match trailer.get(b"XRefStm") {
+            Some(Obj::Int(x)) => {
+                // Hybrid file: the stream supplements the table; table entries win.
+                let (extra, more, _) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut rows_left)?;
+                // PDFium takes from the stream's dictionary what the trailer lacks: read from the trailer alone,
+                // such a file is not encrypted, and its encrypted streams would go out as if they were plain.
+                if more.has(b"Encrypt") && more.get(b"Encrypt") != trailer.get(b"Encrypt") {
+                    return Err(LoadError::BadXref("/XRefStm stream with an /Encrypt the trailer lacks"));
+                }
+                let have: HashSet<u32> = entries.iter().map(|e| e.0).collect();
+                entries.extend(extra.into_iter().filter(|e| !have.contains(&e.0)));
+            }
+            None => {}
+            // Readers disagree on whether to follow a real number or a reference.
+            _ => return Err(LoadError::BadXref("bad /XRefStm")),
         }
         next = match trailer.get(b"Prev") {
             Some(Obj::Int(p)) if *p >= 0 => Some(usize::try_from(*p).unwrap_or(usize::MAX)),

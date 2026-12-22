@@ -75,7 +75,7 @@ DEFAULTS = {
     },
     'pdf': {
         'time': 30.0, 'time_per_mib': 5.0, 'mem_mib': 512, 'mem_per_byte': 16,
-        'nesting': 100_000, 'bomb_mib': 1024, 'nested_bomb_mib': 256, 'image_side': 100_000,
+        'nesting': 100_000, 'dict_keys': 200_000, 'bomb_mib': 1024, 'nested_bomb_mib': 256, 'image_side': 100_000,
         'multi_bomb_streams': 8, 'multi_bomb_mib': 60,
         'a85_streams': 4, 'a85_mib': 60,
         # The pass at the default thread count: per thread beyond the first, this much more resident memory
@@ -496,6 +496,8 @@ def hostile_pdfs(cfg, dst):
         f'array nested {n:,} deep')
     add('nested_dict.pdf', make_pdf({1: b"<< /Type /Catalog /Pages 2 0 R /X " + b'<< /A ' * n + b'0' + b' >>' * n + b" >>", 2: PAGES, 3: PAGE}),
         f'dictionary nested {n:,} deep')
+    n = p['dict_keys']
+    doc(b"<<" + b"".join(b"/K%x 0" % i for i in range(n)) + b">>", 'wide_dict.pdf', f'dictionary of {n:,} keys')
     doc(b"<< /Length 9999999999 >>\nstream\nabc\nendstream", 'length_overflow.pdf', '/Length 9,999,999,999 on a 3-byte stream')
     side = p['image_side']
     add('huge_image.pdf', make_pdf({

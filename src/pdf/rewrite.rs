@@ -960,6 +960,7 @@ fn repredict(
     let level = rules.at(R::predictor_rank_level) as u8;
     let rank = flate::Options {
         fast: if opt.flate.fast > 0 { level } else { 0 },
+        deadline: opt.flate.deadline,
         ..flate::Options::quick_with(&opt.flate.rules)
     };
     let quick = flate::Options { shared: opt.flate.shared.as_ref().map(|sh| sh.without_store()), ..rank };
@@ -2567,6 +2568,26 @@ mod effort_tests {
             let gone = Options { deadline: Deadline::after(std::time::Duration::ZERO), ..Options::effort(e) };
             assert!(gone.deadline.passed());
             assert!(effort_plan(&streams, &[0], &gone, 1000, None)[0].is_none(), "effort {e}");
+        }
+    }
+
+    #[test]
+    fn out_of_time_no_predictor_is_ranked() {
+        // The ranking encodes the whole image once for each candidate at effort 100. Once the deadline has passed
+        // every one of them goes out stored, so none beats the plain samples; the rewrite is given up afterwards.
+        let resolve = |o: &Obj| Some(o.clone());
+        let px: Vec<u8> = (0..256 * 256).map(|i| ((i % 256) * 3 + (i / 256) * 5) as u8).collect();
+        let mut s = flate_stream(&px, &[]);
+        for (k, v) in [(&b"Width"[..], 256), (b"Height", 256), (b"BitsPerComponent", 8)] {
+            s.dict.set(k, Obj::Int(v));
+        }
+        s.dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        for e in [0u8, 50, 100] {
+            let mut opt = Options::effort(e);
+            assert!(repredict(&s, &px, s.data.len(), None, &opt, &resolve).is_some(), "effort {e}");
+            opt.flate.deadline = Deadline::after(std::time::Duration::ZERO);
+            assert!(repredict(&s, &px, s.data.len(), None, &opt, &resolve).is_none(), "effort {e}");
         }
     }
 

@@ -329,6 +329,12 @@ impl<'a> Lexer<'a> {
                 Some(b'>') => {
                     if self.d.get(self.pos + 1) == Some(&b'>') {
                         self.pos += 2;
+                        // Sorted, so that a dictionary of very many keys takes no quadratic time.
+                        let mut keys: Vec<&[u8]> = d.0.iter().map(|(k, _)| k.as_slice()).collect();
+                        keys.sort_unstable();
+                        if keys.windows(2).any(|w| w[0] == w[1]) {
+                            return self.err("duplicate key");
+                        }
                         return Ok(d);
                     }
                     return self.err("bad dictionary end");
@@ -336,9 +342,6 @@ impl<'a> Lexer<'a> {
                 Some(b'/') => {
                     let k = self.parse_name()?;
                     let v = self.parse_obj_depth(depth + 1)?;
-                    if d.has(&k) {
-                        return self.err("duplicate key");
-                    }
                     d.0.push((k, v));
                 }
                 Some(_) => return self.err("dictionary key is not a name"),
@@ -440,7 +443,7 @@ mod tests {
 
     #[test]
     fn refuses_ambiguous_syntax() {
-        for bad in ["<</A 1/A 2>>", "/A#4", "(abc", "<4G>", "[1 2", "<</A>>"] {
+        for bad in ["<</A 1/A 2>>", "<</B 1/A 2/C 3/#42 4>>", "/A#4", "(abc", "<4G>", "[1 2", "<</A>>"] {
             assert!(Lexer::new(bad.as_bytes(), 0).parse_obj().is_err(), "{bad}");
         }
     }

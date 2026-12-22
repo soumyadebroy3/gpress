@@ -75,7 +75,7 @@ needs more is compared afterwards, one at a time, which Peak(1) counts.
   one-character changes; every option is shown to reach the engine (`tests/api.rs`).
 - The security suite (`bench/security.py`): twenty archives damaged every way, with crafted headers (declared
   length and decoded total over the limit) and a crafted archive whose one part claims the whole decoded
-  budget; hostile PDFs (deep nesting, reference loops, Flate, LZW and RunLength bombs, a file of several
+  budget; hostile PDFs (deep nesting, a dictionary of 200,000 keys, reference loops, Flate, LZW and RunLength bombs, a file of several
   Flate streams decoding to 480 MiB in all, a million objects), mutation fuzzing of the three operations
   under a hard 512 MiB address space, the licence and source of every dependency, every `unsafe` block, and
   the same inputs through the C library (`bench/gpress_harness.c`). Every pack and unpack runs with
