@@ -94,8 +94,8 @@ command, a number outside its range and an argument too many are usage errors: n
 follows its flag after a space (`--max-input 1000`, not `--max-input=1000`). `--help` and `--version` do what they say.
 
 The output is written beside its place and then moved there, so a run cut short leaves an old `out.pdf`, or the
-input when both are the same file, as it was. (A pipe, a device, a file with a second hard link and a file whose
-folder takes no new file are written directly.)
+input when both are the same file, as it was. (Written directly are a pipe, a device, a file with a second hard link
+or another owner, a file whose folder takes no new file, and, on a full disk, one no smaller than the output.)
 
 </details>
 
