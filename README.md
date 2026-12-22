@@ -431,7 +431,8 @@ ones most callers need:
 | `max_len` | `--max-len BYTES` | 1 GiB | Expand: an archive declaring a larger original is refused before anything is decoded. |
 | `max_decoded` | `--max-decoded BYTES` | 256 MiB | Archive: the most decoded bytes the parts of one archive may claim, both ways. |
 | `respect_conformance` | `--ignore-conformance` | on | Normal PDF: leave PDF/A, PDF/X, signed, certified and usage-rights files untouched. |
-| `jpeg_tables`, `jbig2`, `palette`, `flate_over_jpeg` | `--no-jpeg-tables`, `--no-jbig2`, `--no-palette`, `--no-flate-over-jpeg` | on | Normal PDF: turn single steps off. |
+| `jpeg_tables`, `jbig2`, `flate_over_jpeg` | `--no-jpeg-tables`, `--no-jbig2`, `--no-flate-over-jpeg` | on | Normal PDF: turn single steps off. |
+| `palette` | `--palette` | off | Normal PDF: write images of few colours as Indexed ones when that is smaller. The colour of every pixel stays the same, but MuPDF scales such an image another way, so a page can look slightly different in it. |
 
 Every other option, the memory each limit bounds, the parts of the engine a build can leave out
 (`--no-default-features --features ...`, for example the smaller `web` build without the archive), how

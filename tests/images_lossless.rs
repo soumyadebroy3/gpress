@@ -109,8 +109,9 @@ fn entries(d: &Dict, but: &[&[u8]]) -> Vec<(Vec<u8>, Obj)> {
 const ENCODING: [&[u8]; 3] = [b"Length", b"Filter", b"DecodeParms"];
 const INDEXED: [&[u8]; 5] = [b"Length", b"Filter", b"DecodeParms", b"ColorSpace", b"BitsPerComponent"];
 
+/// Effort 0 with the Indexed form, which is off by default.
 fn quick() -> Options {
-    Options::new().effort(0).threads(1)
+    Options::new().effort(0).threads(1).palette(true)
 }
 
 fn smaller(pdf: &[u8], opt: &Options) -> (Vec<u8>, Report) {
@@ -596,15 +597,15 @@ fn palette_off_gives_the_bytes_of_before() {
     assert!(report.images_indexed == 1 && on.len() < off.len(), "{} against {}", on.len(), off.len());
 }
 
-/// `--no-palette` is the library's `palette(false)`, and the `optimize` line counts the images written in each
-/// form.
+/// `--palette` is the library's `palette(true)`, off by default in both, and the `optimize` line counts the images
+/// written in each form.
 #[test]
-fn the_no_palette_flag_is_the_library_option() {
+fn the_palette_flag_is_the_library_option() {
     let dir = std::env::temp_dir().join(format!("gpress-palette-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (i, o) = (dir.join("in.pdf"), dir.join("out.pdf"));
     std::fs::write(&i, chart_pdf()).unwrap();
-    for (flags, opt) in [(&[][..], quick()), (&["--no-palette"][..], quick().palette(false))] {
+    for (flags, opt) in [(&[][..], Options::new().effort(0).threads(1)), (&["--palette"][..], quick())] {
         let r = std::process::Command::new(env!("CARGO_BIN_EXE_gpress"))
             .arg("optimize")
             .arg(&i)
@@ -619,6 +620,7 @@ fn the_no_palette_flag_is_the_library_option() {
         assert!(r.status.success() && line.trim_end().ends_with(&counts), "{flags:?}: {line}");
         assert!(std::fs::read(&o).unwrap() == data, "{flags:?}");
     }
+    assert!(!Options::default().palette);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

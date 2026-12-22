@@ -46,7 +46,8 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   and that encode's output and zlib copy. A 1-bit image tried as JBIG2 adds the changing elements of its rows
   (4 bytes each; at most 2^24, and at most 65,536 and 8 for each stored byte, so that the list follows the data
   as a fax image's does), once for the image and once for what the new stream decodes to; an image
-  tried as an Indexed one adds its indexes (at most a byte for each pixel) and their own predictor search.
+  tried as an Indexed one (`palette`, off by default) adds its indexes (at most a byte for each pixel) and
+  their own predictor search.
 - E: one encoder's working set at the effort, about 42 MB at effort 40 (measured). The output an encode is
   making for the store, at most one per thread, is part of it.
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
@@ -83,7 +84,7 @@ needs more is compared afterwards, one at a time, which Peak(1) counts.
 - Fuzzing (`fuzz/`): the archive decoder, the Flate decoder and the PDF path run under libFuzzer with a
   memory limit; CI runs a short pass on every push.
 - Independent verification in `bench/`: every normal-PDF output compared with its input by qpdf, pikepdf,
-  PDFium, Poppler and pdf.js; every archive restored by a separate process.
+  PDFium, Poppler, pdf.js and MuPDF; every archive restored by a separate process.
 
 ## Reporting a problem
 

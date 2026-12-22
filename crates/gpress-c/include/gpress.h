@@ -96,7 +96,8 @@ typedef struct gpress_options {
                                      expand) */
   uint8_t use_existing_libraries; /* 1: use the optional existing library (Lepton) when built in */
   uint8_t palette;                /* 1: write an 8-bit image of few colours as an Indexed image when smaller
-                                     (same colours). A byte that was padding: no other field moved */
+                                     (same colours); 0 by default. A byte that was padding: no other field
+                                     moved */
   uint8_t effort_is_engine_level; /* 1: for measuring: effort is the engine's own lossless level, 0..100,
                                      and nothing is lossy unless an override below is set */
   uint16_t photo_ppi;             /* lossy overrides, each 0 = what the effort says: photos shown at 5/4 of

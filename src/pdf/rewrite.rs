@@ -61,8 +61,8 @@ pub struct Options {
     /// keeps its CCITT bytes and no other image becomes JBIG2.
     pub jbig2: bool,
     /// Write an 8-bit image of few colours as an Indexed image over its own colour space when that is smaller
-    /// (the same colour for every pixel; see `indexed` for what else must hold). Off, no image changes its
-    /// colour space.
+    /// (the same colour for every pixel; see `indexed` for what else must hold). Off, as by default, no image
+    /// changes its colour space.
     pub palette: bool,
     /// Give JPEG images optimal Huffman tables (the same coefficients; see `crate::jpeg`). Off, every JPEG
     /// keeps its bytes.
@@ -3282,7 +3282,8 @@ pub(super) mod check_tests {
     fn rewrite_with(pdf: &[u8], threads: usize, fault: Option<(Fault, u32)>) -> (Optimized, usize) {
         FAULT.set(fault);
         TAKEN.set(usize::MAX);
-        let r = optimize(pdf, &Options { threads, ..Options::effort(0) });
+        // With the Indexed form, off by default, whose faults are planted here too.
+        let r = optimize(pdf, &Options { threads, palette: true, ..Options::effort(0) });
         FAULT.set(None);
         (r, TAKEN.get())
     }

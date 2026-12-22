@@ -16,7 +16,7 @@ pdf      Both builds over every corpus file as a normal PDF: `benchmark.py time`
          (lossless: benchmark.py passes --engine-effort, which leaves the lossy image step off) with one
          thread, the two builds at the same time. Then head once more with 4 threads (levels 0 and 50):
          the bytes must be the same. Then every reader (qpdf --check, the object graph by value and PDFium in
-         verify_pdf.py; Poppler and pdf.js in verify_render.py) on head's rewritten outputs whose bytes are not
+         verify_pdf.py; Poppler, pdf.js and MuPDF in verify_render.py) on head's rewritten outputs whose bytes are not
          base's, one per file and output bytes, at most 200 (--verify-cap): the output is made again, must have
          the measured sha256, and is compared with its original.
 archive  Both builds over the 120-file sample as archives, engine levels 0, 50 and 100, one thread: each archive is
@@ -47,7 +47,7 @@ timing out or failing counts the same way: on the output only, it is a problem; 
 "unverified by" it.
 
 Needs what the benchmark needs (docs/tasks/README.md, step 2): the corpus ($CORPUS, bench/fetch_corpus.sh),
-qpdf, xz, brotli, zstd, a C compiler, jpegtran, Poppler, pikepdf, pypdfium2, Pillow, and pdf.js with
+qpdf, xz, brotli, zstd, a C compiler, jpegtran, Poppler, MuPDF's mutool, pikepdf, pypdfium2, Pillow, and pdf.js with
 @napi-rs/canvas ($PDFJS_MODULES); bench/checkers/ pins the Python and npm packages the workflow installs (the
 programs come from the runner's apt). And jbig2dec: without
 it verify_pdf.py finds a JBIG2 image's pixels different in a file compared with itself. Run with python3 -I: the
@@ -67,6 +67,8 @@ VERIFY_CAP = 200  # changed outputs that go through the readers; the report says
 VERIFY_WORKERS = 3
 VERIFY_TIMEOUT = 600  # seconds for verify_pdf.py on one pair (verify_render.py has its own limits)
 VERIFY_MEMORY = 6 << 30  # address space of verify_pdf.py and what it starts
+RENDERERS = {'poppler': 'Poppler', 'pdf.js': 'pdf.js', 'mupdf': 'MuPDF'}  # verify_render.py's first words -> readers
+PAGE_READERS = ('PDFium', *RENDERERS.values())
 CONTROL = 'pdfjs/tracemonkey.pdf'  # every reader must draw this one, or the readers do not work here
 LIST_CAP = 30  # rows of one table in the report; the JSON holds them all
 COST_FACTOR, COST_CPU_S, COST_MIB = 1.25, 1.0, 64  # a hostile file is listed when head costs this much more than base
@@ -185,10 +187,10 @@ def readers(orig, out):
         problems += [['PDFium', s] for s in v.get('render_problems') or []]
         pages['PDFium'] = v.get('pages_checked') or 0
     r = vr.compare(orig, out)
-    problems += [['Poppler' if s.startswith('poppler') else 'pdf.js', s] for s in r['problems']]
-    pages['Poppler'], pages['pdf.js'] = r['poppler_pages'], r['pdfjs_pages']
-    unverified.update('Poppler' if s.startswith('poppler') else 'pdf.js' for s in r['notes'])
-    unverified.update(k for k in ('PDFium', 'Poppler', 'pdf.js') if not pages.get(k))
+    problems += [[RENDERERS[s.split()[0].rstrip(':')], s] for s in r['problems']]
+    pages['Poppler'], pages['pdf.js'], pages['MuPDF'] = r['poppler_pages'], r['pdfjs_pages'], r['mupdf_pages']
+    unverified.update(RENDERERS[s.split()[0].rstrip(':')] for s in r['notes'])
+    unverified.update(k for k in PAGE_READERS if not pages.get(k))
     return {'problems': problems, 'unverified': sorted(unverified), 'pages': pages}
 
 
@@ -242,7 +244,7 @@ def read_one(engine, corpus, tmp, t):
 
 def control(corpus):
     """The readers must work before their silence means anything: each draws the control file and agrees with itself."""
-    missing = [t for t in ('qpdf', 'pdftoppm', 'pdftotext', 'node') if not shutil.which(t)]
+    missing = [t for t in ('qpdf', 'pdftoppm', 'pdftotext', 'node', 'mutool') if not shutil.which(t)]
     if missing:
         return [f'{t} is missing' for t in missing]
     src = os.path.join(corpus, CONTROL)
@@ -304,7 +306,7 @@ def machine(runs):
     """What the report says about the two measurements, from their meta.json; missing tools are a finding."""
     metas = [json.load(open(p)) if os.path.exists(p) else {} for p in (os.path.join(run, 'meta.json') for run in runs)]
     missing = sorted(set().union(*(m['missing_tools'] if 'missing_tools' in m else ['meta.json (a measurement did not start)'] for m in metas)))
-    missing += [t for t in ('pdftoppm', 'pdftotext', 'node', 'jbig2dec') if not shutil.which(t)]
+    missing += [t for t in ('pdftoppm', 'pdftotext', 'node', 'mutool', 'jbig2dec') if not shutil.which(t)]
     m = metas[1]
     return {'missing_tools': missing, 'cpus': m.get('cpus'), 'cpu_model': m.get('cpu_model'), 'tools': m.get('tools'),
             'binaries': [x.get('engine_sha256') for x in metas], 'builds': [x.get('build') for x in metas],
@@ -486,8 +488,8 @@ def render_pdf(res):
         L.append('Readers: no rewritten output differs from base\'s, so none was read. Outputs with base\'s bytes are not read again here.')
     else:
         r = rd['results']
-        pages = {k: sum(x['pages'].get(k, 0) for x in r) for k in ('PDFium', 'Poppler', 'pdf.js')}
-        L.append(f"Readers (qpdf --check, object graph, PDFium, Poppler, pdf.js) on {len(r)} of the {rd['changed']} rewritten outputs that differ from base's (one per file and output bytes): "
+        pages = {k: sum(x['pages'].get(k, 0) for x in r) for k in PAGE_READERS}
+        L.append(f"Readers (qpdf --check, object graph, {', '.join(PAGE_READERS)}) on {len(r)} of the {rd['changed']} rewritten outputs that differ from base's (one per file and output bytes): "
                  f"{sum(1 for x in r if not x['problems'] and not x['unverified'])} read the same as their originals by every reader, "
                  f"{sum(1 for x in r if x['problems'])} differently, {sum(1 for x in r if x['unverified'] and not x['problems'])} not by every reader (below). "
                  f"Pages compared: {', '.join(f'{k} {v:,}' for k, v in pages.items())} (at most 30 per file). Outputs with base's bytes are not read again here.")
@@ -583,14 +585,18 @@ def selftest():
 
         def hang(*args, **kw):
             raise subprocess.TimeoutExpired('verify_pdf.py', VERIFY_TIMEOUT)
-        subprocess.run, vr.compare = hang, lambda orig, out: {'problems': [], 'notes': [], 'poppler_pages': 1, 'pdfjs_pages': 1}
+        subprocess.run, vr.compare = hang, lambda orig, out: {'problems': [], 'notes': [], 'poppler_pages': 1, 'pdfjs_pages': 1, 'mupdf_pages': 1}
         assert readers('a', 'b')['problems'] == hung['problems'], 'verify_pdf.py timing out is a problem until the original does the same'
         # A reader that draws nothing of the control file (pdf.js without its canvas) stops the readers.
         drew = json.dumps({'qpdf_check': 0, 'qpdf_check_input': 0, 'object_problems': [], 'render_problems': [], 'pages_checked': 14})
         shutil.which = lambda t: '/usr/bin/' + t
         subprocess.run = lambda *args, **kw: subprocess.CompletedProcess(args, 0, stdout=drew + '\n', stderr='')
-        vr.compare = lambda orig, out: {'problems': [], 'notes': [], 'poppler_pages': 14, 'pdfjs_pages': 0}
+        vr.compare = lambda orig, out: {'problems': [], 'notes': [], 'poppler_pages': 14, 'pdfjs_pages': 0, 'mupdf_pages': 14}
         assert control('/nonexistent') == ['pdf.js drew no page'], control('/nonexistent')
+        vr.compare = lambda orig, out: {'problems': ['mupdf pages differ [1] at 72 dpi (counts 1 vs 1)'], 'notes': ['poppler: both 1', 'pdf.js: both timeout'],
+                                        'poppler_pages': 1, 'pdfjs_pages': 1, 'mupdf_pages': 1}
+        r = readers('a', 'b')
+        assert r['problems'] == [['MuPDF', 'mupdf pages differ [1] at 72 dpi (counts 1 vs 1)']] and r['unverified'] == ['Poppler', 'pdf.js'], r
     finally:
         shutil.which, subprocess.run, vr.compare = which, run, compare
     # Which outputs are read: one per file and output bytes, outcome changes and growths first, at most the cap.

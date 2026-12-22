@@ -178,7 +178,8 @@ pub struct Options {
     /// is clearly smaller (the same pixels).
     pub jbig2: bool,
     /// Normal PDF: write an 8-bit image of few colours as an Indexed image over its own colour space when
-    /// that is smaller (the same colour for every pixel).
+    /// that is smaller (the same colour for every pixel). Off by default: MuPDF scales an Indexed image another
+    /// way than the image it stands for, so pages drawn at less than its full size look different there.
     pub palette: bool,
     /// Normal PDF: rewrite files the empty user password opens, keeping their encryption exactly. Off,
     /// every encrypted file is left untouched.
@@ -244,7 +245,7 @@ impl Default for Options {
             flate_over_jpeg: true,
             jpeg_tables: true,
             jbig2: true,
-            palette: true,
+            palette: false,
             rewrite_encrypted: true,
             lossy: None,
             lossy_rules: LossyRules::default(),
@@ -974,7 +975,7 @@ mod tests {
             .flate_over_jpeg(false)
             .jpeg_tables(false)
             .jbig2(false)
-            .palette(false)
+            .palette(true)
             .rewrite_encrypted(false)
             .decrypt(false)
             .use_existing_libraries(false)
@@ -982,7 +983,7 @@ mod tests {
         let r = opt.rewrite();
         assert_eq!((r.effort, r.threads, r.store_budget, r.max_stream, r.objstm_size), (40, 3, 4096, 1000, 7));
         assert!(!r.respect_conformance && !r.flate_over_jpeg && !r.jpeg_tables && !r.jbig2 && !r.rewrite_encrypted);
-        assert!(!r.palette && Options::default().rewrite().palette);
+        assert!(r.palette && !Options::default().rewrite().palette);
         assert!(r.deadline.is_set() && r.flate.deadline == Deadline::NONE, "the pool sets the Flate deadline");
         assert!(!Options::default().rewrite().deadline.is_set());
         #[cfg(feature = "archive")]

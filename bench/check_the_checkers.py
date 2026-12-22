@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The checks must catch small changes. From a PDF with text, a PDF with a RunLength image and a PDF with a
 baseline JPEG image, this makes copies that differ in one small way each, and runs verify_pdf.py (qpdf, pikepdf,
-PDFium) and verify_render.py (Poppler, pdf.js) on them:
+PDFium) and verify_render.py (Poppler, pdf.js, MuPDF) on them:
 
   unchanged copy (rewritten by pikepdf)  -> must pass
   one character of the page content      -> must be flagged
@@ -365,7 +365,7 @@ def main():
         r = subprocess.run(['python3', '-I', os.path.join(HERE, 'verify_pdf.py'), orig, changed], capture_output=True, text=True)
         objects_renderers = json.loads(r.stdout.strip().splitlines()[-1])
         render = vr.compare(orig, changed)
-        flagged = {'qpdf/pikepdf/PDFium': not objects_renderers['identical'], 'Poppler/pdf.js': not render['identical']}
+        flagged = {'qpdf/pikepdf/PDFium': not objects_renderers['identical'], 'Poppler/pdf.js/MuPDF': not render['identical']}
         caught = any(flagged.values())
         good = caught == should_flag
         ok &= good

@@ -72,7 +72,7 @@ avoided." In practice:
    time` prints a warning for each missing tool and records them in the run's `meta.json`
    (`missing_tools`), and `compare` repeats it; a baseline made without them is not an acceptance run.
 
-       sudo apt-get install -y qpdf xz-utils brotli zstd build-essential libjpeg-turbo-progs poppler-utils   # jpegtran, pdfimages
+       sudo apt-get install -y qpdf xz-utils brotli zstd build-essential libjpeg-turbo-progs poppler-utils mupdf-tools   # jpegtran, pdfimages, mutool
        pip install pikepdf pypdfium2 Pillow
        npm install pdfjs-dist && export PDFJS_MODULES=$PWD/node_modules                                     # pdf.js, node 20 or newer
 

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Two more renderers, each written by other people, look at every original and its output:
+"""Three more renderers, each written by other people, look at every original and its output:
 
   Poppler (pdftoppm, pdftotext): the engine behind many Linux viewers;
-  pdf.js (verify_pdfjs.mjs): the engine of Firefox's PDF viewer.
+  pdf.js (verify_pdfjs.mjs): the engine of Firefox's PDF viewer;
+  MuPDF (mutool draw): the engine of many e-readers and PDF libraries.
 
-For each renderer, every page (up to 30) must give the same pixels and the same text, and Poppler must not
-report errors for our output that it didn't report for the original. Each file is opened in its own process
+For each renderer, every page (up to 30) must give the same pixels (MuPDF's at 72 and at 150 dpi, since its
+scaling of an image depends on the size it is drawn at), for Poppler and pdf.js also the same text, and Poppler
+must not report errors for our output that it didn't report for the original. Each file is opened in its own process
 with a time limit, so one huge file can't take the whole check down; results are appended as they come and
 a rerun continues where it stopped.
 
@@ -15,6 +17,7 @@ import hashlib, json, os, re, resource, subprocess, sys, tempfile, threading
 
 PAGES = 30
 TIMEOUT = 120  # seconds per file and tool
+MUPDF_DPI = (72, 150)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def key(path):
@@ -72,6 +75,15 @@ def pdfjs(pdf):
         return {'error': f'process failed ({r.returncode})'}
     return json.loads(r.stdout.strip().splitlines()[-1])
 
+def mupdf(pdf, dpi):
+    try:
+        r = subprocess.run(['mutool', 'draw', '-q', '-s', '5', '-r', str(dpi), pdf, f'1-{PAGES}'], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, preexec_fn=limit_memory, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return {'rc': 'timeout', 'pages': []}
+    # One line for each page, ending with the MD5 of its pixels; a page that could not be drawn has none.
+    return {'rc': r.returncode, 'pages': re.findall(rb'^page .* ([0-9a-f]{32})$', r.stdout, re.M)}
+
 def compare(orig, out):
     problems, notes = [], []
     with tempfile.TemporaryDirectory() as td:
@@ -101,9 +113,20 @@ def compare(orig, out):
             problems.append(f'pdf.js pages differ {diff[:5]}')
         if x['text'] != y['text']:
             problems.append('pdf.js text differs')
+    mupdf_pages = 0
+    for dpi in MUPDF_DPI:
+        a, b = mupdf(orig, dpi), mupdf(out, dpi)
+        mupdf_pages = max(mupdf_pages, len(a['pages']))
+        if a['rc'] != b['rc']:
+            problems.append(f"mupdf exit {a['rc']} vs {b['rc']} at {dpi} dpi")
+        elif a['rc'] != 0:
+            notes.append(f"mupdf: both {a['rc']} at {dpi} dpi")
+        if a['pages'] != b['pages']:
+            diff = [i + 1 for i, (p, q) in enumerate(zip(a['pages'], b['pages'])) if p != q]
+            problems.append(f"mupdf pages differ {diff[:5]} at {dpi} dpi (counts {len(a['pages'])} vs {len(b['pages'])})")
     # Pages pdf.js drew: one it could not draw (no canvas, say) is 'failed: ...' on both sides and compares equal.
     return {'file': orig, 'poppler_pages': len(a['pages']), 'pdfjs_pages': sum(1 for p in x.get('pages') or [] if not p.startswith('failed')),
-            'problems': problems, 'notes': notes, 'identical': not problems}
+            'mupdf_pages': mupdf_pages, 'problems': problems, 'notes': notes, 'identical': not problems}
 
 def main():
     out = sys.argv[1]
@@ -123,7 +146,8 @@ def main():
     res = [json.loads(l) for l in open(res_path) if l.strip()]
     bad = [r for r in res if not r['identical']]
     pp = sum(r.get('poppler_pages', 0) for r in res); jp = sum(r.get('pdfjs_pages', 0) for r in res)
-    print(f'{len(res)} checked ({pp} pages in Poppler, {jp} in pdf.js): {len(res) - len(bad)} identical, {len(bad)} flagged')
+    mp = sum(r.get('mupdf_pages', 0) for r in res)
+    print(f'{len(res)} checked ({pp} pages in Poppler, {jp} in pdf.js, {mp} in MuPDF): {len(res) - len(bad)} identical, {len(bad)} flagged')
     for r in bad[:40]:
         print('  ', r['file'], r['problems'])
     notes = [r for r in res if r.get('notes')]
