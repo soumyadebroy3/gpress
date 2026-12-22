@@ -1009,6 +1009,10 @@ fn rank(
     // A candidate's score: (data for all rows + dictionary) x sampled rows, in whole numbers. Its input (the
     // sampled rows below effort 100) is dropped once encoded; the winner is filtered again below.
     let score = |k: usize| -> u64 {
+        // Out of time, the candidates left are not ranked (the rewrite is given up).
+        if quick.deadline.passed() {
+            return u64::MAX;
+        }
         let input: Cow<[u8]> = match (&rows, candidates[k]) {
             (None, None) => Cow::Borrowed(&px[..]),
             (None, Some(how)) => Cow::Owned(images::png_filter(&px, row, bpp, how)),
@@ -1033,6 +1037,7 @@ fn rank(
     let margin = rules.at(R::stored_rank_margin);
     let stored_loses = full
         && margin <= 100
+        && !quick.deadline.passed()
         && match winner {
             // Without a predictor before, `data` is the plain samples.
             Some(how) => carried.is_none() || images::png_filter(&px, row, bpp, how) != data,
