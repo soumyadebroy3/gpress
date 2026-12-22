@@ -368,10 +368,11 @@ def make(text_pdf, rle_pdf, jpeg_pdf, work, fax_pdf=None):
     cases.append(('one coefficient 1 larger, the same pixels in libjpeg', a, b, True))
     a, b = one_image_pdfs(*moved_tables(jpeg, thumb), 64, 64, work, 'moved-tables')
     cases.append(('a JPEG layout only pdf.js reads differently', a, b, True))
+    # At half a point a pixel MuPDF draws the two differently at 36 dpi only.
     greys = random.Random(1).choices(range(4), k=321 * 241)
     gray, depth = pikepdf.Name.DeviceGray, dict(BitsPerComponent=8)
-    a = one_stream_pdf(work, 'greys.pdf', 321, 241, 1 / 7, bytes(80 * g for g in greys), ColorSpace=gray, **depth)
-    b = one_stream_pdf(work, 'greys-indexed.pdf', 321, 241, 1 / 7, bytes(greys), **depth,
+    a = one_stream_pdf(work, 'greys.pdf', 321, 241, 1 / 2, bytes(80 * g for g in greys), ColorSpace=gray, **depth)
+    b = one_stream_pdf(work, 'greys-indexed.pdf', 321, 241, 1 / 2, bytes(greys), **depth,
                        ColorSpace=pikepdf.Array([pikepdf.Name.Indexed, gray, 3, bytes([0, 80, 160, 240])]))
     cases.append(('an image of four greys as an Indexed one, which only MuPDF draws differently', a, b, 'mupdf'))
     b = one_stream_pdf(work, 'ring-jbig2.pdf', 99, 60, 1, RING_JBIG2, ColorSpace=gray, BitsPerComponent=1, Filter=pikepdf.Name.JBIG2Decode)

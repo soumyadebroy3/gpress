@@ -558,8 +558,8 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
 - That build still wrote images of few colours as Indexed ones by default. Without that step (`palette`, off by
   default now) its share of the 907 files is 0.04 points higher at effort 0, 0.10 at 20 and 0.09 at 40 ("Sizes at the
   six efforts").
-- Of the two other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20,
-  40 and 100, and #61 at 0, 40 and 100. At 20, #61 changes one file,
+- Of the three other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20,
+  40 and 100, #61 at 0, 40 and 100, and #69 at 0 and 40, and at 20 on a sample of 120. At 20, #61 changes one file,
   pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an
   image Poppler 24.02 misread. Its output is now 7,966 bytes (7,964 before), and Poppler draws it as it draws the
   original.

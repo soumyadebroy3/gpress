@@ -498,8 +498,8 @@ def hostile_pdfs(cfg, dst):
         f'dictionary nested {n:,} deep')
     n = p['dict_keys']
     keys = b"".join(b"/K%x 0" % i for i in range(n))
-    # Half of its keys name small dictionaries, which share its object streams; its /Type sorts right after them, before
-    # every other object's.
+    # Half of its keys name small dictionaries. When the objects are sorted by kind, its /Type comes right after them,
+    # before every other object's.
     small = {5 + i: b"<< /A %d >>" % i for i in range(n // 2)}
     half = b"".join(b"/K%x %d 0 R" % (i, i) for i in small) + b"".join(b"/L%x 0" % i for i in range(n - len(small)))
     add('wide_dict.pdf', make_pdf({1: b"<< /Type /Catalog /Pages 2 0 R /C 4 0 R >>", 2: PAGES, 3: PAGE,

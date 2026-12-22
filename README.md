@@ -101,7 +101,7 @@ such as `--max-len` for `optimize`, does nothing. A value follows its flag after
 The output is written beside its place and then moved there, so a run cut short leaves an old `out.pdf`, or the
 input when both are the same file, as it was (one that was killed can also leave a `.gpress-*.tmp` file, which can be
 deleted). The new file has the old one's mode, but not its extended attributes or access list; where access lists are
-used, its group or those the folder's default list names may be able to read it when they couldn't read the old one.
+used, someone who couldn't read the old one may be able to read it.
 Written directly are a symbolic link, a pipe, a device, an empty file, a file whose folder takes no new file, one
 mounted on its own, on Linux and macOS one with a second hard link or another owner or group than a new file gets, and
 on a full disk one no smaller than the output.
@@ -421,7 +421,7 @@ ones most callers need:
 | --- | --- | --- | --- |
 | `effort` | `--effort N`, `--quick` | 40 | 0 to 100 in steps of 20: 0, 20 and 40 lossless (fastest to smallest), 60, 80 and 100 lossy. See [Effort levels](#effort-levels). |
 | `lossy` | `--photo-ppi N`, `--art-ppi N`, `--jpeg-quality N` | none | Normal PDF: the lossy image step's settings, in place of what the effort means. The library takes all of them at once (`Lossy::level(1)`, `(2)` and `(3)` are what efforts 60, 80 and 100 mean, and `Lossy::OFF` keeps any effort lossless); the three flags change one setting each, over the effort's. `--art-ppi` or `--jpeg-quality` set makes the output lossy at any effort. `--photo-ppi` alone changes nothing below effort 60: a photo is resampled only on its way to a JPEG, so it needs a JPEG quality, the effort's or `--jpeg-quality`. |
-| rules (`set_rule`, `set_rules`) | `--rule NAME=VALUE` | each rule's own | The engine's tuning values by name, each with a default and a range, such as `lossy_min_saving=20` (keep a lossy result only when it is 20% smaller), `lossy_photo_floor=100`, `flate_e100_depth=4096` (the strongest Flate searches less) or `archive_plain_below=0` (the archive never codes data that looks compressed plainly). The groups are `lossy_` (the lossy image step), `flate_` (the Flate encoders) and `archive_` (the archive). A rule that is not set has its default; a name that is no rule or a value outside the range is an error. [Rules](docs/reference.md#rules) in the reference lists them. |
+| rules (`set_rule`, `set_rules`) | `--rule NAME=VALUE` | each rule's own | The engine's tuning values by name, each with a default and a range, such as `lossy_min_saving=20` (keep a lossy result only when it is 20% smaller), `lossy_photo_floor=100`, `flate_e100_depth=4096` (the strongest Flate searches less) or `archive_plain_below=0` (the archive never codes data that looks compressed plainly). The groups are `lossy_` (the lossy image step), `flate_` (the Flate encoders), `rewrite_` (the lossless rewrite) and `archive_` (the archive). A rule that is not set has its default; a name that is no rule or a value outside the range is an error. [Rules](docs/reference.md#rules) in the reference lists them. |
 | `optimize_to_size` (a call, not a field) | `--target-size V` | none | Normal PDF: the lowest of the six efforts whose output is at most V (bytes, with `k` or `m` for KiB or MiB, or `N%` of the input), so up to six runs of the engine; the output line then ends with `effort=E target=reached` or `missed`. Efforts 60 and above are lossy, so a target can turn a lossless run into a lossy one. A target no effort reaches within the floors is missed rather than forced: the smallest of the six comes back, marked as missed. |
 | `threads` | `--threads N` | 0 | 0: every core the machine offers, at most 8; at most 64. The output is the same for any count. |
 | `time_budget` | `--time-budget MS` | none | Give up after this much wall time: an error and no output, the input unchanged. |
@@ -483,11 +483,11 @@ median memory is the lowest, 5 MiB, and its peak is 76 MiB on one thread and 240
 
 gpress is build 2d3bf64, which still wrote images of few colours as Indexed ones by default. Without that step
 (`palette`, off by default now) its shares of the 907 files are 0.04 points higher at effort 0, 0.10 at 20 and 0.09
-at 40. Of the two other engine changes since, #58 gives the same bytes on these files at efforts 0,
-20, 40 and 100, and #61 at 0, 40 and 100. Effort 20's one wrong output was an image that Poppler 24.02 misread;
-#61 fixed it: that file's output is 2 bytes larger, and Poppler draws it as it draws the original. Each tool ran
-one command at a time on a 4-core 2.1 GHz Xeon cloud machine in November 2026. The command lines, how many
-settings each tool ran and the details are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
+at 40. Of the three other engine changes since, #58 gives the same bytes on these files at efforts 0,
+20, 40 and 100, #61 at 0, 40 and 100, and #69 at 0 and 40, and at 20 on a sample of 120. Effort 20's one
+wrong output was an image that Poppler 24.02 misread; #61 fixed it: that file's output is 2 bytes larger, and
+Poppler draws it as it draws the original. Each tool ran one command at a time on a 4-core 2.1 GHz Xeon cloud
+machine in November 2026. The command lines, how many settings each tool ran and the details are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
 
 ### Archive
 
