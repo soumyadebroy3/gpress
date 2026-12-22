@@ -191,10 +191,10 @@ strongest setting. The output is the same for any thread count.
 | the input | | 130,469,001 | 22,715,581 | |
 | 0 (`--quick`) | lossless | 107,844,127 (82.7%) | 20,900,345 (92.0%) | The fast path: our fast Flate encoder and the cheap steps. |
 | 20 | lossless | 106,584,006 (81.7%) | 20,585,352 (90.6%) | The strong encoder's first step. |
-| 40 (default) | lossless | 106,271,714 (81.5%) | 20,510,831 (90.3%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
-| 60 | lossy | 104,700,020 (80.2%) | 16,452,996 (72.4%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
-| 80 | lossy | 104,182,079 (79.9%) | 15,935,055 (70.2%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
-| 100 | lossy | 104,148,804 (79.8%) | 15,795,073 (69.5%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
+| 40 (default) | lossless | 106,271,812 (81.5%) | 20,439,269 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
+| 60 | lossy | 104,700,129 (80.2%) | 16,405,242 (72.2%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
+| 80 | lossy | 104,182,188 (79.9%) | 15,887,301 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
+| 100 | lossy | 104,148,913 (79.8%) | 15,747,319 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
 The two size columns are the bytes of all the outputs together and their share of the input, one thread, measured
 on 2026-12-22 (`bench/effort_table.py`; bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the
@@ -271,9 +271,12 @@ measurement (builds 52a91f0 and 20f8e69) was made in October 2026 for the change
 4-core 2.1 GHz Xeon virtual machine. Later changes made the strong encoder faster. Build 37bd3f3 was measured
 again at engine levels 0, 50 and 100, and at each level its outputs total exactly the first run's bytes. It ran on a
 machine about 1.2 times slower by the benchmark's calibration, so the two time columns compare only roughly.
-At those three levels the current code gives the same outputs; its one later change on this path, the JBIG2
-decoder that reads fax images back (717bf45), was not timed. The other levels were not measured again: their
-times and outputs are the first run's. Both runs, with their builds and calibrations,
+At those three levels the current code gives the same outputs but for three later changes. Since #71 the
+few-colours step is off by default. At level 100 an image's predictors are now ranked with the fast encoder
+(`rewrite_full_rank_level`): measured on its own on 2026-12-22, on a 4-vCPU cloud machine with the few-colours step
+off, that took 45% less CPU time on this sample (525.8 s to 287.4 s) and changed 4 outputs, 5 bytes larger in
+total. The JBIG2 decoder that reads fax images back (717bf45) was not timed. The other levels were not measured
+again: their times and outputs are the first run's. Both runs, with their builds and calibrations,
 are in [bench/RESULTS.md](bench/RESULTS.md#effort-levels). In the archive, data that already looks compressed
 is coded plainly below engine level 50 (efforts 0 and 20). The [reference](docs/reference.md#options) has the details.
 

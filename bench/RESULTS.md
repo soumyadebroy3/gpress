@@ -404,25 +404,29 @@ share of the input on the 90 files the engine rewrites.
 The README's effort table. `python3 -I bench/effort_table.py NAME --set SET` runs `gpress optimize --effort E
 --threads 1` on every file of a set at each effort and adds up the outputs; a file gpress leaves untouched
 counts with its own size. Measured on 2026-12-22, on a cloud machine, with the engine that no longer writes images
-of few colours as Indexed ones by default (`palette`). Sizes only: nothing here was timed. On `main` at 2d3bf64, with
+of few colours as Indexed ones by default (`palette`) and that ranks an image's predictors with the fast encoder
+from effort 40 on (`rewrite_full_rank_level`). Sizes only: nothing here was timed. On `main` at 2d3bf64, with
 that step, the 907 files came to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at
-60, 104,077,694 at 80 and 104,044,424 at 100: 12 files are larger without it.
+60, 104,077,694 at 80 and 104,044,424 at 100: 12 files are larger without it. On `main` at 5f4227c, before the
+cheaper ranking, they came to 106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and 104,148,804 at 100, and
+the photo set to 20,510,831, 16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of the 907 files at
+effort 40 (7 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller).
 
 | Effort | | 907 test files | Photo set, 23 files |
 | ---: | --- | ---: | ---: |
 | the input | | 130,469,001 | 22,715,581 |
 | 0 | lossless | 107,844,127 (82.66%) | 20,900,345 (92.01%) |
 | 20 | lossless | 106,584,006 (81.69%) | 20,585,352 (90.62%) |
-| 40 | lossless | 106,271,714 (81.45%) | 20,510,831 (90.29%) |
-| 60 | lossy | 104,700,020 (80.25%) | 16,452,996 (72.43%) |
-| 80 | lossy | 104,182,079 (79.85%) | 15,935,055 (70.15%) |
-| 100 | lossy | 104,148,804 (79.83%) | 15,795,073 (69.53%) |
+| 40 | lossless | 106,271,812 (81.45%) | 20,439,269 (89.98%) |
+| 60 | lossy | 104,700,129 (80.25%) | 16,405,242 (72.22%) |
+| 80 | lossy | 104,182,188 (79.85%) | 15,887,301 (69.94%) |
+| 100 | lossy | 104,148,913 (79.83%) | 15,747,319 (69.32%) |
 
 - The 907 files are `bench/sets/all.txt`; `bench/results/effort-levels/files.tsv` has a row per file. 177 are
   untouched at every effort and no run failed. The lossy efforts change 4 files:
   ocrmypdf/tests__resources__2400dpi.pdf (119,591 bytes at effort 40, 25,086 at 60, 80 and 100),
   pdfjs/bug1815476.pdf (103,311, then 75,033), pdfjs/issue19971.pdf (1,641,141, then 1,272,721, 754,780 and
-  721,505) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,195,073, then 3,114,582). No output at 60, 80
+  721,505) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,195,089, then 3,114,609). No output at 60, 80
   or 100 is larger than the same file's at the effort below.
 - The photo set is `bench/sets/photos.txt`: `python3 -I bench/photo_set.py` makes its pages under
   `bench/corpus/photos/`, and nothing of it is in the repository. It is two files of the corpus as they are
@@ -445,7 +449,7 @@ per inch pages.
 | File | Input | 0 | 20 | 40 | 60 | 80 | 100 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | pdfjs/issue19971.pdf | 1,729,186 | 1,670,424 | 1,647,774 | 1,641,141 | 1,272,721 (48.5) | 754,780 (40.2) | 721,505 (40.2) |
-| pdfjs/issue14200.pdf | 679,384 | 430,425 | 410,605 | 409,826 | 409,826 (same) | 409,826 (same) | 409,826 (same) |
+| pdfjs/issue14200.pdf | 679,384 | 430,425 | 410,605 | 409,688 | 409,688 (same) | 409,688 (same) | 409,688 (same) |
 | photos/astronaut-150-flate.pdf | 628,726 | 446,170 | 433,482 | 423,852 | 53,559 (47.1) | 53,559 (47.1) | 40,277 (45.5) |
 | photos/astronaut-150-jpeg.pdf | 68,853 | 67,167 | 67,164 | 67,164 | 67,164 (same) | 67,164 (same) | 38,786 (47.6) |
 | photos/astronaut-300-flate.pdf | 628,726 | 446,172 | 433,484 | 423,854 | 53,561 (55.1) | 53,561 (55.1) | 40,279 (53.5) |
@@ -458,11 +462,11 @@ per inch pages.
 | photos/coffee-300-jpeg.pdf | 73,122 | 72,000 | 71,998 | 71,998 | 71,998 (same) | 71,998 (same) | 64,442 (60.3) |
 | photos/coffee-600-flate.pdf | 614,597 | 456,801 | 447,556 | 441,776 | 17,642 (58.3) | 17,642 (58.3) | 17,642 (58.3) |
 | photos/coffee-600-jpeg.pdf | 73,122 | 72,000 | 71,998 | 71,998 | 17,709 (59.3) | 17,709 (59.3) | 17,709 (59.3) |
-| photos/hubble-150-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,644,599 | 1,644,599 (same) | 1,644,599 (same) | 1,644,599 (same) |
+| photos/hubble-150-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 1,620,791 (same) | 1,620,791 (same) | 1,620,791 (same) |
 | photos/hubble-150-jpeg.pdf | 528,746 | 517,549 | 517,302 | 517,197 | 517,197 (same) | 517,197 (same) | 517,197 (same) |
-| photos/hubble-300-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,644,599 | 1,644,599 (same) | 1,644,599 (same) | 1,644,599 (same) |
+| photos/hubble-300-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 1,620,791 (same) | 1,620,791 (same) | 1,620,791 (same) |
 | photos/hubble-300-jpeg.pdf | 528,746 | 517,547 | 517,300 | 517,195 | 517,195 (same) | 517,195 (same) | 517,195 (same) |
-| photos/hubble-600-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,644,599 | 397,693 (60.0) | 397,693 (60.0) | 397,693 (60.0) |
+| photos/hubble-600-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 397,693 (60.0) | 397,693 (60.0) | 397,693 (60.0) |
 | photos/hubble-600-jpeg.pdf | 528,746 | 517,549 | 517,302 | 517,197 | 517,197 (same) | 517,197 (same) | 517,197 (same) |
 | photos/room-754-jpeg.pdf | 5,852,227 | 5,852,132 | 5,852,131 | 5,852,131 | 5,852,131 (same) | 5,852,131 (same) | 5,852,131 (same) |
 | photos/scan-300-jpeg.pdf | 694,517 | 641,655 | 641,064 | 641,033 | 641,033 (same) | 641,033 (same) | 641,033 (same) |
