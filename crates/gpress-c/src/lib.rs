@@ -430,6 +430,7 @@ mod tests {
         assert_eq!((z.effort.level(), z.engine_effort, z.lossy, z.check()), (0, None, None, Ok(())));
         assert_eq!(z.store_budget, gpress::Options::default().store_budget, "0 is the default");
         assert_eq!(from(Some(&GpressOptions { store_budget: 4096, ..o })).unwrap().store_budget, 4096);
+        assert!(from(Some(&GpressOptions { palette: 1, ..o })).unwrap().palette);
         let engine = from(Some(&GpressOptions { effort: 50, effort_is_engine_level: 1, ..o })).unwrap();
         assert_eq!((engine.engine_effort, engine.rewrite().effort, engine.rewrite().lossy), (Some(50), 50, Lossy::OFF));
         let photos = from(Some(&GpressOptions { effort: 80, photo_ppi: 200, ..o })).unwrap();

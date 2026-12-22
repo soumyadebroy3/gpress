@@ -333,6 +333,8 @@ def graphs_same(a, b, problems, pending, px, py, notes):
                 problems.append(f'{path}: stream dictionary keys differ'); continue
             cx, cy = stream_content(x), stream_content(y)
             undecodable = cx.startswith('undecodable') or cy.startswith('undecodable')
+            # pikepdf decodes JBIG2 too, but the bits that pad a row are its decoder's own: the pixels count.
+            undecodable |= cx != cy and '/JBIG2Decode' in filter_names(x) + filter_names(y)
             if undecodable and is_image(x) and is_image(y) and not (is_dct(x) or is_dct(y)):
                 # Image streams qpdf can't decode (CCITT fax, JBIG2, JPEG 2000): the same decoded pixels count.
                 if not images_same(x, y, px, py, notes, path):

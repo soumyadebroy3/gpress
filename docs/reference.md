@@ -900,12 +900,14 @@ crates.io. A default build depends on `aes`, `md-5` and `sha2` (RustCrypto, MIT 
   or disagrees) and PDFium (pixels and text of every page, up to 30 pages). jbig2dec and jbig2enc are used
   only by the checks and benchmarks, never by the engine.
 - `verify_render.py`, `verify_pdfjs.mjs`, `verify_mupdf.py`: three more renderers on every output, Poppler and
-  pdf.js (pixels and text of every page; no new Poppler errors) and MuPDF (pixels of every page at 72 and 150 dpi).
+  pdf.js (pixels and text of every page; no new Poppler errors) and MuPDF (pixels of every page at 36, 72 and
+  150 dpi). PyMuPDF (AGPL) is used only by the checks, never by the engine, and is not shipped.
 - `verify_encryption.py`: an output keeps the original's encryption exactly (qpdf's own reading of the
   revision, permissions, methods and file key, the /ID and the /Encrypt dictionary).
 - `check_the_checkers.py`: the checks must catch one small change (a character, a metadata value, the page
-  size, one bit of one pixel, one JPEG coefficient, a JPEG layout only pdf.js reads differently) and pass an
-  unchanged copy and a JPEG with other Huffman tables.
+  size, one bit of one pixel, one JPEG coefficient, a JPEG layout only pdf.js reads differently, an image of few
+  colours as an Indexed one, which only MuPDF draws differently) and pass an unchanged copy, a JPEG with other
+  Huffman tables and a 1-bit image as JBIG2.
 - `extract_streams.py`, `flate_bench.py`, `jpeg_bench.py`, `fax_bench.py`, `examples/type1_fonts.rs`: the
   codecs one at a time against zlib-9, libdeflate, Zopfli, jpegtran, mozjpeg, xz and jbig2enc.
 

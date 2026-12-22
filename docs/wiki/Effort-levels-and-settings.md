@@ -19,7 +19,7 @@ _As on `main` on 2026-12-22. The README's [Effort levels](https://github.com/sou
 | 80 | lossy | 104,182,079 (79.9%) | 15,935,055 (70.2%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
 | 100 | lossy | 104,148,804 (79.8%) | 15,795,073 (69.5%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
-The sizes are all outputs together in bytes and their share of the input, one thread (`bench/effort_table.py`). A file gpress leaves untouched counts with its own size: 177 of the 907 test files. The lossy efforts change 4 of the 907. The photo set is 23 files that `bench/photo_set.py` puts together to show the lossy step; its lossy rows are from [#52](https://github.com/soumyadebroy3/gpress/pull/52), which let sharp photographs become JPEGs (they were 18,255,139, 17,737,195 and 17,703,925 before); bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the photo set.
+The sizes are all outputs together in bytes and their share of the input, one thread (`bench/effort_table.py`). A file gpress leaves untouched counts with its own size: 177 of the 907 test files. The lossy efforts change 4 of the 907. The photo set is 23 files that `bench/photo_set.py` puts together to show the lossy step; [#52](https://github.com/soumyadebroy3/gpress/pull/52) let its sharp photographs become JPEGs (its lossy rows were 18,255,139, 17,737,195 and 17,703,925 before); bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the photo set.
 
 ### Floors that hold at every lossy level
 

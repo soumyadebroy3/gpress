@@ -73,7 +73,7 @@ avoided." In practice:
    (`missing_tools`), and `compare` repeats it; a baseline made without them is not an acceptance run.
 
        sudo apt-get install -y qpdf xz-utils brotli zstd build-essential libjpeg-turbo-progs poppler-utils   # jpegtran, pdfimages
-       pip install pikepdf pypdfium2 Pillow PyMuPDF
+       pip install -r bench/checkers/requirements.txt
        npm install pdfjs-dist && export PDFJS_MODULES=$PWD/node_modules                                     # pdf.js, node 20 or newer
 
    (`jpegtran` must be libjpeg-turbo's; a copy elsewhere is named with `JPEGTRAN=path`.)
