@@ -99,7 +99,7 @@ export interface GpressOptions {
    * smaller, the same pixels (default true). */
   jbig2?: boolean;
   /** Write an 8-bit image of few colours as an Indexed image when that is smaller, the same colours (default
-   * true). */
+   * false: MuPDF scales an Indexed image another way than the image it stands for). */
   palette?: boolean;
   /** Rewrite files the empty password opens, keeping their encryption (default true). */
   rewriteEncrypted?: boolean;
@@ -185,7 +185,7 @@ const FLAG_NO_JPEG_TABLES = 8;
 const FLAG_NO_JBIG2 = 16;
 const FLAG_KEEP_ENCRYPTED = 32;
 const FLAG_NO_DECRYPT = 64;
-const FLAG_NO_PALETTE = 128;
+const FLAG_PALETTE = 128;
 /** The effort argument is the engine's own level. */
 const FLAG_ENGINE_EFFORT = 256;
 
@@ -448,7 +448,7 @@ function pack(options: GpressOptions): Packed {
       (options.jbig2 === false ? FLAG_NO_JBIG2 : 0) |
       (options.rewriteEncrypted === false ? FLAG_KEEP_ENCRYPTED : 0) |
       (options.decrypt === false ? FLAG_NO_DECRYPT : 0) |
-      (options.palette === false ? FLAG_NO_PALETTE : 0) |
+      (options.palette === true ? FLAG_PALETTE : 0) |
       (options.engineEffort == null ? 0 : FLAG_ENGINE_EFFORT),
     photoPpi: clamp(options.photoPpi ?? 0, 0, 0xffff),
     artPpi: clamp(options.artPpi ?? 0, 0, 0xffff),

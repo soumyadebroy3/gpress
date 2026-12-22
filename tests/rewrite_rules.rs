@@ -617,7 +617,8 @@ fn no_form_of_an_image_saves_less_than_min_stream_saving() {
     for (doc, form) in docs {
         // (Not `checked`: an Indexed image's samples are the indices of its colours.)
         let has = |value: u64| {
-            let out = optimize(&doc, &with_rules(0, &[("min_stream_saving", value)])).unwrap().data;
+            let opt = with_rules(0, &[("min_stream_saving", value)]).palette(true);
+            let out = optimize(&doc, &opt).unwrap().data;
             out.windows(form.len()).any(|w| w == form)
         };
         assert!(has(1) && !has(1 << 40), "{}", String::from_utf8_lossy(form));

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The checks must catch small changes. From a PDF with text, a PDF with a RunLength image and a PDF with a
 baseline JPEG image, this makes copies that differ in one small way each, and runs verify_pdf.py (qpdf, pikepdf,
-PDFium) and verify_render.py (Poppler, pdf.js) on them:
+PDFium) and verify_render.py (Poppler, pdf.js, MuPDF) on them:
 
   unchanged copy (rewritten by pikepdf)  -> must pass
   one character of the page content      -> must be flagged
@@ -20,6 +20,14 @@ with the original JPEG:
   the same bytes with the tables moved to just before the scan (libjpeg decodes both alike)
                                          -> must be flagged
 
+Three from images made here:
+
+  an image of four greys, and the same pixels as an Indexed image: MuPDF alone scales the two differently
+                                         -> must be flagged by MuPDF and by no other renderer
+  a 1-bit image, and gpress's JBIG2 of it (its decoder leaves other bits after the last pixel of a row)
+                                         -> must pass
+  the same with one pixel flipped        -> must be flagged
+
 With --fax FAX_PDF (a CCITT fax image on its first page), two more, both written by libtiff's Group 4
 encoder (through Pillow), not by us:
 
@@ -28,7 +36,7 @@ encoder (through Pillow), not by us:
 
   PDFJS_MODULES=... [JPEGTRAN=...] check_the_checkers.py TEXT_PDF RLE_PDF JPEG_PDF WORKDIR [--fax FAX_PDF]
 Run with python3 -I."""
-import hashlib, importlib.util, io, json, os, subprocess, sys
+import hashlib, importlib.util, io, json, os, random, subprocess, sys
 
 import pikepdf
 
@@ -237,6 +245,32 @@ def one_image_pdfs(jpeg, other, w, h, work, name):
     return paths
 
 
+def one_stream_pdf(work, name, w, h, scale, data, **keys):
+    """A one-page PDF that shows this image stream at `scale` points a pixel."""
+    p = pikepdf.new()
+    page = p.add_blank_page(page_size=(w * scale, h * scale))
+    img = pikepdf.Stream(p, data, Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image, Width=w, Height=h, **keys)
+    page.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im1=img))
+    page.Contents = p.make_stream(f'q {w * scale} 0 0 {h * scale} 0 0 cm /Im1 Do Q'.encode())
+    path = os.path.join(work, name)
+    p.save(path, static_id=True, compress_streams=False)
+    return path
+
+
+# gpress's JBIG2 of ring()'s picture.
+RING_JBIG2 = bytes.fromhex(
+    '0000000030000100000013000000630000003c00000000000000000100000000000127000100000077000000630000003c0000000000000000'
+    '000803fffdff02fefefe051c724584252cdffde974f505867d3a1eb75c8dc2d0e7fa8870318e08a5824268c0dda8ed1a35dc8fa851463523cc'
+    '82ca16effddf3accb0a4bd30c8b88f11bdba7f993c81e2da82333342b7364aff7bb6a9cc37e0f9b546685e9fffac')
+
+
+def ring(flip=False):
+    """A ring of ones, 99 by 60 pixels, a bit each, the 5 bits after the last pixel of a row set."""
+    bits = [[int(300 < (x - 49) ** 2 + (y - 30) ** 2 < 800) for x in range(99)] + [1] * 5 for y in range(60)]
+    bits[30][49] ^= flip
+    return bytes(int(''.join(map(str, row[i:i + 8])), 2) for row in bits for i in range(0, 104, 8))
+
+
 def group4(im, black_is_1):
     """A 1-bit PIL image (as pikepdf decodes a CCITT image: the filter's output bits) as one Group 4 strip,
     coded by libtiff. Checked by decoding it again with pikepdf, so the polarity is right whatever the
@@ -334,6 +368,16 @@ def make(text_pdf, rle_pdf, jpeg_pdf, work, fax_pdf=None):
     cases.append(('one coefficient 1 larger, the same pixels in libjpeg', a, b, True))
     a, b = one_image_pdfs(*moved_tables(jpeg, thumb), 64, 64, work, 'moved-tables')
     cases.append(('a JPEG layout only pdf.js reads differently', a, b, True))
+    greys = random.Random(1).choices(range(4), k=321 * 241)
+    gray, depth = pikepdf.Name.DeviceGray, dict(BitsPerComponent=8)
+    a = one_stream_pdf(work, 'greys.pdf', 321, 241, 1 / 7, bytes(80 * g for g in greys), ColorSpace=gray, **depth)
+    b = one_stream_pdf(work, 'greys-indexed.pdf', 321, 241, 1 / 7, bytes(greys), **depth,
+                       ColorSpace=pikepdf.Array([pikepdf.Name.Indexed, gray, 3, bytes([0, 80, 160, 240])]))
+    cases.append(('an image of four greys as an Indexed one, which only MuPDF draws differently', a, b, 'mupdf'))
+    b = one_stream_pdf(work, 'ring-jbig2.pdf', 99, 60, 1, RING_JBIG2, ColorSpace=gray, BitsPerComponent=1, Filter=pikepdf.Name.JBIG2Decode)
+    for flip in (False, True):
+        a = one_stream_pdf(work, f'ring-{int(flip)}.pdf', 99, 60, 1, ring(flip), ColorSpace=gray, BitsPerComponent=1)
+        cases.append((f"a 1-bit image as JBIG2{', one pixel flipped' * flip}", a, b, flip))
     if fax_pdf:
         for flip in (False, True):
             with pikepdf.open(fax_pdf) as p:
@@ -365,9 +409,10 @@ def main():
         r = subprocess.run(['python3', '-I', os.path.join(HERE, 'verify_pdf.py'), orig, changed], capture_output=True, text=True)
         objects_renderers = json.loads(r.stdout.strip().splitlines()[-1])
         render = vr.compare(orig, changed)
-        flagged = {'qpdf/pikepdf/PDFium': not objects_renderers['identical'], 'Poppler/pdf.js': not render['identical']}
+        flagged = {'qpdf/pikepdf/PDFium': not objects_renderers['identical'], 'Poppler/pdf.js/MuPDF': not render['identical']}
         caught = any(flagged.values())
-        good = caught == should_flag
+        # A name instead of True: that renderer must say so, and no other.
+        good = caught == should_flag if isinstance(should_flag, bool) else {s.split()[0] for s in render['problems']} == {should_flag}
         ok &= good
         print(f"{'ok ' if good else 'BAD'} {what}: {'flagged by ' + ', '.join(k for k, v in flagged.items() if v) if caught else 'passed'}")
     sys.exit(0 if ok else 1)

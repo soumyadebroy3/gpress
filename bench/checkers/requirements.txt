@@ -1,5 +1,7 @@
 pikepdf==10.18.0
 pypdfium2==5.13.0
+# The last version that needs no other package; 2.0 and later need several more, onnxruntime among them.
+PyMuPDF==1.28.2
 Pillow==13.0.0
 # pikepdf's own requirements, pinned too
 lxml==6.1.3

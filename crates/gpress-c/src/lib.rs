@@ -54,8 +54,8 @@ pub struct GpressOptions {
     pub decrypt: u8,
     /// 1 = use the optional existing library (Lepton) when the build has it.
     pub use_existing_libraries: u8,
-    /// 1 = write an 8-bit image of few colours as an Indexed image when that is smaller. (A byte that was
-    /// padding: no other field moved when it came.)
+    /// 1 = write an 8-bit image of few colours as an Indexed image when that is smaller; 0 by default. (A byte
+    /// that was padding: no other field moved when it came.)
     pub palette: u8,
     /// 1 = for measuring: `effort` is the engine's own lossless level (0..=100), and nothing is lossy unless
     /// an override below is set.
@@ -430,6 +430,7 @@ mod tests {
         assert_eq!((z.effort.level(), z.engine_effort, z.lossy, z.check()), (0, None, None, Ok(())));
         assert_eq!(z.store_budget, gpress::Options::default().store_budget, "0 is the default");
         assert_eq!(from(Some(&GpressOptions { store_budget: 4096, ..o })).unwrap().store_budget, 4096);
+        assert!(from(Some(&GpressOptions { palette: 1, ..o })).unwrap().palette);
         let engine = from(Some(&GpressOptions { effort: 50, effort_is_engine_level: 1, ..o })).unwrap();
         assert_eq!((engine.engine_effort, engine.rewrite().effort, engine.rewrite().lossy), (Some(50), 50, Lossy::OFF));
         let photos = from(Some(&GpressOptions { effort: 80, photo_ppi: 200, ..o })).unwrap();
@@ -503,7 +504,7 @@ mod tests {
             gpress_options_default(&mut o);
             assert_eq!(
                 (o.effort, o.jbig2, o.palette, o.decrypt, o.max_len, o.max_decoded),
-                (40, 1, 1, 1, 1 << 30, 256 << 20)
+                (40, 1, 0, 1, 1 << 30, 256 << 20)
             );
             // Without the archive: compress and expand give GPRESS_ERR_NEEDS_FEATURE, a message that names the
             // feature and no output; optimize works.

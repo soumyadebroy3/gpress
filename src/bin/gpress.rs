@@ -16,7 +16,7 @@
 //! --max-stream BYTES (normal PDF), --max-stream-archive BYTES, --max-decoded BYTES (the archive's decoded-bytes
 //! budget, for pack and unpack), --max-len BYTES (unpack: a file declaring more is refused),
 //! --objects-per-stream N, --time-budget MS (give up after that long), --ignore-conformance,
-//! --no-flate-over-jpeg, --no-jpeg-tables, --no-jbig2, --no-palette, --keep-encrypted, --store-budget BYTES
+//! --no-flate-over-jpeg, --no-jpeg-tables, --no-jbig2, --palette, --keep-encrypted, --store-budget BYTES
 //! (normal PDF), --photo-ppi N, --art-ppi N, --jpeg-quality N (normal PDF: each sets one setting of the lossy
 //! image step, see `gpress::Lossy`, over the effort's; 0 leaves it as it is), --rule NAME=VALUE (one of the
 //! engine's tuning values by its name, such as lossy_min_saving=20; several with commas between or the flag
@@ -91,7 +91,7 @@ options: --effort N (0, 20, 40 lossless: fast .. smallest, default 40; 60, 80, 1
          --engine-effort N (measuring: the engine's lossless level, 0 .. 100)   --threads N (0: up to 8 cores; max 64)
          --max-input BYTES   --max-stream BYTES (normal PDF)   --max-stream-archive BYTES   --max-decoded BYTES (archive,
          pack and unpack)   --max-len BYTES (unpack)   --objects-per-stream N   --time-budget MS   --ignore-conformance
-         --no-flate-over-jpeg   --no-jpeg-tables   --no-jbig2   --no-palette   --keep-encrypted
+         --no-flate-over-jpeg   --no-jpeg-tables   --no-jbig2   --palette   --keep-encrypted
          --store-budget BYTES (normal PDF)   --photo-ppi N   --art-ppi N   --jpeg-quality N (one setting of the lossy
          image step each, over the effort's)
          --rule NAME=VALUE (a tuning value by name, such as lossy_min_saving=20; again, or with commas, for more;
@@ -138,7 +138,7 @@ const SWITCHES: &[&str] = &[
     "--no-flate-over-jpeg",
     "--no-jpeg-tables",
     "--no-jbig2",
-    "--no-palette",
+    "--palette",
     "--keep-encrypted",
     "--no-decrypt",
     "--no-existing",
@@ -260,7 +260,7 @@ fn main() {
     lib.flate_over_jpeg = !flag("--no-flate-over-jpeg");
     lib.jpeg_tables = !flag("--no-jpeg-tables");
     lib.jbig2 = !flag("--no-jbig2");
-    lib.palette = !flag("--no-palette");
+    lib.palette = flag("--palette");
     lib.rewrite_encrypted = !flag("--keep-encrypted");
     // The lossy image step: single settings over what the effort means (after --effort and --engine-effort:
     // an override starts from what they mean).
