@@ -340,12 +340,17 @@ fn the_output_takes_the_place_of_the_input_whole_or_not_at_all() {
             std::fs::write(dir.join(name), &pdf).unwrap();
             std::fs::set_permissions(dir.join(name), PermissionsExt::from_mode(mode)).unwrap();
         };
-        // Cut short by a limit on the size of a file: what was there is still there.
+        // Cut short by a limit on the size of a file, first as an error of the write and then as the signal that
+        // ends the run: what was there is still there.
         old("in.pdf", 0o644);
-        let cut = format!("ulimit -f 1; exec '{}' optimize in.pdf in.pdf --effort 0", env!("CARGO_BIN_EXE_gpress"));
-        let r = Command::new("sh").current_dir(&dir).args(["-c", &cut]).output().unwrap();
-        assert!(!r.status.success());
-        assert!(std::fs::read(dir.join("in.pdf")).unwrap() == pdf);
+        for (trap, code, left) in [("trap '' XFSZ;", Some(2), 1), ("", None, 2)] {
+            let gpress = env!("CARGO_BIN_EXE_gpress");
+            let cut = format!("{trap} ulimit -f 1; exec '{gpress}' optimize in.pdf in.pdf --effort 0");
+            let r = Command::new("sh").current_dir(&dir).args(["-c", &cut]).output().unwrap();
+            assert_eq!(r.status.code(), code, "{}", String::from_utf8_lossy(&r.stderr));
+            assert!(std::fs::read(dir.join("in.pdf")).unwrap() == pdf);
+            assert_eq!(files(), left);
+        }
         // The mode is kept, a symbolic link stays one and what it names is written.
         old("out.pdf", 0o600);
         symlink("out.pdf", dir.join("link.pdf")).unwrap();

@@ -723,11 +723,8 @@ fn save(path: &str, data: &[u8]) -> std::io::Result<()> {
         return Ok(());
     }
     let _ = std::fs::remove_file(&new);
-    match written {
-        // A full disk: what is there makes room for a file no larger than it, and else is better left alone.
-        Err(e) if old.is_none_or(|m| m.len() < data.len() as u64) => Err(e),
-        _ => std::fs::write(path, data),
-    }
+    written?; // A full disk: what is there stays.
+    std::fs::write(path, data)
 }
 
 /// A new file in the folder of `path`, its name, and the name it is to take: `path`, or what that names as a
