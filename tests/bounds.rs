@@ -6,12 +6,13 @@
 #[path = "common/flate.rs"]
 mod flate;
 
+use gpress::clock::Deadline;
 #[cfg(feature = "archive")]
 use gpress::pack::{pack, pack_with, unpack, unpack_with, PackOptions, UnpackError, UnpackOptions, MAGIC};
 use gpress::pdf::object::Obj;
 use gpress::pdf::rewrite::{optimize, Options, Outcome};
-use gpress::pdf::xref;
-use std::time::Instant;
+use gpress::pdf::xref::{self, Limits, LoadError};
+use std::time::{Duration, Instant};
 
 /// zlib's own stream at level 6, or in a build without the archive our encoder's: the cross-reference rows
 /// below must make a small file either way (`flate` would store them).
@@ -520,6 +521,300 @@ fn cross_reference_rows_are_bounded_by_the_file_size() {
     }
     let many = with_free_rows(50_000);
     smaller(&quick(&many, &Options::effort(100)), &many);
+}
+
+/// A page beside `k` objects named by the catalog, all their headers (each followed by its `open`) before the one
+/// `tail`: each object holds the headers of the ones after it.
+fn overlapping(k: usize, open: impl Fn(usize) -> String, tail: &[u8]) -> Vec<u8> {
+    let mut d = b"%PDF-1.4\n".to_vec();
+    let mut offs = vec![];
+    let refs: String = (0..k).map(|i| format!("{} 0 R ", 4 + i)).collect();
+    for (n, body) in [
+        (1, format!("<< /Type /Catalog /Pages 2 0 R /C [{refs}] >>")),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into()),
+        (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into()),
+    ] {
+        offs.push(d.len());
+        d.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    for i in 0..k {
+        offs.push(d.len());
+        d.extend_from_slice(format!("{} 0 obj{}", 4 + i, open(i)).as_bytes());
+    }
+    d.extend_from_slice(tail);
+    let x = d.len();
+    d.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", 4 + k).as_bytes());
+    offs.iter().for_each(|o| d.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes()));
+    d.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", 4 + k).as_bytes());
+    d
+}
+
+/// A page whose cross-reference table is the last of a chain of `k` empty ones, each naming a place in the white
+/// space before one cross-reference stream (/XRefStm) of one row in 256 KiB.
+fn one_stream_named_by(k: usize) -> Vec<u8> {
+    let mut d = b"%PDF-1.5\n".to_vec();
+    let mut offs = Vec::new();
+    for (n, body) in &page_objects() {
+        offs.push(d.len());
+        d.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        d.extend_from_slice(body);
+        d.extend_from_slice(b"\nendobj\n");
+    }
+    d.resize(d.len() + k, b' ');
+    let x = d.len();
+    let rows = z(&vec![0u8; 256 << 10]);
+    d.extend_from_slice(b"5 0 obj\n");
+    d.extend_from_slice(&stream("/Type /XRef /Size 6 /Index [0 1] /W [8 8 8] /Filter /FlateDecode", &rows));
+    d.extend_from_slice(b"\nendobj\n");
+    let mut prev = d.len();
+    d.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    offs.iter().for_each(|o| d.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes()));
+    d.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\n");
+    for i in 0..k {
+        let here = d.len();
+        let t = format!("xref\n0 0\ntrailer\n<< /Size 6 /Root 1 0 R /XRefStm {} /Prev {prev} >>\n", x - i);
+        d.extend_from_slice(t.as_bytes());
+        prev = here;
+    }
+    d.extend_from_slice(format!("startxref\n{prev}\n%%EOF\n").as_bytes());
+    d
+}
+
+#[test]
+fn what_a_file_takes_to_read_is_bounded_by_its_size() {
+    const NO_ROOM: &str = "objects past what a file of this size may take to read";
+    // With a max_stream of 1 MiB: 4 MiB, or 512 bytes per byte of the file when that is more.
+    let opt = Options { max_stream: 1 << 20, ..Options::effort(0) };
+    let reason = |d: &[u8]| match quick(d, &opt).outcome {
+        Outcome::Untouched(why) => why,
+        _ => String::new(),
+    };
+    // Arrays of one number, 3 bytes and 131 of the budget each, in an object stream.
+    let nested = |k: usize| {
+        let mut raw = b"4 0 [".to_vec();
+        raw.extend_from_slice(&b"[0]".repeat(k));
+        raw.push(b']');
+        let mut d = b"%PDF-1.5\n".to_vec();
+        let mut rows = vec![0u8; 6];
+        let packed = stream("/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode", &z(&raw));
+        let mut objs = page_objects();
+        objs[0].1 = b"<< /Type /Catalog /Pages 2 0 R /C 4 0 R >>".to_vec();
+        objs[2].1 = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_vec();
+        objs[3] = (5, packed);
+        for (n, body) in &objs {
+            if *n == 5 {
+                rows.extend_from_slice(&[2, 0, 0, 0, 5, 0]);
+            }
+            rows.push(1);
+            rows.extend_from_slice(&(d.len() as u32).to_be_bytes());
+            rows.push(0);
+            d.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+            d.extend_from_slice(body);
+            d.extend_from_slice(b"\nendobj\n");
+        }
+        let x = d.len();
+        d.extend_from_slice(b"6 0 obj\n");
+        d.extend_from_slice(&stream("/Type /XRef /Size 6 /W [1 4 1] /Root 1 0 R", &rows));
+        d.extend_from_slice(format!("\nendobj\nstartxref\n{x}\n%%EOF\n").as_bytes());
+        d
+    };
+    assert!(!reason(&nested(20_000)).contains("unreadable"), "{}", reason(&nested(20_000)));
+    assert!(reason(&nested(50_000)).contains(NO_ROOM), "{}", reason(&nested(50_000)));
+    // Each save reads them again: once is within the budget, four times is not.
+    let often = updated(&nested(20_000), 7, 3);
+    assert_eq!(reason(&often), xref::TOO_MANY);
+    // A save whose own rows are past the budget of a file that ends with it, though not past the whole file's.
+    let long = [with_free_rows(40_000), b"%".repeat(20_000), b"\n".to_vec()].concat();
+    assert!(!reason(&long).contains(NO_ROOM), "{}", reason(&long));
+    assert_eq!(reason(&updated(&long, 7, 1)), xref::TOO_MANY);
+    // Objects that share one end: behind a comment, and as streams that each hold the next one.
+    let comments = |k: usize| overlapping(k, |_| " %".into(), b"\n0\nendobj\n");
+    assert!(!reason(&comments(100)).contains("unreadable"), "{}", reason(&comments(100)));
+    assert!(reason(&comments(4000)).contains(NO_ROOM), "{}", reason(&comments(4000)));
+    // (`own`: what of the end each stream has for itself, inside the one before it.)
+    let shared_end = |k: usize, own: &[u8], end: &[u8]| {
+        let mut lens = vec![0usize];
+        for i in (0..k - 1).rev() {
+            let inner = lens[lens.len() - 1];
+            let head = format!("{} 0 obj\n<</Length {inner}>>\nstream\n", 5 + i);
+            lens.push(inner + head.len() + own.len());
+        }
+        lens.reverse();
+        overlapping(k, |i| format!("\n<</Length {}>>\nstream\n", lens[i]), end)
+    };
+    const END: &[u8] = b"\nendstream\nendobj\n";
+    let streams = |k: usize| shared_end(k, END, &END.repeat(k));
+    assert!(!reason(&streams(100)).contains("unreadable"), "{}", reason(&streams(100)));
+    assert!(reason(&streams(2000)).contains(NO_ROOM), "{}", reason(&streams(2000)));
+    let comment_after = |k: usize| shared_end(k, b"", &[&b"%".repeat(1 << 16), END].concat());
+    assert!(!reason(&comment_after(10)).contains("unreadable"), "{}", reason(&comment_after(10)));
+    assert!(reason(&comment_after(2000)).contains(NO_ROOM), "{}", reason(&comment_after(2000)));
+    // One cross-reference stream named by many sections counts each time it is read.
+    assert!(!reason(&one_stream_named_by(10)).contains("unreadable"), "{}", reason(&one_stream_named_by(10)));
+    assert!(reason(&one_stream_named_by(300)).contains(NO_ROOM), "{}", reason(&one_stream_named_by(300)));
+    // So does one of its own for each of 20 saves.
+    let mut saves = classic(&page_objects(), "5");
+    let rows = z(&z(&vec![0u8; 1 << 20]));
+    let dict = "/Type /XRef /Size 6 /Index [0 1] /W [8 8 8] /Filter [/FlateDecode /FlateDecode]";
+    for _ in 0..20 {
+        let x = saves.len();
+        saves.extend_from_slice(b"5 0 obj\n");
+        saves.extend_from_slice(&stream(dict, &rows));
+        saves.extend_from_slice(format!("\nendobj\nstartxref\n{x}\n%%EOF\n").as_bytes());
+    }
+    assert_eq!(xref::saves_at_most(&saves, 64, Limits::once(1 << 20)).err(), Some(xref::TOO_MANY));
+    assert_eq!(xref::saves(&saves).map(|s| s.len()), Ok(21));
+    // So does every row, free or not.
+    assert!(!reason(&with_free_rows(20_000)).contains("unreadable"), "{}", reason(&with_free_rows(20_000)));
+    assert!(reason(&with_free_rows(50_000)).contains(NO_ROOM), "{}", reason(&with_free_rows(50_000)));
+    // Read without limits, as our own output is, every one of them opens.
+    for d in [nested(50_000), comments(4000), streams(2000), comment_after(2000), one_stream_named_by(300)] {
+        assert!(xref::open(&d).is_ok());
+    }
+}
+
+/// A page with a tagged table of `k` cells, their attributes written out the way office programs do, in object streams.
+fn tagged(k: usize) -> Vec<u8> {
+    let cell = |i: usize| {
+        let (x, y) = (40 + i % 10 * 52, 780 - i / 10 % 60 * 12);
+        format!(
+            "<</Type/StructElem/S/TD/P 6 0 R/Pg 3 0 R/A[<</O/Table/RowSpan 1/ColSpan 1/Scope/Column>><</O/Layout\
+             /Placement/Block/WritingMode/LrTb/BBox[{x} {y} {} {}]/Width 52/Height 12/BlockAlign/Middle/InlineAlign\
+             /Start/BorderStyle/Solid/BorderThickness 1/BorderColor[0 0 0]/Padding[2 2 2 2]>>]/K {i}>>",
+            x + 52,
+            y + 12
+        )
+    };
+    let kids: String = (0..k).map(|i| format!("{} 0 R ", 7 + i)).collect();
+    let mut packed =
+        vec!["<</Type/StructTreeRoot/K 6 0 R>>".into(), format!("<</Type/StructElem/S/Table/P 5 0 R/K[{kids}]>>")];
+    packed.extend((0..k).map(cell));
+    let mut objs = page_objects();
+    objs[0].1 = b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>".to_vec();
+    let mut rows = vec![0u8; 8];
+    let mut inside = Vec::new();
+    for (s, part) in packed.chunks(1000).enumerate() {
+        let (mut head, mut body) = (String::new(), String::new());
+        for (i, o) in part.iter().enumerate() {
+            head += &format!("{} {} ", 5 + s * 1000 + i, body.len());
+            body += o;
+            body.push(' ');
+            inside.push([&[2][..], &(7 + k as u32 + s as u32).to_be_bytes(), &[0], &(i as u16).to_be_bytes()].concat());
+        }
+        let dict = format!("/Type /ObjStm /N {} /First {} /Filter /FlateDecode", part.len(), head.len());
+        objs.push((7 + k as u64 + s as u64, stream(&dict, &z((head + &body).as_bytes()))));
+    }
+    let mut d = b"%PDF-1.5\n".to_vec();
+    for (i, (n, body)) in objs.iter().enumerate() {
+        if i == 4 {
+            rows.extend(inside.concat());
+        }
+        rows.push(1);
+        rows.extend_from_slice(&(d.len() as u32).to_be_bytes());
+        rows.extend_from_slice(&[0; 3]);
+        d.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        d.extend_from_slice(body);
+        d.extend_from_slice(b"\nendobj\n");
+    }
+    let (x, size) = (d.len(), rows.len() / 8);
+    d.extend_from_slice(format!("{size} 0 obj\n").as_bytes());
+    let dict = format!("/Type /XRef /Size {size} /W [1 4 3] /Root 1 0 R /Filter /FlateDecode");
+    d.extend_from_slice(&stream(&dict, &z(&rows)));
+    d.extend_from_slice(format!("\nendobj\nstartxref\n{x}\n%%EOF\n").as_bytes());
+    d
+}
+
+/// `pdf`, a file whose cross-reference data is a stream, saved `k` times more, each time with another title (`free` and
+/// the number after it are not in use).
+fn updated(pdf: &[u8], free: usize, k: usize) -> Vec<u8> {
+    let mut d = pdf.to_vec();
+    let last = d.windows(9).rposition(|w| w == b"startxref").unwrap();
+    let text = String::from_utf8_lossy(&d[last..]).into_owned();
+    let mut prev: usize = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+    for i in 0..k {
+        let at = d.len();
+        d.extend_from_slice(format!("{free} 0 obj\n<< /Title (Save {i}) >>\nendobj\n").as_bytes());
+        let x = d.len();
+        let rows: Vec<u8> = [at, x].iter().flat_map(|&o| [&[1][..], &(o as u32).to_be_bytes()].concat()).collect();
+        let dict = format!(
+            "/Type /XRef /Size {} /Index [{free} 2] /W [1 4 0] /Root 1 0 R /Info {free} 0 R /Prev {prev}",
+            free + 2
+        );
+        d.extend_from_slice(format!("{} 0 obj\n", free + 1).as_bytes());
+        d.extend_from_slice(&stream(&dict, &rows));
+        d.extend_from_slice(format!("\nendobj\nstartxref\n{x}\n%%EOF\n").as_bytes());
+        prev = x;
+    }
+    d
+}
+
+#[test]
+fn a_large_tagged_table_is_within_what_a_file_may_take() {
+    let opt = Options { max_stream: 1 << 20, ..Options::effort(20) };
+    let pdf = tagged(2000);
+    let once = optimize(&pdf, &opt);
+    smaller(&once, &pdf);
+    // Our own output packs the same objects into fewer bytes: 200 and more of the budget for each. It is read too.
+    let doc = xref::open_with(&once.data, Limits::once(1 << 20)).unwrap();
+    doc.entries.keys().for_each(|&n| drop(doc.load(n)));
+    let per_byte = doc.taken() / once.data.len() as u64;
+    assert!((200..xref::ROOM_PER_BYTE).contains(&per_byte), "{per_byte}");
+    if let Outcome::Untouched(why) = optimize(&once.data, &opt).outcome {
+        assert_eq!(why, "no saving possible");
+    }
+    // So is a file saved three times more, though the four saves together take more than one read may.
+    let saved = updated(&once.data, *doc.entries.keys().max().unwrap() as usize + 1, 3);
+    assert!(4 * per_byte > xref::ROOM_PER_BYTE);
+    smaller(&optimize(&saved, &opt), &saved);
+}
+
+#[test]
+fn nothing_is_read_after_the_deadline() {
+    let pdf = classic(&page_objects(), "5");
+    let gone = Deadline::after(Duration::ZERO);
+    assert_eq!(xref::open_with(&pdf, Limits::KEEP.by(gone)).err(), Some(LoadError::OutOfTime));
+    assert!(xref::saves(&pdf).is_ok() && xref::saves_at_most(&pdf, 64, Limits::KEEP.by(gone)).is_err());
+    // It passes between opening the file and reading an object.
+    let doc = xref::open_with(&pdf, Limits::KEEP.by(Deadline::after(Duration::from_millis(300)))).unwrap();
+    assert!(doc.load(1).is_ok());
+    std::thread::sleep(Duration::from_millis(310));
+    assert_eq!(doc.load(1), Err(LoadError::OutOfTime));
+    // The rewrite says that the time ran out, whatever it was doing then.
+    let r = optimize(&pdf, &Options { deadline: gone, ..Options::effort(0) });
+    assert!(matches!(r.outcome, Outcome::TimedOut) && r.data == pdf);
+}
+
+#[test]
+fn an_object_many_streams_refer_to_is_not_read_for_each() {
+    // 1,000 images over one /DeviceN colour space of 60,000 names.
+    let names: String = (0..60_000).map(|i| format!("/N{i}")).collect();
+    let mut objs = page_objects();
+    objs.push((5, format!("[/DeviceN [{names}] /DeviceRGB 6 0 R]").into_bytes()));
+    objs.push((6, b"<< /FunctionType 2 /Domain [0 1] /N 1 >>".to_vec()));
+    let image = "/Type /XObject /Subtype /Image /Width 8 /Height 8";
+    for i in 0..1000u64 {
+        let px = z(format!("{i:03}").repeat(64).as_bytes());
+        let dict = format!("{image} /BitsPerComponent 8 /ColorSpace 5 0 R /Filter /FlateDecode");
+        objs.push((7 + i, stream(&dict, &px)));
+    }
+    objs[2].1 = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << {} >> >> >>",
+        (0..1000).map(|i| format!("/I{i} {} 0 R ", 7 + i)).collect::<String>()
+    )
+    .into_bytes();
+    let pdf = classic(&objs, "1007");
+    smaller(&quick(&pdf, &Options::effort(0)), &pdf);
+    // 50 fax streams with one dictionary of parameters, longer than the archive reads, 1,500 of them naming one array.
+    let keys: String = (0..1500).map(|i| format!("/K{i} 6 0 R")).collect();
+    let mut objs = page_objects();
+    objs.push((5, format!("<< /K -1 /Columns 1728 {keys} >>").into_bytes()));
+    objs.push((6, format!("[{}]", "[0]".repeat(5000)).into_bytes()));
+    for i in 0..50u64 {
+        let data: Vec<u8> = (0..80).map(|k| (i * 31 + k * k * 7 + 1) as u8).collect();
+        let dict = format!("{image} /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms 5 0 R");
+        objs.push((7 + i, stream(&dict, &data)));
+    }
+    packs_and_restores(&classic(&objs, "57"));
 }
 
 #[test]

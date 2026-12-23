@@ -19,17 +19,16 @@
 //! output, in all three operations.
 //!
 //! Memory on hostile input follows the options rather than what a file claims: `max_input` for the input,
-//! `max_stream` for each filter stage the rewrite decodes from a stream it may re-encode (a stream with no
-//! filter we decode, an image codec's say, is held at its stored size, within `max_input`) and for the object
-//! streams it reads, which are also bounded held at once and in all (see [`Options::max_stream`]),
-//! `max_stream_archive` for each Flate stream compress decodes and for the object streams it reads to open an
-//! encrypted file, and for the archive `max_decoded` (what the parts of one archive may claim in all, declared
-//! in its header and refused up front when over the caller's limit) with `max_len` (the restored length,
-//! likewise). Not yet bounded by an option: cross-reference streams are decoded as far as the file's size
-//! allows, the PDF/A check reads metadata to 16 MiB, and the objects parsed from object streams take more
-//! than the bytes the limits count (an array of small integers about 35 times its bytes). In optimize, and in compress's planning, up to
-//! `threads` streams are decoded at once, each with its own copies, so the peak grows with `threads`; expand
-//! runs on one thread, and compress's coding on one with its restore check beside it.
+//! `max_stream` for each filter stage the rewrite decodes from a stream it may re-encode (a stream with
+//! no filter we decode, an image codec's say, is held at its stored size, within `max_input`) and for the
+//! object streams it reads, which are also bounded held at once and in all (see [`Options::max_stream`]),
+//! `max_stream_archive` for each Flate stream compress decodes and for the object streams it reads to
+//! open an encrypted file, and for the archive `max_decoded` (what the parts of one archive may claim in
+//! all, declared in its header and refused up front when over the caller's limit) with `max_len` (the
+//! restored length, likewise). Not yet bounded by an option: the PDF/A check reads metadata to 16 MiB. In
+//! optimize, and in compress's planning, up to `threads` streams are decoded at once, each with its own
+//! copies, so the peak grows with `threads`; expand runs on one thread, and compress's coding on one with
+//! its restore check beside it.
 //! The encoded outputs optimize keeps for a file are bounded by `store_budget`.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -143,13 +142,16 @@ pub struct Options {
     /// is not encrypted, the catalog's once more) and let go once their objects are read: each may decode to
     /// this much or 256 MiB, whichever is less, at each filter stage; the ones held at once to four times that,
     /// each header entry kept counted as 16 bytes; and all of them, their stored bytes and every stage counted,
-    /// to four times that or 64 bytes per byte of the file, whichever is more. A file past any of these is left
-    /// as it is (with 0, every file that has an object read from an object stream).
+    /// to four times that or 64 bytes per byte of the file, whichever is more. What reading the file takes in all
+    /// is held to four times that or 512 bytes per byte of the file, whichever is more: the bytes of every object
+    /// and cross-reference section, counted each time it is read, what cross-reference streams decode to, 128
+    /// for every cross-reference row and 64 for every array element, dictionary key and dictionary value. A file
+    /// past any of these is left as it is (with 0, every file that has an object read from an object stream).
     pub max_stream: usize,
     /// Archive: largest decoded stream stored in its decoded form, in bytes. A stream that decodes to more
-    /// is stored as it is. (The decoder takes up to 2 GiB per part, whatever this was.) The object streams
-    /// read to open an encrypted file are held to it as `max_stream` holds them; past it, the file's encrypted
-    /// streams are stored as they are.
+    /// is stored as it is. (The decoder takes up to 2 GiB per part, whatever this was.) What is
+    /// read to open an encrypted file is held to it as `max_stream` holds what optimize reads; past it, the
+    /// file's encrypted streams are stored as they are.
     pub max_stream_archive: usize,
     /// Archive, both ways: the most decoded bytes the parts of one archive may claim in all (decoded streams,
     /// and Lepton data). Compress: in file order, a stream whose claim doesn't fit in what is left is stored
@@ -204,9 +206,10 @@ pub struct Options {
     /// Give up after this much wall time: the call then returns [`Error::TimeBudget`] and nothing else, and
     /// the input is unchanged. A call that finishes in time gives the same bytes as one without a budget
     /// (the engine never decides anything from time). Checked between streams, Flate segments and archive
-    /// parts (every 64 KiB of model work) in all three operations, so a budget may be overshot by a little
-    /// (on expand by one part's zlib re-creation). `None` = no limit. On a platform without a clock
-    /// (WebAssembly without a host clock) there is no budget.
+    /// parts (every 64 KiB of model work) in all three operations, and between the cross-reference sections and
+    /// objects of a PDF while it is read, so a budget may be overshot by a little (on expand by one part's zlib
+    /// re-creation). `None` = no limit. On a platform without a clock (WebAssembly without a host clock) there
+    /// is no budget.
     pub time_budget: Option<Duration>,
     /// Archive: the tuning values compress works by, each with a name, a default and a range
     /// ([`ArchiveRules`]); they are the group `archive_` of [`Options::set_rule`], as in

@@ -30,7 +30,7 @@ pub(super) fn crypt_plans(d: &[u8], plans: Vec<Plan>, opt: &PackOptions) -> Vec<
     if find(d, b"/Encrypt", 0).is_none() {
         return plans;
     }
-    let doc = match xref::open_with(d, xref::Limits::once(opt.max_stream)) {
+    let doc = match xref::open_with(d, xref::Limits::once(opt.max_stream).by(opt.deadline)) {
         Ok(doc) => doc,
         Err(_) => return plans,
     };
@@ -258,6 +258,18 @@ pub(super) fn code_settings<C: Coder>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_encrypted_file_is_read_within_the_deadline() {
+        let d = include_bytes!("../../tests/data/enc/r3_rc4_128.pdf");
+        let decrypted = |deadline| {
+            let plans = plan(d, &PackOptions { decrypt: false, ..PackOptions::default() });
+            let plans = crypt_plans(d, plans, &PackOptions { deadline, ..PackOptions::default() });
+            plans.iter().any(|p| matches!(p, Plan::CryptKey(_)))
+        };
+        assert!(decrypted(crate::clock::Deadline::NONE));
+        assert!(!decrypted(crate::clock::Deadline::after(std::time::Duration::ZERO)));
+    }
 
     #[test]
     fn finds_the_object_before_a_stream() {

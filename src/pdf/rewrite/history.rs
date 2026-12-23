@@ -7,7 +7,7 @@
 //! saves; `rewrite` then goes on with the newest as a file of one save.
 
 use super::*;
-use crate::pdf::xref::{Limits, Save};
+use crate::pdf::xref::Save;
 
 const OPENS: &str = "keeps earlier revisions: a save that doesn't open on its own";
 const GENERATION: &str = "keeps earlier revisions: a reference to another generation";
@@ -55,11 +55,12 @@ fn marker(input: &[u8]) -> Option<&'static str> {
 
 /// The file's saves, oldest first, when it has more than one and they may be read. An earlier save the newest doesn't
 /// link is allowed: it is dropped.
-fn find(input: &[u8], rules: &RewriteRules) -> Result<Vec<Save>, String> {
+fn find(input: &[u8], opt: &Options) -> Result<Vec<Save>, String> {
+    let rules = &opt.rewrite_rules;
     if let Some(why) = marker(input) {
         return Err(why.into());
     }
-    let saves = xref::saves_at_most(input, rules.size(R::most_saves))?;
+    let saves = xref::saves_at_most(input, rules.size(R::most_saves), limits(opt))?;
     // One save in a layout `open_with` doesn't take for one (a hybrid file, say): left as it is, as before.
     if saves.len() < 2 {
         return Err(xref::KEEPS.into());
@@ -78,43 +79,50 @@ fn find(input: &[u8], rules: &RewriteRules) -> Result<Vec<Save>, String> {
     Ok(saves)
 }
 
-/// What reading a file's saves one after another may take in all: the cross-reference rows and the object-stream
-/// bytes that one read of the whole file may take (each save is also held to its own limits, see `xref::Limits`).
-/// Counted after each save, so the reads go past it by at most what the last one may take itself.
+/// What reading a file's saves one after another may take in all: the cross-reference rows and the object-stream bytes
+/// that one read of the whole file may take, and the room of a file as long as the saves together: a file that takes no
+/// more than `ROOM_PER_BYTE` is not refused for being saved often (each save is also held to its own limits, see
+/// `xref::Limits`). Counted after each save, so the reads go past it by at most what the last one may take itself.
 struct Budget {
     rows: usize,
     decoded: u64,
+    room: u64,
 }
 
 impl Budget {
-    fn new(input: &[u8], opt: &Options) -> Budget {
-        let held = Limits::once(opt.max_stream).held.unwrap_or(0);
-        Budget {
-            rows: xref::row_limit(input.len()),
-            decoded: held.max((input.len() as u64).saturating_mul(xref::OBJSTM_PER_BYTE)),
-        }
+    fn new(input: &[u8], saves: &[Save], opt: &Options) -> Budget {
+        let together = saves.iter().fold(0usize, |sum, s| sum.saturating_add(s.end));
+        let decoded = limits(opt).for_file(input.len(), xref::OBJSTM_PER_BYTE);
+        let room = limits(opt).for_file(together, xref::ROOM_PER_BYTE);
+        Budget { rows: xref::row_limit(input.len()), decoded, room }
     }
 
     fn take(&mut self, doc: &Doc) -> Result<(), String> {
         let s = doc.objstm_stats();
         let decoded = s.decoded_bytes.saturating_add(s.stored_bytes);
-        if doc.rows > self.rows || decoded > self.decoded {
+        let room = doc.taken();
+        if doc.rows > self.rows || decoded > self.decoded || room > self.room {
             return Err(xref::TOO_MANY.into());
         }
         self.rows -= doc.rows;
         self.decoded -= decoded;
+        self.room -= room;
         Ok(())
     }
 }
 
-/// Whether the header of object `n` at generation `g` stands at `off`, as `parse_indirect` reads one.
-fn headed(d: &[u8], off: usize, n: u32, g: u16) -> bool {
-    let mut lx = crate::pdf::parse::Lexer::new(d, off.min(d.len()));
+/// Whether the header of object `n` at generation `g` stands at `off`, as `parse_indirect` reads one. The bytes looked
+/// at count as read again (many rows may point into one long comment).
+fn headed(doc: &Doc, off: usize, n: u32, g: u16) -> Result<bool, String> {
+    let start = off.min(doc.data.len());
+    let mut lx = crate::pdf::parse::Lexer::new(doc.data, start);
     let mut number = || {
         lx.skip_ws();
         std::str::from_utf8(lx.regular_token()).ok().and_then(|t| t.parse::<u32>().ok())
     };
-    number() == Some(n) && number() == Some(g as u32) && lx.expect_keyword(b"obj")
+    let found = number() == Some(n) && number() == Some(g as u32) && lx.expect_keyword(b"obj");
+    crate::pdf::parse::spend(&doc.room, (lx.pos - start) as u64).map_err(|_| xref::TOO_MANY)?;
+    Ok(found)
 }
 
 /// Save `k` of `of`, read on its own: the file cut at `end`, opened the way a reader opens it, with everything its
@@ -129,13 +137,12 @@ fn read(
     if opt.deadline.passed() {
         return Err(TIMED_OUT.into());
     }
-    let mut doc = xref::open_with(&input[..end], Limits::once(opt.max_stream)).map_err(|_| OPENS.to_string())?;
+    let mut doc = xref::open_with(&input[..end], limits(opt))
+        .map_err(|e| if xref::past_budget(&e) { xref::TOO_MANY } else { OPENS }.to_string())?;
     if let Some(Err(why)) = &doc.crypt {
         return Err(format!("encrypted: revision {k} of {of}: {why}"));
     }
-    let objs = load_reachable(&doc);
-    budget.take(&doc)?;
-    let objs = objs.map_err(|e| format!("keeps earlier revisions: revision {k} of {of}: {e}"))?;
+    let objs = load_reachable(&doc).map_err(|e| format!("keeps earlier revisions: revision {k} of {of}: {e}"))?;
     // The saves are told apart already: this one is checked as a file of one save.
     doc.has_revisions = false;
     gate(&doc, &objs, true)?;
@@ -180,17 +187,24 @@ fn read(
     }
     // pypdf moves a table's rows to other numbers when one points at another number's object, and looks through
     // the bytes when one points at none.
-    if doc.entries.iter().any(|(&n, e)| matches!(e, Entry::Offset(off, g) if !headed(&input[..end], *off, n, *g))) {
-        return Err(ELSEWHERE.into());
+    for (&n, e) in &doc.entries {
+        let Entry::Offset(off, g) = e else { continue };
+        if opt.deadline.passed() {
+            return Err(TIMED_OUT.into());
+        }
+        if !headed(&doc, *off, n, *g)? {
+            return Err(ELSEWHERE.into());
+        }
     }
+    budget.take(&doc)?;
     Ok(objs)
 }
 
 /// Every save of a file that keeps earlier ones, read and checked on its own, and the list of the earlier saves, which
 /// are dropped. `newest` is what the whole file's trailer reaches.
 pub(super) fn dropped(input: &[u8], opt: &Options, newest: &Reached) -> Result<Vec<Dropped>, String> {
-    let saves = find(input, &opt.rewrite_rules)?;
-    let mut budget = Budget::new(input, opt);
+    let saves = find(input, opt)?;
+    let mut budget = Budget::new(input, &saves, opt);
     let mut out = Vec::new();
     let mut start = 0;
     for (k, save) in saves.iter().enumerate() {

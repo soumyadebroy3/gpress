@@ -3,7 +3,8 @@
 use super::crypt::Crypt;
 use super::filters::{chain, decode_stage, predictor, unpredict, FilterError};
 use super::object::*;
-use super::parse::{parse_indirect, Lexer};
+use super::parse::{parse_indirect, spend, Lexer, NO_ROOM};
+use crate::clock::Deadline;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,6 +16,8 @@ pub enum LoadError {
     BadXref(&'static str),
     BadObject(u32, &'static str),
     Missing(u32),
+    /// `Limits::deadline` has passed.
+    OutOfTime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,7 +59,13 @@ const SHARED: &str = "object stream lists two objects at one offset";
 
 /// Is this an object of an object stream refused for the limits or the rules above (rather than unreadable)?
 fn is_refusal(e: &LoadError) -> bool {
-    matches!(e, LoadError::BadObject(_, why) if [TOO_LARGE, HELD_TOO_MUCH, OVER_BUDGET, RUNS_ON, SHARED].contains(why))
+    const WHY: [&str; 6] = [TOO_LARGE, HELD_TOO_MUCH, OVER_BUDGET, RUNS_ON, SHARED, NO_ROOM];
+    matches!(e, LoadError::BadObject(_, why) if WHY.contains(why))
+}
+
+/// Did reading the cross-reference sections take more than the file may (see `ROOM_PER_BYTE`)?
+pub(crate) fn past_budget(e: &LoadError) -> bool {
+    *e == LoadError::BadXref(NO_ROOM)
 }
 
 /// A decoded object stream: its data, its header as far as the cross-reference data points, how many rows of
@@ -80,7 +89,16 @@ pub const HELD_STREAMS: u64 = 4;
 /// time follows the file's size, not the number of its object streams.
 pub const OBJSTM_PER_BYTE: u64 = 64;
 
-/// What reading object streams may take (see `open_with`).
+/// With `Limits::once`, what reading a file may take in all is this much per byte of the file, or what object streams
+/// may hold at once when that is more: every byte an object or a cross-reference section spans, every byte a
+/// cross-reference stream decodes to at each filter stage, `ROW_COST` for every cross-reference row and
+/// `parse::ITEM_COST` for every array element, dictionary key and dictionary value. A section or an object counts each
+/// time it is read, so that many sections naming one stream, or objects lying in each other's bytes, take no more. (The
+/// test files take 72 at most; the tagged tables of 60,000 cells we made, their object streams packed again by us, 305
+/// at most.)
+pub const ROOM_PER_BYTE: u64 = 512;
+
+/// What reading a file may take (see `open_with`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most bytes an object stream may decode to, at each filter stage.
@@ -93,19 +111,31 @@ pub struct Limits {
     /// decode to at most the larger of `cap` and `OBJSTM_PER_BYTE` per byte of the file. An integer read from
     /// one is remembered (a stream's /Length may be read again); any other object of a stream let go is refused.
     pub held: Option<u64>,
+    /// Once it has passed, no section and no object is read (`LoadError::OutOfTime`).
+    pub deadline: Deadline,
 }
 
 impl Limits {
     /// Object streams of up to `OBJSTM_MAX` bytes at each filter stage (and without filters), each kept once
     /// decoded.
-    pub const KEEP: Limits = Limits { objstm: OBJSTM_MAX, held: None };
+    pub const KEEP: Limits = Limits { objstm: OBJSTM_MAX, held: None, deadline: Deadline::NONE };
 
     /// For reading every object of a document once (optimize, the archive): object streams of up to
     /// `max_stream` bytes (and `OBJSTM_MAX`), `HELD_STREAMS` times that held at once. A file outside these is
     /// refused, and so left as it is.
     pub fn once(max_stream: usize) -> Limits {
         let objstm = max_stream.min(OBJSTM_MAX);
-        Limits { objstm, held: Some((objstm as u64).saturating_mul(HELD_STREAMS)) }
+        Limits { objstm, held: Some((objstm as u64).saturating_mul(HELD_STREAMS)), deadline: Deadline::NONE }
+    }
+
+    /// The same limits, with a deadline.
+    pub fn by(self, deadline: Deadline) -> Limits {
+        Limits { deadline, ..self }
+    }
+
+    /// `per_byte` for each byte of a file of `len` bytes, or `held` when that is more; no limit without `held`.
+    pub fn for_file(&self, len: usize, per_byte: u64) -> u64 {
+        self.held.map_or(u64::MAX, |cap| cap.max((len as u64).saturating_mul(per_byte)))
     }
 }
 
@@ -142,9 +172,27 @@ pub struct ObjStmStats {
 pub const ROWS_PER_BYTE: usize = 16;
 pub const SPARE_ROWS: usize = 1 << 16;
 
+/// What a row read takes of the budget (see `ROOM_PER_BYTE`), about what it takes of memory.
+const ROW_COST: u64 = 128;
+
 /// The most cross-reference rows a file of `len` bytes may have, read or written.
 pub fn row_limit(len: usize) -> usize {
     len.saturating_mul(ROWS_PER_BYTE).saturating_add(SPARE_ROWS)
+}
+
+/// What the cross-reference sections of a file may still take.
+struct Left {
+    rows: usize,
+    /// See `ROOM_PER_BYTE`.
+    room: Cell<u64>,
+    deadline: Deadline,
+}
+
+impl Left {
+    fn new(len: usize, limits: &Limits) -> Left {
+        let room = Cell::new(limits.for_file(len, ROOM_PER_BYTE));
+        Left { rows: row_limit(len), room, deadline: limits.deadline }
+    }
 }
 
 pub struct Doc<'a> {
@@ -173,6 +221,8 @@ pub struct Doc<'a> {
     /// far and no further, so a stream's /N can't size anything on its own), and how many rows point into it.
     objstm_last: HashMap<u32, (u32, usize)>,
     limits: Limits,
+    /// What reading the file may still take (see `ROOM_PER_BYTE`; without `Limits::held`, no limit).
+    pub(crate) room: Cell<u64>,
     /// Bytes the object streams held take (`ObjStm::cost`).
     held: Cell<u64>,
     /// Bytes object streams may still decode to (with `Limits::held`).
@@ -329,17 +379,17 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
     let mut seen = HashSet::new();
     let mut next = Some(off);
     // Rows are counted against the file's size as they are read, before anything holds them.
-    let mut rows_left = row_limit(data.len());
+    let mut left = Left::new(data.len(), &limits);
     while let Some(off) = next {
         if !seen.insert(off) || sections.len() > 1000 {
             return Err(LoadError::BadXref("loop in /Prev"));
         }
-        let (mut entries, trailer, _) = read_section(data, off, &mut rows_left)?;
+        let (mut entries, trailer, _) = read_section(data, off, &mut left)?;
         own_rows.push(entries.len());
         match trailer.get(b"XRefStm") {
             Some(Obj::Int(x)) => {
                 // Hybrid file: the stream supplements the table; table entries win.
-                let (extra, more, _) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut rows_left)?;
+                let (extra, more, _) = read_section(data, usize::try_from(*x).unwrap_or(usize::MAX), &mut left)?;
                 // PDFium takes from the stream's dictionary what the trailer lacks: with an /Encrypt only there, the
                 // file's encrypted streams would go out as if they were plain; with an /Info, the title is lost.
                 if !adds_nothing(&more, &trailer) {
@@ -416,7 +466,7 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
     if !trailer.has(b"Root") {
         return Err(LoadError::BadXref("trailer without /Root"));
     }
-    let budget = limits.held.map_or(u64::MAX, |cap| cap.max((data.len() as u64).saturating_mul(OBJSTM_PER_BYTE)));
+    let budget = limits.for_file(data.len(), OBJSTM_PER_BYTE);
     let mut doc = Doc {
         data,
         version,
@@ -425,11 +475,12 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
         sections: sections.len(),
         has_revisions,
         trailing,
-        rows: row_limit(data.len()) - rows_left,
+        rows: row_limit(data.len()) - left.rows,
         crypt: None,
         objstm_cache: RefCell::new(HashMap::new()),
         objstm_last,
         limits,
+        room: left.room,
         held: Cell::new(0),
         budget: Cell::new(budget),
         ints: RefCell::new(HashMap::new()),
@@ -548,12 +599,12 @@ fn root_metadata(doc: &Doc) -> Result<Option<u32>, String> {
 }
 
 /// A row of cross-reference data, counted against what the file may have (see `row_limit`).
-fn count_row(rows_left: &mut usize) -> Result<(), LoadError> {
-    if *rows_left == 0 {
+fn count_row(left: &mut Left) -> Result<(), LoadError> {
+    if left.rows == 0 {
         return Err(LoadError::BadXref("more cross-reference rows than the file can hold"));
     }
-    *rows_left -= 1;
-    Ok(())
+    left.rows -= 1;
+    spend(&left.room, ROW_COST).map_err(LoadError::BadXref)
 }
 
 /// A section's rows and its trailer (a cross-reference stream's dictionary), and where it ends: after the trailer
@@ -582,24 +633,28 @@ impl Rare {
     }
 }
 
-fn read_section(d: &[u8], off: usize, rows_left: &mut usize) -> Result<Section, LoadError> {
-    read_rows(d, off, rows_left, None)
+fn read_section(d: &[u8], off: usize, left: &mut Left) -> Result<Section, LoadError> {
+    read_rows(d, off, left, None)
 }
 
 /// `read_section`, taking note of the rare rows when `rare` is given.
-fn read_rows(d: &[u8], off: usize, rows_left: &mut usize, mut rare: Option<&mut Rare>) -> Result<Section, LoadError> {
+fn read_rows(d: &[u8], off: usize, left: &mut Left, mut rare: Option<&mut Rare>) -> Result<Section, LoadError> {
+    if left.deadline.passed() {
+        return Err(LoadError::OutOfTime);
+    }
     if off >= d.len() {
         return Err(LoadError::BadXref("offset past the end"));
     }
     if d[off..].starts_with(b"xref") {
-        return read_table(d, off + 4, rows_left, rare);
+        return read_table(d, off + 4, left, rare);
     }
     // An xref stream.
-    let (_, _, o, end) = parse_indirect(d, off, &|l| match l {
+    let length = |l: &Obj| match l {
         Obj::Int(i) if *i >= 0 => Some(usize::try_from(*i).unwrap_or(usize::MAX)),
         _ => None,
-    })
-    .map_err(|_| LoadError::BadXref("xref stream unreadable"))?;
+    };
+    let (_, _, o, end) = parse_indirect(d, off, &length, &left.room)
+        .map_err(|e| LoadError::BadXref(if e.msg == NO_ROOM { NO_ROOM } else { "xref stream unreadable" }))?;
     let s = match o {
         Obj::Stream(s) => s,
         _ => return Err(LoadError::BadXref("xref offset is not a stream")),
@@ -644,8 +699,13 @@ fn read_rows(d: &[u8], off: usize, rows_left: &mut usize, mut rare: Option<&mut 
     // Decoded only as far as the rows the file may have reach (see `row_limit`): a stream of more is
     // refused without holding it.
     let most = row_limit(d.len()).saturating_mul(rec).min(1 << 28);
-    let raw = decode_fully(&s.dict, &s.data, most)
-        .ok_or(LoadError::BadXref("xref stream undecodable or more rows than the file can hold"))?;
+    let raw = decode_within(&s.dict, &s.data, most, &left.room).ok_or(LoadError::BadXref(
+        if left.room.get() < most as u64 {
+            NO_ROOM
+        } else {
+            "xref stream undecodable or more rows than the file can hold"
+        },
+    ))?;
     let field = |b: &[u8]| b.iter().fold(0u64, |a, &x| a << 8 | x as u64);
     let mut out = Vec::new();
     let mut p = 0;
@@ -654,7 +714,7 @@ fn read_rows(d: &[u8], off: usize, rows_left: &mut usize, mut rare: Option<&mut 
             if p + rec > raw.len() {
                 return Err(LoadError::BadXref("xref stream too short"));
             }
-            count_row(rows_left)?;
+            count_row(left)?;
             let r = &raw[p..p + rec];
             p += rec;
             let t = if w[0] == 0 { 1 } else { field(&r[..w[0]]) };
@@ -677,18 +737,17 @@ fn read_rows(d: &[u8], off: usize, rows_left: &mut usize, mut rare: Option<&mut 
     Ok((out, s.dict, end))
 }
 
-fn read_table(
-    d: &[u8],
-    mut pos: usize,
-    rows_left: &mut usize,
-    mut rare: Option<&mut Rare>,
-) -> Result<Section, LoadError> {
+fn read_table(d: &[u8], start: usize, left: &mut Left, mut rare: Option<&mut Rare>) -> Result<Section, LoadError> {
     let mut out = Vec::new();
+    let mut pos = start;
     loop {
-        let mut lx = Lexer::new(d, pos);
+        let mut lx = Lexer { room: Some(&left.room), ..Lexer::new(d, pos) };
         lx.skip_ws();
         if lx.expect_keyword(b"trailer") {
-            let t = lx.parse_obj().map_err(|_| LoadError::BadXref("bad trailer"))?;
+            let t = lx
+                .parse_obj()
+                .map_err(|e| LoadError::BadXref(if e.msg == NO_ROOM { NO_ROOM } else { "bad trailer" }))?;
+            spend(&left.room, (lx.pos - start) as u64).map_err(LoadError::BadXref)?;
             if lx.raw_cr {
                 return Err(LoadError::BadXref(super::parse::RAW_CR));
             }
@@ -710,7 +769,7 @@ fn read_table(
             if p + 18 > d.len() {
                 return Err(LoadError::BadXref("table past the end"));
             }
-            count_row(rows_left)?;
+            count_row(left)?;
             let off = parse_u64(&d[p..p + 10]).ok_or(LoadError::BadXref("bad table entry"))?;
             let gen = parse_uint(&d[p + 11..p + 16]).ok_or(LoadError::BadXref("bad table entry"))?;
             if d[p + 10] != b' ' || d[p + 16] != b' ' {
@@ -744,10 +803,16 @@ fn read_table(
 
 /// Decodes all filters of a stream (general filters only), predictors included.
 pub fn decode_fully(dict: &Dict, data: &[u8], limit: usize) -> Option<Vec<u8>> {
+    decode_within(dict, data, limit, &Cell::new(u64::MAX))
+}
+
+/// `decode_fully`, with what each stage decodes to taken from `room` too.
+fn decode_within(dict: &Dict, data: &[u8], limit: usize, room: &Cell<u64>) -> Option<Vec<u8>> {
     let stages = chain(dict)?;
     let mut cur = data.to_vec();
     for st in &stages {
-        cur = decode_stage(st, &cur, limit).ok()?;
+        cur = decode_stage(st, &cur, (limit as u64).min(room.get()) as usize).ok()?;
+        spend(room, cur.len() as u64).ok()?;
         if st.name == b"FlateDecode" || st.name == b"LZWDecode" {
             cur = unpredict(st, &cur).ok()?;
         }
@@ -818,11 +883,12 @@ fn rows_agree<'r>(rows: impl Iterator<Item = &'r (u32, Entry)>) -> bool {
 ///
 /// No object is loaded. Each section is read once, all of them within the rows a file of this size may have.
 pub fn saves(data: &[u8]) -> Result<Vec<Save>, &'static str> {
-    saves_at_most(data, MOST_SAVES)
+    saves_at_most(data, MOST_SAVES, Limits::KEEP)
 }
 
-/// `saves` with at most `most` saves instead of `MOST_SAVES` (the rewrite's rule `most_saves`); more is an error.
-pub fn saves_at_most(data: &[u8], most: usize) -> Result<Vec<Save>, &'static str> {
+/// `saves` with at most `most` saves instead of `MOST_SAVES` (the rewrite's rule `most_saves`); more is an error. The
+/// sections are read within `limits`.
+pub fn saves_at_most(data: &[u8], most: usize, limits: Limits) -> Result<Vec<Save>, &'static str> {
     // Every `startxref`: where it is, the number after it, the first `%%EOF` after that, and where that save ends.
     let starts = places(data, b"startxref", most.saturating_add(2));
     if starts.len() > most.saturating_add(1) {
@@ -852,7 +918,7 @@ pub fn saves_at_most(data: &[u8], most: usize) -> Result<Vec<Save>, &'static str
     let mut sections: HashMap<usize, Section> = HashMap::new();
     // Each section's free rows with a generation above 0.
     let mut freed: HashMap<usize, Vec<(u32, u16)>> = HashMap::new();
-    let mut rows_left = row_limit(data.len());
+    let mut left = Left::new(data.len(), &limits);
     // The chain from the section `off` names, newest first.
     let mut chain = |off: usize, sections: &mut HashMap<usize, Section>| -> Result<Vec<usize>, &'static str> {
         let mut out: Vec<usize> = Vec::new();
@@ -868,7 +934,13 @@ pub fn saves_at_most(data: &[u8], most: usize) -> Result<Vec<Save>, &'static str
                     return Err(TOO_MANY);
                 }
                 let mut rare = Rare::default();
-                let read = read_rows(data, at, &mut rows_left, Some(&mut rare)).map_err(|_| KEEPS)?;
+                let read = read_rows(data, at, &mut left, Some(&mut rare)).map_err(|e| {
+                    if past_budget(&e) {
+                        TOO_MANY
+                    } else {
+                        KEEPS
+                    }
+                })?;
                 // (A reader that gives up inside a deep trailer loses the keys after that place: PDFium reads 63
                 // levels.)
                 let deep = read.1 .0.iter().any(|(_, v)| nesting(v) >= MOST_NESTED);
@@ -1016,6 +1088,9 @@ impl<'a> Doc<'a> {
         if depth > 8 {
             return Err(LoadError::BadObject(n, "reference chain too deep"));
         }
+        if self.limits.deadline.passed() {
+            return Err(LoadError::OutOfTime);
+        }
         match self.entries.get(&n) {
             None | Some(Entry::Free) => Err(LoadError::Missing(n)),
             Some(&Entry::Offset(off, gen)) => {
@@ -1038,7 +1113,7 @@ impl<'a> Doc<'a> {
                 if off >= self.data.len() {
                     return Err(LoadError::BadObject(n, "offset past the end"));
                 }
-                let (pn, pg, o, _) = parse_indirect(self.data, off, &resolver)
+                let (pn, pg, o, _) = parse_indirect(self.data, off, &resolver, &self.room)
                     .map_err(|e| refused.borrow_mut().take().unwrap_or(LoadError::BadObject(n, e.msg)))?;
                 if pn != n || pg != gen {
                     return Err(LoadError::BadObject(n, "object number at offset differs"));
@@ -1078,8 +1153,9 @@ impl<'a> Doc<'a> {
                     return Err(LoadError::BadObject(n, SHARED));
                 }
                 let (at, end) = (head.at as usize, head.end as usize);
-                let mut lx = Lexer::new(&h.raw[..end], at);
+                let mut lx = Lexer { room: Some(&self.room), ..Lexer::new(&h.raw[..end], at) };
                 let o = lx.parse_obj().map_err(|e| LoadError::BadObject(n, e.msg))?;
+                spend(&self.room, (lx.pos - at) as u64).map_err(|why| LoadError::BadObject(n, why))?;
                 if lx.raw_cr {
                     return Err(LoadError::BadObject(n, super::parse::RAW_CR));
                 }
@@ -1284,6 +1360,11 @@ impl<'a> Doc<'a> {
             cache.clear();
         }
         self.held.set(0);
+    }
+
+    /// What reading the file took so far of the room it has (see `ROOM_PER_BYTE`).
+    pub fn taken(&self) -> u64 {
+        self.limits.for_file(self.data.len(), ROOM_PER_BYTE) - self.room.get()
     }
 
     /// What reading object streams took so far.

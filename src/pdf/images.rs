@@ -1,7 +1,7 @@
 //! Image rows and PNG predictors: undoing them and choosing better ones. A predictor only changes how the
 //! samples are stored; the decoded image is the same.
 
-use super::object::{Dict, Obj};
+use super::object::{Dict, Lookup, Obj};
 use super::rules::{RewriteRules, Rule};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,9 +26,8 @@ impl Geometry {
 const MAX_COLUMNS: i64 = 1 << 24;
 
 /// Colour components of a colour space (None if unknown).
-pub fn components(cs: &Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>) -> Option<usize> {
-    let cs = if let Obj::Ref(..) = cs { resolve(cs)? } else { cs.clone() };
-    match &cs {
+pub fn components(cs: &Obj, resolve: Lookup) -> Option<usize> {
+    match cs.follow(resolve)? {
         Obj::Name(n) => match n.as_slice() {
             b"DeviceGray" | b"CalGray" | b"G" => Some(1),
             b"DeviceRGB" | b"CalRGB" | b"RGB" => Some(3),
@@ -41,13 +40,14 @@ pub fn components(cs: &Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>) -> Option<usi
                 b"Indexed" | b"I" => Some(1),
                 b"CalGray" => Some(1),
                 b"CalRGB" | b"Lab" => Some(3),
-                b"ICCBased" => {
-                    let s = resolve(a.get(1)?)?;
-                    match s {
-                        Obj::Stream(st) => st.dict.get(b"N")?.as_int().map(|n| n as usize),
-                        _ => None,
+                b"ICCBased" => match a.get(1)?.follow(resolve)? {
+                    // Among the first 64 keys: many images may refer to one profile, and real ones have about five.
+                    Obj::Stream(st) => {
+                        let (_, n) = st.dict.0.iter().take(64).find(|(k, _)| k == b"N")?;
+                        usize::try_from(n.as_int()?).ok()
                     }
-                }
+                    _ => None,
+                },
                 b"Separation" => Some(1),
                 b"DeviceN" => match a.get(1)? {
                     Obj::Array(names) => Some(names.len()),
@@ -61,7 +61,7 @@ pub fn components(cs: &Obj, resolve: &dyn Fn(&Obj) -> Option<Obj>) -> Option<usi
 }
 
 /// The geometry of an image XObject's samples.
-pub fn geometry(d: &Dict, resolve: &dyn Fn(&Obj) -> Option<Obj>) -> Option<Geometry> {
+pub fn geometry(d: &Dict, resolve: Lookup) -> Option<Geometry> {
     if d.name(b"Subtype") != Some(b"Image") {
         return None;
     }
@@ -310,6 +310,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_profiles_components_are_among_its_first_keys() {
+        let icc = |before: usize, n: i64| {
+            let mut dict = Dict((0..before).map(|i| (format!("K{i}").into_bytes(), Obj::Null)).collect());
+            dict.set(b"N", Obj::Int(n));
+            let space = [
+                Obj::Name(b"ICCBased".to_vec()),
+                Obj::Stream(Box::new(crate::pdf::object::Stream { dict, data: vec![] })),
+            ];
+            components(&Obj::Array(space.to_vec()), &|_| None)
+        };
+        assert_eq!((icc(63, 4), icc(64, 4), icc(0, -1)), (Some(4), None, None));
+    }
+
+    #[test]
     fn filters_round_trip() {
         let mut s = 3u64;
         let (row, bpp) = (30usize, 3usize);
@@ -379,7 +393,6 @@ mod tests {
 
     #[test]
     fn geometry_is_the_same_on_every_target() {
-        let resolve = |o: &Obj| Some(o.clone());
         let image = |w: i64, bpc: i64, cs: Obj| {
             let mut d = Dict::default();
             d.set(b"Subtype", Obj::Name(b"Image".to_vec()));
@@ -392,12 +405,12 @@ mod tests {
         let devicen =
             |n: usize| Obj::Array(vec![Obj::Name(b"DeviceN".to_vec()), names(n), Obj::Name(b"DeviceRGB".to_vec())]);
         // 2^24 x 32 x 16 bits per row: refused everywhere (a 32-bit usize can't hold the bit count).
-        assert_eq!(geometry(&image(1 << 24, 16, devicen(32)), &resolve), None);
+        assert_eq!(geometry(&image(1 << 24, 16, devicen(32)), &|_| None), None);
         // Just over and just under u32::MAX bits.
-        assert_eq!(geometry(&image(1 << 24, 16, devicen(16)), &resolve), None);
-        let g = geometry(&image((1 << 24) - 1, 16, devicen(16)), &resolve).unwrap();
+        assert_eq!(geometry(&image(1 << 24, 16, devicen(16)), &|_| None), None);
+        let g = geometry(&image((1 << 24) - 1, 16, devicen(16)), &|_| None).unwrap();
         assert_eq!(g.row(), (((1usize << 24) - 1) * 16 * 16).div_ceil(8));
-        assert!(geometry(&image(4000, 8, Obj::Name(b"DeviceRGB".to_vec())), &resolve).is_some());
+        assert!(geometry(&image(4000, 8, Obj::Name(b"DeviceRGB".to_vec())), &|_| None).is_some());
     }
 
     #[test]

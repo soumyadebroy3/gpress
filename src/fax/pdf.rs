@@ -33,7 +33,7 @@ const MAX_JBIG2_PIXELS: u64 = 1 << 30;
 const MAX_CHANGES: usize = 1 << 24;
 use super::jbig2;
 use crate::pdf::filters::chain;
-use crate::pdf::object::{Dict, Obj, Stream};
+use crate::pdf::object::{Dict, Lookup, Obj, Stream};
 
 /// The parameters of a CCITTFaxDecode filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,18 @@ pub struct FaxParams {
 }
 
 impl FaxParams {
+    /// The keys `from` reads.
+    pub const KEYS: [&'static [u8]; 8] = [
+        b"K",
+        b"Columns",
+        b"Rows",
+        b"DamagedRowsBeforeError",
+        b"EncodedByteAlign",
+        b"EndOfLine",
+        b"EndOfBlock",
+        b"BlackIs1",
+    ];
+
     /// From a filter's DecodeParms (None: all defaults). None if a value is not a direct one of the right type.
     pub fn from(parms: Option<&Dict>) -> Option<FaxParams> {
         let get = |k: &[u8]| parms.and_then(|p| p.get(k)).filter(|v| **v != Obj::Null);
@@ -84,9 +96,6 @@ impl FaxParams {
     }
 }
 
-/// Follows a reference with the document's objects.
-pub type Resolve<'a> = &'a dyn Fn(&Obj) -> Option<Obj>;
-
 /// An image dictionary of the two kinds written as JBIG2: a 1-bit DeviceGray image or a stencil mask.
 pub fn one_bit(d: &Dict) -> Result<(), &'static str> {
     if d.name(b"Subtype") != Some(b"Image") {
@@ -106,7 +115,7 @@ pub fn one_bit(d: &Dict) -> Result<(), &'static str> {
 
 /// The parameters of a stream whose only filter is CCITTFaxDecode, and its /Height (Width and Height may be
 /// references to numbers).
-fn lone_fax(s: &Stream, resolve: Resolve) -> Result<(FaxParams, usize), &'static str> {
+fn lone_fax(s: &Stream, resolve: Lookup) -> Result<(FaxParams, usize), &'static str> {
     let stages = chain(&s.dict).ok_or("filter chain unreadable")?;
     if stages.len() != 1 || stages[0].name != b"CCITTFaxDecode" {
         return Err("not a lone CCITTFaxDecode filter");
@@ -114,7 +123,7 @@ fn lone_fax(s: &Stream, resolve: Resolve) -> Result<(FaxParams, usize), &'static
     let d = &s.dict;
     one_bit(d)?;
     let p = FaxParams::from(stages[0].parms.as_ref()).ok_or("parameters not direct values")?;
-    let int = |k: &[u8]| d.get(k).and_then(resolve).and_then(|x| x.as_int());
+    let int = |k: &[u8]| d.get(k).and_then(|v| v.follow(resolve)).and_then(|x| x.as_int());
     let w = int(b"Width").ok_or("no Width")?;
     let h = int(b"Height").ok_or("no Height")?;
     if w != p.columns as i64 {
@@ -197,7 +206,7 @@ fn clean_parse(data: &[u8], p: &FaxParams, h: usize) -> Result<Parsed, &'static 
 }
 
 /// `min_saving`: the percentage the JBIG2 data must save on the fax data (and it must save a byte).
-fn decide(s: &Stream, resolve: Resolve, min_saving: u64) -> Result<(Dict, Vec<u8>), &'static str> {
+fn decide(s: &Stream, resolve: Lookup, min_saving: u64) -> Result<(Dict, Vec<u8>), &'static str> {
     let (p, h) = lone_fax(s, resolve)?;
     let parsed = clean_parse(&s.data, &p, h)?;
     if !affordable(&parsed.image, s.data.len()) {
@@ -236,12 +245,12 @@ fn lone_jbig2(d: &Dict) -> bool {
 
 /// A lone CCITTFaxDecode image as JBIG2 when that is at least `min_saving` percent smaller (5 by default) and
 /// every check passes: (the new dictionary, the new data). None leaves the stream to the other candidates.
-pub fn jbig2_candidate(s: &Stream, resolve: Resolve, min_saving: u64) -> Option<(Dict, Vec<u8>)> {
+pub fn jbig2_candidate(s: &Stream, resolve: Lookup, min_saving: u64) -> Option<(Dict, Vec<u8>)> {
     decide(s, resolve, min_saving).ok()
 }
 
 /// What `jbig2_candidate` does with a stream, in words (for measuring).
-pub fn explain(s: &Stream, resolve: Resolve) -> String {
+pub fn explain(s: &Stream, resolve: Lookup) -> String {
     use crate::pdf::rules::{RewriteRules, Rule};
     match decide(s, resolve, RewriteRules::default().at(Rule::jbig2_min_saving)) {
         Ok((_, out)) => format!("JBIG2 {} -> {} bytes", s.data.len(), out.len()),
@@ -251,7 +260,7 @@ pub fn explain(s: &Stream, resolve: Resolve) -> String {
 
 /// For the self-check: `a` is a lone CCITT image and `b` the JBIG2 stream `jbig2_candidate` makes of it, and
 /// the two filters give the same data (decoded with our decoders).
-pub fn same_image(a: &Stream, b: &Stream, resolve: Resolve) -> bool {
+pub fn same_image(a: &Stream, b: &Stream, resolve: Lookup) -> bool {
     let (p, h) = match lone_fax(a, resolve) {
         Ok(x) => x,
         Err(_) => return false,
