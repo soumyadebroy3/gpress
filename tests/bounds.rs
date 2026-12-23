@@ -414,6 +414,45 @@ fn a_file_without_its_catalog_is_left_untouched() {
 }
 
 #[test]
+fn a_file_without_its_page_tree_is_left_untouched() {
+    // The table frees /Pages. Where the object is in an object stream, PDFium finds it all the same; a rewrite
+    // leaves it out and PDFium does not open that.
+    let mut objs = page_objects();
+    objs[0].1 = b"<< /Type /Catalog /Pages 9 0 R >>".to_vec();
+    let pdf = classic(&objs, "10");
+    assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), "no page tree");
+    // An object that is only a reference is followed; one that leads back to itself is no page tree.
+    objs.push((9, b"2 0 R".to_vec()));
+    let pdf = classic(&objs, "10");
+    smaller(&optimize(&pdf, &Options::effort(0)), &pdf);
+    objs[4].1 = b"9 0 R".to_vec();
+    let pdf = classic(&objs, "10");
+    assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), "no page tree");
+}
+
+#[test]
+fn a_page_count_above_the_number_of_objects_is_left_untouched() {
+    // MuPDF and Poppler open the file while its objects, used or not, are as many as /Count: 5 here, 30 where the
+    // last one is used.
+    let counted = |count: &str| {
+        let mut objs = page_objects();
+        objs[1].1 = format!("<< /Type /Pages /Kids [3 0 R] /Count {count} >>").into_bytes();
+        objs.extend((5..28).map(|n| (n, b"null".to_vec())));
+        objs.extend([(28, b"29 0 R".to_vec()), (29, b"31".to_vec())]);
+        classic(&objs, "30")
+    };
+    for count in ["5", "5.0"] {
+        let pdf = counted(count);
+        smaller(&optimize(&pdf, &Options::effort(0)), &pdf);
+    }
+    for count in ["6", "6.0", "28 0 R", "99999999999999999999"] {
+        let pdf = counted(count);
+        let why = untouched(&optimize(&pdf, &Options::effort(0)), &pdf);
+        assert_eq!(why, "more pages counted than objects", "{count}");
+    }
+}
+
+#[test]
 fn a_name_with_a_raw_byte_80_or_ff_leaves_the_file_untouched() {
     // PDFium ends the name there, and no longer when it is written escaped. (The letter is C3 80 in UTF-8.)
     let mut objs = page_objects();

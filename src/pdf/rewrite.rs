@@ -11,6 +11,7 @@ use super::filters::{self, chain, decode_stage, is_general, Stage};
 use super::images;
 use super::indexed;
 use super::object::*;
+use super::place::num;
 use super::rules::{RewriteRules, Rule as R};
 use super::xref::{self, Doc, Entry};
 use crate::clock::{self, Deadline};
@@ -286,7 +287,8 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     // The cross-reference stream written has a row for every number up to the highest one the document
     // uses, so a file whose numbers go beyond what its size allows for rows (the reader's bound on the rows
     // a file may have) would cost rows out of all proportion to its size. Such a file is left untouched.
-    if highest_number(doc, objs, crypt) as u64 + 1 > xref::row_limit(doc.data.len()) as u64 {
+    let highest = highest_number(doc, objs, crypt);
+    if highest as u64 + 1 > xref::row_limit(doc.data.len()) as u64 {
         return Err("object numbers far apart".into());
     }
     // PDFium opens a file whose trailer holds a value nested 64 dictionaries deep, and not what would be
@@ -316,13 +318,24 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     if holds_header(doc.data, &dangling) {
         return Err("an object in the file is missing from its cross-reference data".into());
     }
-    // A rewrite keeps only what the trailer reaches, and without a catalog that is not the document.
-    let catalog = match doc.trailer.get(b"Root") {
-        Some(Obj::Ref(n, _)) => objs.get(n).map(|(_, o)| o),
+    // A rewrite keeps only what the trailer reaches, and without a catalog and its page tree that is not the document:
+    // PDFium then looks for objects through the whole file, object streams too.
+    let at = |o| match o {
+        Some(&Obj::Ref(n, _)) => objs.get(&n).map(|(_, o)| o),
         direct => direct,
     };
-    if !matches!(catalog, Some(Obj::Dict(_))) {
-        return Err("no document catalog".into());
+    // References are followed to the end: a chain longer than the objects is a loop.
+    let end = |o| (0..objs.len()).fold(o, |o, _| at(o));
+    let Some(Obj::Dict(catalog)) = at(doc.trailer.get(b"Root")) else { return Err("no document catalog".into()) };
+    if let Some(pages) = catalog.get(b"Pages") {
+        let Some(Obj::Dict(pages)) = end(Some(pages)) else { return Err("no page tree".into()) };
+        // MuPDF and Poppler open no file that counts more pages than it has objects, and the one written can have
+        // fewer. (A number too long to read is one too high.)
+        if let Some(count @ (Obj::Int(_) | Obj::Real(_))) = end(pages.get(b"Count")) {
+            if num(count).is_none_or(|n| n > f64::from(highest) + 1.0) {
+                return Err("more pages counted than objects".into());
+            }
+        }
     }
     if !conformance {
         return Ok(());
