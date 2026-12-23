@@ -92,48 +92,55 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
-#[inline]
-fn predict(t: u8, a: u8, b: u8, c: u8) -> u8 {
+fn average(a: u8, b: u8, _: u8) -> u8 {
+    ((a as u16 + b as u16) / 2) as u8
+}
+
+/// Row `cur` of samples stored with PNG predictor type `t` (0 to 4; `prev` is the row above, of zeros above the
+/// first), into `out`.
+fn filter_row(t: u8, cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8]) {
+    #[inline(always)]
+    fn each(cur: &[u8], prev: &[u8], bpp: usize, out: &mut [u8], p: impl Fn(u8, u8, u8) -> u8) {
+        for i in 0..bpp.min(cur.len()) {
+            out[i] = cur[i].wrapping_sub(p(0, prev[i], 0));
+        }
+        // Slices of one length, so that the loop has no bounds checks and is done many bytes at once.
+        let Some(n) = cur.len().checked_sub(bpp) else { return };
+        let (out, x, b) = (&mut out[bpp..][..n], &cur[bpp..], &prev[bpp..][..n]);
+        for i in 0..n {
+            out[i] = x[i].wrapping_sub(p(cur[i], b[i], prev[i]));
+        }
+    }
     match t {
-        0 => 0,
-        1 => a,
-        2 => b,
-        3 => ((a as u16 + b as u16) / 2) as u8,
-        _ => paeth(a, b, c),
+        0 => out.copy_from_slice(cur),
+        1 => each(cur, prev, bpp, out, |a, _, _| a),
+        2 => each(cur, prev, bpp, out, |_, b, _| b),
+        3 => each(cur, prev, bpp, out, average),
+        _ => each(cur, prev, bpp, out, paeth),
     }
 }
 
-/// PNG-predicted rows (type byte + row) back to samples; None unless the data is whole valid rows.
-pub fn png_unfilter(data: &[u8], row: usize, bpp: usize) -> Option<Vec<u8>> {
-    if row == 0 || !data.len().is_multiple_of(row + 1) {
-        return None;
-    }
-    let rows = data.len() / (row + 1);
-    let mut px = vec![0u8; rows * row];
-    for r in 0..rows {
-        let t = data[r * (row + 1)];
-        if t > 4 {
-            return None;
+/// `filter_row` undone in place: `cur` holds the stored bytes and becomes the samples; `prev` holds the samples of
+/// the row above (as many or more).
+pub(crate) fn unfilter_row(t: u8, cur: &mut [u8], prev: &[u8], bpp: usize) {
+    #[inline(always)]
+    fn each(cur: &mut [u8], prev: &[u8], bpp: usize, p: impl Fn(u8, u8, u8) -> u8) {
+        let n = cur.len();
+        let prev = &prev[..n];
+        for i in 0..bpp.min(n) {
+            cur[i] = cur[i].wrapping_add(p(0, prev[i], 0));
         }
-        for i in 0..row {
-            let a = if i >= bpp { px[r * row + i - bpp] } else { 0 };
-            let b = if r > 0 { px[(r - 1) * row + i] } else { 0 };
-            let c = if r > 0 && i >= bpp { px[(r - 1) * row + i - bpp] } else { 0 };
-            px[r * row + i] = data[r * (row + 1) + 1 + i].wrapping_add(predict(t, a, b, c));
+        for i in bpp..n {
+            cur[i] = cur[i].wrapping_add(p(cur[i - bpp], prev[i], prev[i - bpp]));
         }
     }
-    Some(px)
-}
-
-/// TIFF predictor 2 for 8-bit samples back to samples.
-pub fn tiff_unfilter(data: &[u8], row: usize, bpp: usize) -> Vec<u8> {
-    let mut out = data.to_vec();
-    for r in out.chunks_mut(row.max(1)) {
-        for i in bpp..r.len() {
-            r[i] = r[i].wrapping_add(r[i - bpp]);
-        }
+    match t {
+        0 => {}
+        1 => each(cur, prev, bpp, |a, _, _| a),
+        2 => cur.iter_mut().zip(prev).for_each(|(x, &b)| *x = x.wrapping_add(b)),
+        3 => each(cur, prev, bpp, average),
+        _ => each(cur, prev, bpp, paeth),
     }
-    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,32 +164,33 @@ impl Choice {
 }
 
 /// Row `r` of `px` stored with PNG predictor type `t`, into `out` (one byte per sample byte).
-fn residuals(px: &[u8], row: usize, bpp: usize, r: usize, t: u8, out: &mut [u8]) {
+pub(crate) fn residuals(px: &[u8], row: usize, bpp: usize, r: usize, t: u8, out: &mut [u8]) {
     let cur = &px[r * row..(r + 1) * row];
-    let prev = if r > 0 { Some(&px[(r - 1) * row..r * row]) } else { None };
-    for i in 0..row {
-        let a = if i >= bpp { cur[i - bpp] } else { 0 };
-        let b = prev.map_or(0, |p| p[i]);
-        let c = if i >= bpp { prev.map_or(0, |p| p[i - bpp]) } else { 0 };
-        out[i] = cur[i].wrapping_sub(predict(t, a, b, c));
+    if r > 0 {
+        filter_row(t, cur, &px[(r - 1) * row..r * row], bpp, out);
+    } else {
+        filter_row(t, cur, &vec![0; row], bpp, out);
     }
 }
 
 /// The type `how` (`Choice::MinSum` or `Choice::MinBits`) picks for row `r`, the first of equal scores. `cand`
-/// is scratch: it is left with the last type's residuals, not the chosen one's.
-fn row_type(px: &[u8], row: usize, bpp: usize, r: usize, how: Choice, cand: &mut [u8]) -> u8 {
+/// is left with that type's residuals; `other` is scratch.
+fn row_type(px: &[u8], row: usize, bpp: usize, r: usize, how: Choice, cand: &mut Vec<u8>, other: &mut Vec<u8>) -> u8 {
     let mut best = (u64::MAX, 0u8);
     for t in 0..5u8 {
-        residuals(px, row, bpp, r, t, cand);
+        residuals(px, row, bpp, r, t, other);
         let s: u64 = if how == Choice::MinSum {
-            cand.iter().map(|&x| (x as i8).unsigned_abs() as u64).sum()
+            // By pieces whose sum fits 32 bits, which adds up many bytes at once.
+            let sum = |p: &[u8]| p.iter().map(|&x| (x as i8).unsigned_abs() as u32).sum::<u32>() as u64;
+            other.chunks(1 << 16).map(sum).sum()
         } else {
             let mut counts = [0u32; 256];
-            cand.iter().for_each(|&x| counts[x as usize] += 1);
+            other.iter().for_each(|&x| counts[x as usize] += 1);
             entropy_bits(&counts)
         };
         if s < best.0 {
             best = (s, t);
+            std::mem::swap(cand, other);
         }
     }
     best.1
@@ -191,14 +199,16 @@ fn row_type(px: &[u8], row: usize, bpp: usize, r: usize, how: Choice, cand: &mut
 pub fn png_filter(px: &[u8], row: usize, bpp: usize, how: Choice) -> Vec<u8> {
     let rows = px.len() / row;
     let mut out = Vec::with_capacity(rows * (row + 1));
-    let mut cand = vec![0u8; row];
+    let (mut cand, mut other) = (vec![0u8; row], vec![0u8; row]);
     for r in 0..rows {
         let t = match how {
-            Choice::Fixed(t) => t,
-            per_row => row_type(px, row, bpp, r, per_row, &mut cand),
+            Choice::Fixed(t) => {
+                residuals(px, row, bpp, r, t, &mut cand);
+                t
+            }
+            per_row => row_type(px, row, bpp, r, per_row, &mut cand, &mut other),
         };
         out.push(t);
-        residuals(px, row, bpp, r, t, &mut cand);
         out.extend_from_slice(&cand);
     }
     out
@@ -265,7 +275,7 @@ fn candidate_bits(px: &[u8], row: usize, bpp: usize, bands: &[(usize, usize)], p
     let rows = px.len() / row;
     // Counts for: as they are, PNG types 1 to 4, a type for each row.
     let mut counts = [[0u32; 256]; 6];
-    let mut cand = vec![0u8; row];
+    let (mut cand, mut other) = (vec![0u8; row], vec![0u8; row]);
     for &(a, b) in bands {
         for r in a..b.min(rows) {
             for &x in &px[r * row..(r + 1) * row] {
@@ -279,8 +289,7 @@ fn candidate_bits(px: &[u8], row: usize, bpp: usize, bands: &[(usize, usize)], p
                     counts[t as usize][x as usize] += 1;
                 }
             }
-            let t = row_type(px, row, bpp, r, per_row, &mut cand);
-            residuals(px, row, bpp, r, t, &mut cand);
+            let t = row_type(px, row, bpp, r, per_row, &mut cand, &mut other);
             counts[5][t as usize] += 1;
             for &x in &cand {
                 counts[5][x as usize] += 1;
@@ -308,6 +317,7 @@ fn entropy_bits(counts: &[u32; 256]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pdf::filters::{unpredict, Stage};
 
     #[test]
     fn a_profiles_components_are_among_its_first_keys() {
@@ -338,8 +348,31 @@ mod tests {
         for how in
             [Choice::Fixed(0), Choice::Fixed(1), Choice::Fixed(2), Choice::Fixed(3), Choice::Fixed(4), Choice::MinSum]
         {
-            let f = png_filter(&px, row, bpp, how);
-            assert_eq!(png_unfilter(&f, row, bpp).unwrap(), px);
+            let mut f = png_filter(&px, row, bpp, how);
+            let mut above = vec![0; row];
+            for (stored, want) in f.chunks_exact_mut(row + 1).zip(px.chunks_exact(row)) {
+                let (t, cur) = stored.split_first_mut().unwrap();
+                unfilter_row(*t, cur, &above, bpp);
+                assert_eq!(cur, want, "{how:?}, type {t}");
+                above.copy_from_slice(cur);
+            }
+        }
+    }
+
+    #[test]
+    fn average_and_paeth_rows_have_the_bytes_png_defines() {
+        // Worked out by hand, so that a mistake the writer and the reader share shows: Average has an odd sum and one
+        // over 255; the second Paeth row predicts from above (three times), the left, above left and the left, with
+        // ties at its second (above, not above left) and fourth sample (the left, not above left).
+        let px = [100u8, 80, 120, 130, 120, 121, 110, 85, 100, 140, 131, 0];
+        for (t, want) in [
+            (3u8, [3u8, 100, 30, 80, 70, 55, 61, 3, 60, 246, 254, 25, 1, 130]),
+            (4, [4, 100, 236, 40, 10, 246, 1, 4, 10, 5, 236, 40, 1, 125]),
+        ] {
+            assert_eq!(png_filter(&px, 6, 1, Choice::Fixed(t)), want, "type {t}");
+            let parms = [(b"Predictor".to_vec(), Obj::Int(15)), (b"Columns".to_vec(), Obj::Int(6))];
+            let st = Stage { name: b"FlateDecode".to_vec(), parms: Some(Dict(parms.to_vec())) };
+            assert_eq!(unpredict(&st, &want).unwrap(), px, "type {t}");
         }
     }
 

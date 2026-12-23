@@ -155,41 +155,19 @@ pub fn unpredict(st: &Stage, data: &[u8]) -> Result<Vec<u8>, FilterError> {
         return Err(FilterError::Bad("unknown predictor"));
     }
     let mut out = Vec::with_capacity(data.len());
-    let mut prev = vec![0u8; row];
+    let first = vec![0u8; row];
     for chunk in data.chunks(row + 1) {
         if chunk.len() < 2 {
             break;
         }
-        let ft = chunk[0];
-        let mut cur = chunk[1..].to_vec();
-        cur.resize(row, 0);
-        for i in 0..row {
-            let a = if i >= bpp { cur[i - bpp] } else { 0 };
-            let b = prev[i];
-            let c = if i >= bpp { prev[i - bpp] } else { 0 };
-            cur[i] = match ft {
-                0 => cur[i],
-                1 => cur[i].wrapping_add(a),
-                2 => cur[i].wrapping_add(b),
-                3 => cur[i].wrapping_add(((a as u16 + b as u16) / 2) as u8),
-                4 => {
-                    let p = a as i16 + b as i16 - c as i16;
-                    let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
-                    let pr = if pa <= pb && pa <= pc {
-                        a
-                    } else if pb <= pc {
-                        b
-                    } else {
-                        c
-                    };
-                    cur[i].wrapping_add(pr)
-                }
-                _ => return Err(FilterError::Bad("unknown PNG filter type")),
-            };
+        if chunk[0] > 4 {
+            return Err(FilterError::Bad("unknown PNG filter type"));
         }
-        let take = (chunk.len() - 1).min(row);
-        out.extend_from_slice(&cur[..take]);
-        prev = cur;
+        let start = out.len();
+        out.extend_from_slice(&chunk[1..]);
+        let (above, cur) = out.split_at_mut(start);
+        let above = if start == 0 { &first[..] } else { &above[start - row..] };
+        super::images::unfilter_row(chunk[0], cur, above, bpp);
     }
     Ok(out)
 }
