@@ -51,7 +51,7 @@ DEFAULTS = {
     'set': 'sample120',  # a name in bench/sets/ or a path to a list of files
     'who': ['ours', 'qpdf', 'xz', 'brotli', 'zstd'],
     'modes': ['pdf', 'archive'],
-    'efforts': [0, 20, 50, 80, 100],
+    'efforts': [0, 20, 100],
     'threads': [1, 2],
     'timeout': 1800.0,  # seconds per process; a file over it is a TIMEOUT row, never a hang
     'check_timeout': 300.0,  # seconds for one opens-check or one unpack compare
@@ -1322,7 +1322,7 @@ def main():
     ap.add_argument('--set', help='file list: a name in bench/sets/ or a path (default sample120; report: restrict to these files)')
     ap.add_argument('--who', help='comma list of ours,qpdf,xz,brotli,zstd,expandxz')
     ap.add_argument('--modes', help='comma list of pdf,archive')
-    ap.add_argument('--efforts', help='comma list of the engine\'s own levels (--engine-effort), e.g. 0,50,100')
+    ap.add_argument('--efforts', help='comma list of the engine\'s own levels (--engine-effort), e.g. 0,20,100')
     ap.add_argument('--threads', help='comma list, e.g. 1,2')
     ap.add_argument('--timeout', type=float)
     ap.add_argument('--verify', type=int, help='outputs per normal-PDF setting through verify_pdf.py (0 = none)')
