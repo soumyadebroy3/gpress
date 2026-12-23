@@ -2,6 +2,7 @@
 
 use gpress::pdf::filters::{chain, decode_stage, is_general, unpredict};
 use gpress::pdf::object::Obj;
+use gpress::pdf::rewrite;
 use gpress::{Lossy, Options, Outcome};
 
 /// A PDF of these objects, numbered from 1 (the first is the catalog).
@@ -138,13 +139,17 @@ fn image_of(pdf: &[u8]) -> (i64, i64, bool, Vec<u8>) {
     (int(b"Width"), int(b"Height"), jpeg, bytes)
 }
 
-/// Every level leaves `pdf` byte for byte what the lossless path gives, and counts nothing.
+/// Every level leaves `pdf` byte for byte what the lossless path gives, and counts nothing; for a caller that has
+/// that output (a target size's last efforts) it stops after the step.
 fn untouched_by_every_level(pdf: &[u8], what: &str) {
     let (lossless, _) = optimize(pdf, None);
     for level in 1..=3 {
         let (out, did) = optimize(pdf, Some(Lossy::level(level)));
         assert_eq!(did, (0, 0, 0), "{what}, level {level}");
         assert!(out == lossless, "{what}, level {level}: not the lossless output");
+        let only = rewrite::Options { only_if_lossy: true, ..options(Some(Lossy::level(level)), 1).rewrite() };
+        let r = rewrite::optimize(pdf, &only).outcome;
+        assert!(matches!(&r, rewrite::Outcome::Untouched(why) if why == "no image changed"), "{what}: {r:?}");
     }
 }
 

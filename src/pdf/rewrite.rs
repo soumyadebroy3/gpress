@@ -72,6 +72,8 @@ pub struct Options {
     pub rewrite_encrypted: bool,
     /// The lossy image step (see `crate::pdf::lossy`); `Lossy::OFF` leaves every image to the lossless path.
     pub lossy: super::lossy::Lossy,
+    /// Give the input untouched when that step changes no image: for a caller that has the lossless output.
+    pub only_if_lossy: bool,
     /// The rules that step works by, the same whatever `lossy` asks for.
     pub rules: super::lossy::LossyRules,
     /// Stop when this passes (checked between streams and Flate segments): the outcome is then `TimedOut`
@@ -100,6 +102,7 @@ impl Default for Options {
             jpeg_tables: d.jpeg_tables,
             rewrite_encrypted: d.rewrite_encrypted,
             lossy: super::lossy::Lossy::OFF,
+            only_if_lossy: false,
             rules: Default::default(),
             deadline: Deadline::NONE,
             rewrite_rules: Arc::default(),
@@ -1690,6 +1693,9 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
         stats.images_resampled = done.resampled;
         stats.images_to_jpeg = done.to_jpeg;
         stats.jpegs_rewritten = done.rejpeg;
+        if opt.only_if_lossy && done == Default::default() {
+            return Err("no image changed".into());
+        }
     }
 
     // Streams are re-encoded first, in parallel (the biggest first, identical streams once); the results are

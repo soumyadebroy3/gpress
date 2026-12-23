@@ -275,6 +275,24 @@ fn folder(test: &str) -> (PathBuf, Vec<u8>) {
     (dir, pdf)
 }
 
+/// A target size no effort reaches costs three encodings of this file, not six: 60, 80 and 100 change no image in it, so
+/// they stop before theirs.
+#[test]
+fn a_target_size_encodes_nothing_again_for_unchanged_images() {
+    let (dir, _) = folder("plans");
+    let r = Command::new(env!("CARGO_BIN_EXE_gpress"))
+        .current_dir(&dir)
+        .args(["optimize", "in.pdf", "out.pdf", "--target-size", "0", "--threads", "1"])
+        .env("PDFE_DEBUG", "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&r.stderr);
+    assert!(r.status.success(), "{log}");
+    // The engine's summary of its encodings, one for each run that made them.
+    assert_eq!(log.matches("plan: ").count(), 3, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `gpress ARGS...` run in `dir`: its exit status, standard output and standard error.
 fn gpress_in(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let r = Command::new(env!("CARGO_BIN_EXE_gpress")).current_dir(dir).args(args).output().unwrap();
