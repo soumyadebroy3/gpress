@@ -655,29 +655,43 @@ fn exact(
         let maxlen = *code.ll.iter().max().unwrap_or(&15) as f32;
         let mut improved = false;
         let variants = [(maxlen + over[0], false), (maxlen + over[1], false), (maxlen + over[2], opt.alternatives)];
+        // The least `missing` whose parse (without `alt`) uses no symbol without a code: at a higher one that parse
+        // costs the same and every other as much or more, so it is the parse again.
+        let mut coded_at = f32::INFINITY;
         for (k, (missing, alt)) in variants.into_iter().enumerate() {
             if tries >> k & 1 == 0 {
                 continue;
             }
             let costs = Costs::lengths(&code.ll, &code.d, missing);
-            if tried.iter().flatten().any(|t| t.0 == alt && same_costs(&t.1, &costs)) {
+            let known = tried.iter().flatten().any(|t| t.0 == alt && same_costs(&t.1, &costs));
+            let costs = &tried[round % 2 * 3 + k].insert((alt, costs)).1;
+            if known || !alt && missing >= coded_at {
                 continue;
             }
             cur.clear();
-            optimal_nice(data, a, b, m, &costs, alt, opt.nice, sc, &mut cur);
-            let bits = price(&Hist::of(&cur), b - a, r);
+            optimal_nice(data, a, b, m, costs, alt, opt.nice, sc, &mut cur);
+            let h = Hist::of(&cur);
+            if !alt && all_coded(&h, &code) {
+                coded_at = missing;
+            }
+            let bits = price(&h, b - a, r);
             if bits < best_bits {
                 best_bits = bits;
                 best.clone_from(&cur);
                 improved = true;
             }
-            tried[round % 2 * 3 + k] = Some((alt, costs));
         }
         if !improved {
             break;
         }
     }
     best
+}
+
+/// Whether every symbol of `h` has a code.
+fn all_coded(h: &Hist, code: &DynCode) -> bool {
+    let coded = |(&count, &len): (&u32, &u8)| count == 0 || len != 0;
+    h.ll.iter().zip(&code.ll).all(coded) && h.d.iter().zip(&code.d).all(coded)
 }
 
 /// Whether two sets of prices are the same bit for bit (then a parse gives the same symbols under either).
