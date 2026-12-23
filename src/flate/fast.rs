@@ -346,54 +346,15 @@ impl Stream {
     }
 }
 
-/// `k` bits (at most 8) of `src` from bit `pos`.
-fn bits_at(src: &[u8], pos: u64, k: u32) -> u32 {
-    let i = (pos / 8) as usize;
-    let s = (pos % 8) as u32;
-    let mut v = (src[i] as u32) >> s;
-    if s + k > 8 {
-        v |= (src[i + 1] as u32) << (8 - s);
-    }
-    v & ((1u32 << k) - 1)
-}
-
 /// Appends the first `nbits` bits of `src` to `w`.
 fn splice(w: &mut BitWriter, src: &[u8], nbits: u64) {
-    let mut done = 0u64;
-    let r = (w.bit_len() % 8) as u32;
-    if r != 0 {
-        // Complete the writer's partial byte.
-        let k = (8 - r as u64).min(nbits) as u32;
-        w.put(bits_at(src, 0, k), k);
-        done = k as u64;
-    }
-    if done == nbits {
-        return;
-    }
-    // The writer is on a byte boundary (nothing pending), so whole bytes go straight to its buffer, shifted
-    // by the bits already taken.
-    let whole = ((nbits - done) / 8) as usize;
-    let s = done as u32;
-    if s == 0 {
-        w.out.extend_from_slice(&src[..whole]);
-    } else {
-        w.out.reserve(whole);
-        let mut j = 0;
-        while j + 8 < src.len() && j + 8 <= whole {
-            let v = u64::from_le_bytes(src[j..j + 8].try_into().unwrap());
-            let o = (v >> s) | ((src[j + 8] as u64) << (64 - s));
-            w.out.extend_from_slice(&o.to_le_bytes());
-            j += 8;
-        }
-        while j < whole {
-            let hi = src.get(j + 1).map_or(0, |&x| x << (8 - s));
-            w.out.push((src[j] >> s) | hi);
-            j += 1;
-        }
-    }
-    let tail = ((nbits - done) % 8) as u32;
+    let (whole, rest) = src.split_at((nbits / 8) as usize);
+    let (words, bytes) = whole.as_chunks::<4>();
+    words.iter().for_each(|x| w.put(u32::from_le_bytes(*x), 32));
+    bytes.iter().for_each(|&x| w.put(x as u32, 8));
+    let tail = (nbits % 8) as u32;
     if tail > 0 {
-        w.put(bits_at(src, done + whole as u64 * 8, tail), tail);
+        w.put(rest[0] as u32 & ((1 << tail) - 1), tail);
     }
 }
 
@@ -1627,7 +1588,7 @@ mod tests {
             }
             splice(&mut a, &src, nbits);
             for i in 0..nbits {
-                b.put(bits_at(&src, i, 1), 1);
+                b.put(src[i as usize / 8] as u32 >> (i % 8) & 1, 1);
             }
             assert_eq!(a.bit_len(), b.bit_len());
             assert_eq!(a.finish(), b.finish());

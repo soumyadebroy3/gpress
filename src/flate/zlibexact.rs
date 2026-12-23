@@ -684,9 +684,8 @@ fn flush_block(w: &mut BitWriter, t: &Tally, block: &[u8], stored_len: usize, la
         w.align();
         w.put(stored_len as u32 & 0xffff, 16);
         w.put(!(stored_len as u32) & 0xffff, 16);
-        for &b in block {
-            w.put(b as u32, 8);
-        }
+        w.align();
+        w.put_bytes(block);
     } else if static_lenb == opt_lenb {
         w.put((1 << 1) | last as u32, 3);
         let fl = fixed_litlen_lengths();

@@ -1114,9 +1114,8 @@ pub fn write_stored(w: &mut BitWriter, bytes: &[u8], last: bool) {
         w.align();
         w.put(c.len() as u32, 16);
         w.put(!(c.len() as u32) & 0xffff, 16);
-        for &b in c {
-            w.put(b as u32, 8);
-        }
+        w.align();
+        w.put_bytes(c);
     }
 }
 

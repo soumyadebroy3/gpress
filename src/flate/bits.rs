@@ -2,6 +2,7 @@
 
 /// Writes bits least-significant-first, as Deflate stores them.
 pub struct BitWriter {
+    /// The bits written, but for the last 0 to 31, which `acc` holds.
     pub out: Vec<u8>,
     acc: u64,
     n: u32,
@@ -27,20 +28,24 @@ impl BitWriter {
         debug_assert!(count == 32 || value >> count == 0);
         self.acc |= (value as u64) << self.n;
         self.n += count;
-        while self.n >= 8 {
-            self.out.push(self.acc as u8);
-            self.acc >>= 8;
-            self.n -= 8;
+        if self.n >= 32 {
+            self.out.extend_from_slice(&(self.acc as u32).to_le_bytes());
+            self.acc >>= 32;
+            self.n -= 32;
         }
+    }
+
+    /// Appends whole bytes (after `align`).
+    pub fn put_bytes(&mut self, bytes: &[u8]) {
+        debug_assert!(self.n == 0);
+        self.out.extend_from_slice(bytes);
     }
 
     /// Pads with zero bits to the next byte boundary.
     pub fn align(&mut self) {
-        if self.n > 0 {
-            self.out.push(self.acc as u8);
-            self.acc = 0;
-            self.n = 0;
-        }
+        self.out.extend_from_slice(&self.acc.to_le_bytes()[..self.n.div_ceil(8) as usize]);
+        self.acc = 0;
+        self.n = 0;
     }
 
     /// Number of bits written so far.
