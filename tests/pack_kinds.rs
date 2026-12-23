@@ -180,10 +180,10 @@ const PINNED: [(&str, u8, &str); 4] = [
 ];
 #[cfg(all(feature = "fax", feature = "encryption"))]
 const PINNED_EXISTING: [(&str, u8, &str); 4] = [
-    ("every kind", 100, "bee400708657889f173d3c5582695695c24898697c971626a1f64ca2b5b3731c"),
-    ("every kind", 0, "9cdf819b2ad260595b16ad21c2b2c7bc9b8c43eaf398c73d3375a405b6e16b4f"),
-    ("encrypted RC4", 100, "695c4fd91d12ff492e93ee798bce5a97c7f74dba79918f84a6e260e900137450"),
-    ("encrypted AES", 100, "edd621f69b24de30368c3d1b412c0da3b43f19a03212d5fc16d521400ad5df6c"),
+    ("every kind", 100, "fbef4330bd2f565a41f11a72969dc7034f99c6ad225cade8436cdba0e592fbe6"),
+    ("every kind", 0, "aca9c099e9fd6ce31460b46687b52d055f844f782802ae39150b1876d82530e3"),
+    ("encrypted RC4", 100, "0f845c5a909dcfea3ef338154e3ec9679d3f93532f50b58603fc20a536a652fc"),
+    ("encrypted AES", 100, "12df6420e2ea5f369c102ac090d612540d663736678d43b9b609a61dce359424"),
 ];
 
 #[test]

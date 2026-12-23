@@ -795,8 +795,8 @@ password only (algorithms 2, 2.A and 2.B), and is confirmed by /U (algorithms 6 
 The engine keeps whichever result is smaller after the checks, so an existing library can only help:
 
 - [lepton_jpeg](https://crates.io/crates/lepton_jpeg) (Apache-2.0, Microsoft): recompresses JPEG streams in
-  the archive and restores them bit for bit. Apache-2.0 requires shipping its licence and notices with the
-  product.
+  the archive and restores them bit for bit. It needs Rust 1.99.1 or later. Apache-2.0 requires shipping its
+  licence and notices with the product.
 
 Flate streams that zlib didn't write (Adobe, cairo, Quartz) are stored as they are. preflate-rs did that job
 until its dependency `cabac` turned out to be LGPL, which the licence rule doesn't allow, so it is gone; our

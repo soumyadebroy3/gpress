@@ -6,7 +6,8 @@
 //!
 //! The fixtures in tests/data/features were made by a build with every feature: `fax.pdf`, a page whose CCITT
 //! image becomes JBIG2, and `fax.gpz`, its archive (with a fax part), both at effort 0; `r3_rc4_128.gpz`, the
-//! archive of tests/data/enc/r3_rc4_128.pdf at effort 0 (its three streams stored decrypted).
+//! archive of tests/data/enc/r3_rc4_128.pdf at effort 0 (its three streams stored decrypted);
+//! `lepton-0.5.8.gpz`, the archive of `many_scans()` at effort 0 by a build with lepton_jpeg 0.5.8.
 
 use gpress::{compress, expand, is_archive, optimize, Error, Feature, Optimized, Options, Outcome, Report};
 
@@ -61,6 +62,19 @@ fn image_pdf(image_dict: &str, data: &[u8]) -> Vec<u8> {
 
 fn jpeg_pdf() -> Vec<u8> {
     image_pdf("/Width 75 /Height 53 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", JPEG)
+}
+
+/// A PDF with a progressive JPEG of 8 x 80 grey pixels in 5,001 scans.
+#[cfg(feature = "existing")]
+fn many_scans() -> Vec<u8> {
+    let one_code = |class: u8| [&[0xFF, 0xC4, 0, 20, class, 1][..], &[0; 16]].concat();
+    let mut jpeg = [&[0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0][..], &[1; 64]].concat();
+    jpeg.extend_from_slice(&[0xFF, 0xC2, 0, 11, 8, 0, 80, 0, 8, 1, 1, 0x11, 0]);
+    jpeg.extend_from_slice(&[one_code(0), one_code(0x10)].concat());
+    jpeg.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0, 0, 0x3F]);
+    jpeg.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 1, 63, 0, 0, 0x3F].repeat(5000));
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    image_pdf("/Width 8 /Height 80 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", &jpeg)
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -203,4 +217,16 @@ fn with_encryption_the_same_files_use_it() {
         assert_eq!(expand(ENC_GPZ, &Options::default()).unwrap(), ENC_PDF);
         assert_eq!(compress(ENC_PDF, &quick()).unwrap().streams_decrypted, 3);
     }
+}
+
+/// A JPEG that an earlier version of Lepton took is still taken, and still comes back from the archive it made: the
+/// library's later versions refuse one of more than 4,096 scans unless told otherwise.
+#[test]
+#[cfg(feature = "existing")]
+fn an_archive_made_with_an_earlier_lepton_still_expands() {
+    let pdf = many_scans();
+    assert!(expand(include_bytes!("data/features/lepton-0.5.8.gpz"), &quick()).unwrap() == pdf);
+    let (packed, stats) = gpress::pack::pack_with(&pdf, &Default::default());
+    assert_eq!(stats.leptons, 1, "{stats:?}");
+    assert!(expand(&packed, &quick()).unwrap() == pdf);
 }
