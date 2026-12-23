@@ -145,8 +145,8 @@ pub struct Options {
     /// to four times that or 64 bytes per byte of the file, whichever is more. What reading the file takes in all
     /// is held to four times that or 512 bytes per byte of the file, whichever is more: the bytes of every object
     /// and cross-reference section, counted each time it is read, what cross-reference streams decode to, 128
-    /// for every cross-reference row and 64 for every item of an array or a dictionary. A file past any of these
-    /// is left as it is (with 0, every file that has an object read from an object stream).
+    /// for every cross-reference row and 64 for every array element, dictionary key and dictionary value. A file
+    /// past any of these is left as it is (with 0, every file that has an object read from an object stream).
     pub max_stream: usize,
     /// Archive: largest decoded stream stored in its decoded form, in bytes. A stream that decodes to more
     /// is stored as it is. (The decoder takes up to 2 GiB per part, whatever this was.) What is
@@ -206,9 +206,10 @@ pub struct Options {
     /// Give up after this much wall time: the call then returns [`Error::TimeBudget`] and nothing else, and
     /// the input is unchanged. A call that finishes in time gives the same bytes as one without a budget
     /// (the engine never decides anything from time). Checked between streams, Flate segments and archive
-    /// parts (every 64 KiB of model work) in all three operations, so a budget may be overshot by a little
-    /// (on expand by one part's zlib re-creation). `None` = no limit. On a platform without a clock
-    /// (WebAssembly without a host clock) there is no budget.
+    /// parts (every 64 KiB of model work) in all three operations, and between the cross-reference sections and
+    /// objects of a PDF while it is read, so a budget may be overshot by a little (on expand by one part's zlib
+    /// re-creation). `None` = no limit. On a platform without a clock (WebAssembly without a host clock) there
+    /// is no budget.
     pub time_budget: Option<Duration>,
     /// Archive: the tuning values compress works by, each with a name, a default and a range
     /// ([`ArchiveRules`]); they are the group `archive_` of [`Options::set_rule`], as in

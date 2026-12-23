@@ -623,6 +623,10 @@ fn what_a_file_takes_to_read_is_bounded_by_its_size() {
     // Each save reads them again: once is within the budget, four times is not.
     let often = updated(&nested(20_000), 7, 3);
     assert_eq!(reason(&often), xref::TOO_MANY);
+    // A save whose own rows are past the budget of a file that ends with it, though not past the whole file's.
+    let long = [with_free_rows(40_000), b"%".repeat(20_000), b"\n".to_vec()].concat();
+    assert!(!reason(&long).contains(NO_ROOM), "{}", reason(&long));
+    assert_eq!(reason(&updated(&long, 7, 1)), xref::TOO_MANY);
     // Objects that share one end: behind a comment, and as streams that each hold the next one.
     let comments = |k: usize| overlapping(k, |_| " %".into(), b"\n0\nendobj\n");
     assert!(!reason(&comments(100)).contains("unreadable"), "{}", reason(&comments(100)));
@@ -724,8 +728,9 @@ fn tagged(k: usize) -> Vec<u8> {
 /// the number after it are not in use).
 fn updated(pdf: &[u8], free: usize, k: usize) -> Vec<u8> {
     let mut d = pdf.to_vec();
-    let text = String::from_utf8_lossy(&d[d.len() - 20..]).into_owned();
-    let mut prev: usize = text.split_whitespace().rev().nth(1).unwrap().parse().unwrap();
+    let last = d.windows(9).rposition(|w| w == b"startxref").unwrap();
+    let text = String::from_utf8_lossy(&d[last..]).into_owned();
+    let mut prev: usize = text.split_whitespace().nth(1).unwrap().parse().unwrap();
     for i in 0..k {
         let at = d.len();
         d.extend_from_slice(format!("{free} 0 obj\n<< /Title (Save {i}) >>\nendobj\n").as_bytes());

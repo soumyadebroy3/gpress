@@ -92,9 +92,10 @@ pub const OBJSTM_PER_BYTE: u64 = 64;
 /// With `Limits::once`, what reading a file may take in all is this much per byte of the file, or what object streams
 /// may hold at once when that is more: every byte an object or a cross-reference section spans, every byte a
 /// cross-reference stream decodes to at each filter stage, `ROW_COST` for every cross-reference row and
-/// `parse::ITEM_COST` for every item of an array or a dictionary. A section or an object counts each time it is read,
-/// so that many sections naming one stream, or objects lying in each other's bytes, take no more. (The test files take
-/// 72 at most; a tagged table of 60,000 cells, its object streams packed again by us, takes 201.)
+/// `parse::ITEM_COST` for every array element, dictionary key and dictionary value. A section or an object counts each
+/// time it is read, so that many sections naming one stream, or objects lying in each other's bytes, take no more. (The
+/// test files take 72 at most; the tagged tables of 60,000 cells we made, their object streams packed again by us, 305
+/// at most.)
 pub const ROOM_PER_BYTE: u64 = 512;
 
 /// What reading a file may take (see `open_with`).
