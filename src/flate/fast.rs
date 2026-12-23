@@ -55,8 +55,8 @@
 
 use super::bits::BitWriter;
 use super::block::{
-    data_bits, fixed_bits, patch_distances, smallest, stored_bits, write_dynamic, write_fixed, write_stored, BlockType,
-    DynCode, Header,
+    data_bits, fixed_bits, greedy_header, patch_distances, patch_litlen, smallest, stored_bits, write_dynamic,
+    write_fixed, write_stored, BlockType, DynCode,
 };
 use super::huffman::lengths_into;
 use super::lz::{Hist, Sym};
@@ -366,85 +366,11 @@ fn dynamic_code(h: &Hist) -> DynCode {
     let mut d = vec![0u8; DIST_SYMS];
     lengths_into(&h.ll, 15, &mut ll);
     lengths_into(&h.d, 15, &mut d);
-    // A code with one symbol (end-of-block alone) is incomplete: give it a partner.
-    if ll.iter().filter(|&&l| l != 0).count() == 1 {
-        let other = if ll[0] == 0 { 0 } else { 1 };
-        ll[other] = 1;
-    }
+    patch_litlen(&mut ll);
     patch_distances(&mut d);
-    let header = header(&ll, &d);
+    let header = greedy_header(&ll, &d);
     let bits = header.bits + data_bits(h, &ll, &d);
     DynCode { ll, d, header, bits }
-}
-
-fn token_extra(sym: u8) -> u64 {
-    match sym {
-        16 => 2,
-        17 => 3,
-        18 => 7,
-        _ => 0,
-    }
-}
-
-/// The header of a dynamic block: the code lengths as runs (16 repeats the previous length 3 to 6 times,
-/// 17 and 18 give 3 to 10 and 11 to 138 zeros), and the code-length code for those tokens.
-fn header(ll: &[u8], d: &[u8]) -> Header {
-    let hlit = ll.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1).max(257);
-    let hdist = d.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1).max(1);
-    let mut all = [0u8; LITLEN_SYMS + DIST_SYMS];
-    all[..hlit].copy_from_slice(&ll[..hlit]);
-    all[hlit..hlit + hdist].copy_from_slice(&d[..hdist]);
-    let seq = &all[..hlit + hdist];
-    let mut tokens: Vec<(u8, u8)> = Vec::with_capacity(seq.len());
-    let mut i = 0;
-    while i < seq.len() {
-        let v = seq[i];
-        let mut run = 1;
-        while i + run < seq.len() && seq[i + run] == v {
-            run += 1;
-        }
-        i += run;
-        if v == 0 {
-            while run >= 11 {
-                let k = run.min(138);
-                tokens.push((18, (k - 11) as u8));
-                run -= k;
-            }
-            if run >= 3 {
-                tokens.push((17, (run - 3) as u8));
-                run = 0;
-            }
-        } else {
-            tokens.push((v, 0));
-            run -= 1;
-            while run >= 3 {
-                let k = run.min(6);
-                tokens.push((16, (k - 3) as u8));
-                run -= k;
-            }
-        }
-        for _ in 0..run {
-            tokens.push((v, 0));
-        }
-    }
-    let mut f = [0u32; 19];
-    for &(s, _) in &tokens {
-        f[s as usize] += 1;
-    }
-    let mut cl = [0u8; 19];
-    lengths_into(&f, 7, &mut cl);
-    // The code-length code must be complete too.
-    if cl.iter().filter(|&&x| x != 0).count() == 1 {
-        if let Some(&other) = CL_ORDER.iter().find(|&&s| cl[s] == 0) {
-            cl[other] = 1;
-        }
-    }
-    let hclen = CL_ORDER.iter().rposition(|&s| cl[s] != 0).map_or(0, |p| p + 1).max(4);
-    let mut bits = 14 + 3 * hclen as u64;
-    for &(s, _) in &tokens {
-        bits += cl[s as usize] as u64 + token_extra(s);
-    }
-    Header { hlit, hdist, hclen, cl, tokens, bits }
 }
 
 fn zero_hist() -> Hist {

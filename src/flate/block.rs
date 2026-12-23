@@ -1,7 +1,7 @@
 //! Block costs and block writing: dynamic Huffman blocks with an optimised header, fixed blocks, stored blocks.
 
 use super::bits::BitWriter;
-use super::huffman::{canonical_codes, fast_lengths, limited_lengths_into, LengthCoder};
+use super::huffman::{canonical_codes, fast_lengths, lengths_into, limited_lengths_into, LengthCoder};
 use super::lz::{d_extra, ll_extra, Hist, Sym};
 use super::rules::{rule, FlateRules};
 use super::tables::*;
@@ -95,7 +95,7 @@ pub fn patch_distances(d: &mut [u8]) {
 }
 
 /// A literal/length code with a single symbol (only end-of-block) is incomplete; give it a partner.
-fn patch_litlen(ll: &mut [u8]) {
+pub fn patch_litlen(ll: &mut [u8]) {
     let used = ll.iter().filter(|&&l| l != 0).count();
     if used == 1 {
         if ll[0] == 0 {
@@ -802,7 +802,7 @@ fn value_steps(v: u8, len: usize, cost: &[u32; 19], best: &mut [u32; MAX_LENS + 
 /// The code-length code for tokens with these symbol counts.
 fn cl_lengths(f: &[u32; 19]) -> [u8; 19] {
     let mut cl = [0u8; 19];
-    limited_lengths_into(f, 7, &mut cl);
+    lengths_into(f, 7, &mut cl);
     // The code-length code must be complete: with one symbol, add a partner.
     if cl.iter().filter(|&&x| x != 0).count() == 1 {
         if let Some(other) = CL_ORDER.iter().copied().find(|&s| cl[s] == 0) {
@@ -847,6 +847,18 @@ pub fn best_header(ll: &[u8], d: &[u8], r: &FlateRules) -> Header {
 pub fn quick_header(ll: &[u8], d: &[u8], r: &FlateRules) -> Header {
     let (starts, n) = starts(rule!(r, "price_header_starts"), true);
     header_search(ll, d, &starts[..n], rule!(r, "price_header_rounds"), rule!(r, "header_unused_bits") as u32)
+}
+
+/// The header of the greedy tokens alone, in one cheap pass (for the fast encoder).
+pub fn greedy_header(ll: &[u8], d: &[u8]) -> Header {
+    let (hlit, hdist, seq) = sequence(ll, d);
+    let mut tokens = [(0, 0); MAX_LENS];
+    let tokens = greedy_tokens(&seq, true, true, true, &mut tokens).to_vec();
+    let mut f = [0u32; 19];
+    tokens.iter().for_each(|t| f[t.0 as usize] += 1);
+    let cl = cl_lengths(&f);
+    let (hclen, bits) = header_bits(&cl, &f);
+    Header { hlit, hdist, hclen, cl, tokens, bits }
 }
 
 /// A token list met in a header search.
