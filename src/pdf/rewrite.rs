@@ -570,6 +570,9 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
     if stages[..k].last().is_some_and(|st| st.name == b"LZWDecode" && odd(st)) {
         return None;
     }
+    // Sizes are compared as if behind Flate alone: data without any filter is a /Filter entry smaller than that.
+    let bare = if stages.len() == k { b"/Filter/FlateDecode".len() } else { 0 };
+    let need = if k == 0 { need.saturating_sub(bare) } else { need };
     // The stored bytes are read where they are, not copied: with no general filter they are the data.
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for st in &stages[..k] {
@@ -601,7 +604,7 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         && stages[..k].iter().any(|st| st.name == b"FlateDecode")
         && s.dict.name(b"Subtype") != Some(b"Image")
         // The data without any filter is an alternative too (below); when it is smaller, go on.
-        && data.len() >= s.data.len()
+        && data.len() >= s.data.len() + bare
     {
         let fast = flate::Options {
             shared: opt.flate.shared.clone(),
@@ -694,7 +697,7 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         }
     }
     // No general filter at all (e.g. a JPEG that Flate can't shrink), only without predictor bytes.
-    if carried.is_none() && k > 0 && !shape_matters && data.len() < best_len {
+    if carried.is_none() && k > 0 && !shape_matters && data.len() < best_len + bare {
         let mut d = s.dict.clone();
         set_chain(&mut d, rest);
         best_len = data.len();
@@ -2526,6 +2529,36 @@ mod effort_tests {
     }
 
     #[test]
+    fn a_short_stream_pays_for_its_filter_entry() {
+        let resolve = |_: u32| None;
+        let entry = b"/Filter/FlateDecode".len();
+        let size = |s: &Stream| s.data.len() + to_bytes(&Obj::Dict(s.dict.clone())).len();
+        let (mut bare, mut packed) = (0, 0);
+        for n in 1..40 {
+            let text = b"1 0 0 1 72 720 cm\n".repeat(n);
+            let z = flate::deflate_zlib(&text, &flate::Options::effort(0));
+            let raw = Stream { dict: Dict::default(), data: text.clone() };
+            let flated = flate_stream(&text, &[]);
+            for s in [raw, flated] {
+                let was = size(&s);
+                let s = match reencode(&s, &Options::effort(0), &resolve, &mut None) {
+                    Some((dict, data, _)) => Stream { dict, data },
+                    None => s,
+                };
+                assert!(size(&s) <= was, "{n}");
+                if z.len() + entry < text.len() {
+                    assert!(s.dict.has(b"Filter"), "{n}");
+                    packed += 1;
+                } else {
+                    assert_eq!((s.dict.has(b"Filter"), &s.data), (false, &text), "{n}");
+                    bare += 1;
+                }
+            }
+        }
+        assert!(bare > 1 && packed > 1, "{bare} {packed}");
+    }
+
+    #[test]
     fn a_stream_over_the_quick_budget_is_kept_as_it_is() {
         let rules = RewriteRules::default();
         // 8 MB of blank image in a 20 KB file: the quick budget is 16 times the file at effort 0, twice as
@@ -3747,8 +3780,9 @@ pub(super) mod check_tests {
         let pdf = forms_pdf();
         let (clean, _) = rewrite_with(&pdf, 1, None);
         let Outcome::Smaller(stats) = &clean.outcome else { panic!("{:?}", clean.outcome) };
-        // The chart is Indexed; its soft mask, of four greys, is not (a soft mask stays DeviceGray).
-        assert_eq!((stats.images_indexed, stats.streams_reencoded), (1, 4));
+        // The chart is Indexed; its soft mask, of four greys, is not (a soft mask stays DeviceGray). The page's
+        // content is too short to pay for a filter.
+        assert_eq!((stats.images_indexed, stats.streams_reencoded), (1, 3));
         assert_eq!(stats.bilevel_to_jbig2, cfg!(feature = "fax") as usize);
         let (four, _) = rewrite_with(&pdf, 4, None);
         assert!(four.data == clean.data);
