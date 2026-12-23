@@ -79,9 +79,10 @@ fn find(input: &[u8], opt: &Options) -> Result<Vec<Save>, String> {
     Ok(saves)
 }
 
-/// What reading a file's saves one after another may take in all: the cross-reference rows, the object-stream bytes and
-/// the room that one read of the whole file may take (each save is also held to its own limits, see `xref::Limits`).
-/// Counted after each save, so the reads go past it by at most what the last one may take itself.
+/// What reading a file's saves one after another may take in all: the cross-reference rows and the object-stream bytes
+/// that one read of the whole file may take, and the room of a file as long as the saves together: a file that takes no
+/// more than `ROOM_PER_BYTE` is not refused for being saved often (each save is also held to its own limits, see
+/// `xref::Limits`). Counted after each save, so the reads go past it by at most what the last one may take itself.
 struct Budget {
     rows: usize,
     decoded: u64,
@@ -89,9 +90,10 @@ struct Budget {
 }
 
 impl Budget {
-    fn new(input: &[u8], opt: &Options) -> Budget {
-        let most = |per_byte| limits(opt).for_file(input.len(), per_byte);
-        let (decoded, room) = (most(xref::OBJSTM_PER_BYTE), most(xref::ROOM_PER_BYTE));
+    fn new(input: &[u8], saves: &[Save], opt: &Options) -> Budget {
+        let together = saves.iter().fold(0usize, |sum, s| sum.saturating_add(s.end));
+        let decoded = limits(opt).for_file(input.len(), xref::OBJSTM_PER_BYTE);
+        let room = limits(opt).for_file(together, xref::ROOM_PER_BYTE);
         Budget { rows: xref::row_limit(input.len()), decoded, room }
     }
 
@@ -135,7 +137,8 @@ fn read(
     if opt.deadline.passed() {
         return Err(TIMED_OUT.into());
     }
-    let mut doc = xref::open_with(&input[..end], limits(opt)).map_err(|_| OPENS.to_string())?;
+    let mut doc = xref::open_with(&input[..end], limits(opt))
+        .map_err(|e| if xref::past_budget(&e) { xref::TOO_MANY } else { OPENS }.to_string())?;
     if let Some(Err(why)) = &doc.crypt {
         return Err(format!("encrypted: revision {k} of {of}: {why}"));
     }
@@ -201,7 +204,7 @@ fn read(
 /// are dropped. `newest` is what the whole file's trailer reaches.
 pub(super) fn dropped(input: &[u8], opt: &Options, newest: &Reached) -> Result<Vec<Dropped>, String> {
     let saves = find(input, opt)?;
-    let mut budget = Budget::new(input, opt);
+    let mut budget = Budget::new(input, &saves, opt);
     let mut out = Vec::new();
     let mut start = 0;
     for (k, save) in saves.iter().enumerate() {

@@ -2610,6 +2610,14 @@ mod effort_tests {
     }
 
     #[test]
+    fn the_input_is_read_within_the_deadline() {
+        let opt = Options { deadline: Deadline::after(std::time::Duration::ZERO), ..Options::default() };
+        let pdf = include_bytes!("../../tests/data/enc/base.pdf");
+        assert!(xref::open_with(pdf, limits(&Options::default())).is_ok());
+        assert_eq!(xref::open_with(pdf, limits(&opt)).err(), Some(xref::LoadError::OutOfTime));
+    }
+
+    #[test]
     fn out_of_time_the_plan_decodes_nothing_more() {
         // Once the deadline has passed no stream is decoded to be counted, at effort 100 too, where the counting
         // pass is the plan's only decoding: a stream not counted is kept (the rewrite is given up after the plan,

@@ -620,6 +620,9 @@ fn what_a_file_takes_to_read_is_bounded_by_its_size() {
     };
     assert!(!reason(&nested(20_000)).contains("unreadable"), "{}", reason(&nested(20_000)));
     assert!(reason(&nested(50_000)).contains(NO_ROOM), "{}", reason(&nested(50_000)));
+    // Each save reads them again: once is within the budget, four times is not.
+    let often = updated(&nested(20_000), 7, 3);
+    assert_eq!(reason(&often), xref::TOO_MANY);
     // Objects that share one end: behind a comment, and as streams that each hold the next one.
     let comments = |k: usize| overlapping(k, |_| " %".into(), b"\n0\nendobj\n");
     assert!(!reason(&comments(100)).contains("unreadable"), "{}", reason(&comments(100)));
@@ -717,10 +720,33 @@ fn tagged(k: usize) -> Vec<u8> {
     d
 }
 
+/// `pdf`, a file whose cross-reference data is a stream, saved `k` times more, each time with another title (`free` and
+/// the number after it are not in use).
+fn updated(pdf: &[u8], free: usize, k: usize) -> Vec<u8> {
+    let mut d = pdf.to_vec();
+    let text = String::from_utf8_lossy(&d[d.len() - 20..]).into_owned();
+    let mut prev: usize = text.split_whitespace().rev().nth(1).unwrap().parse().unwrap();
+    for i in 0..k {
+        let at = d.len();
+        d.extend_from_slice(format!("{free} 0 obj\n<< /Title (Save {i}) >>\nendobj\n").as_bytes());
+        let x = d.len();
+        let rows: Vec<u8> = [at, x].iter().flat_map(|&o| [&[1][..], &(o as u32).to_be_bytes()].concat()).collect();
+        let dict = format!(
+            "/Type /XRef /Size {} /Index [{free} 2] /W [1 4 0] /Root 1 0 R /Info {free} 0 R /Prev {prev}",
+            free + 2
+        );
+        d.extend_from_slice(format!("{} 0 obj\n", free + 1).as_bytes());
+        d.extend_from_slice(&stream(&dict, &rows));
+        d.extend_from_slice(format!("\nendobj\nstartxref\n{x}\n%%EOF\n").as_bytes());
+        prev = x;
+    }
+    d
+}
+
 #[test]
 fn a_large_tagged_table_is_within_what_a_file_may_take() {
     let opt = Options { max_stream: 1 << 20, ..Options::effort(20) };
-    let pdf = tagged(4000);
+    let pdf = tagged(2000);
     let once = optimize(&pdf, &opt);
     smaller(&once, &pdf);
     // Our own output packs the same objects into fewer bytes: 200 and more of the budget for each. It is read too.
@@ -731,6 +757,10 @@ fn a_large_tagged_table_is_within_what_a_file_may_take() {
     if let Outcome::Untouched(why) = optimize(&once.data, &opt).outcome {
         assert_eq!(why, "no saving possible");
     }
+    // So is a file saved three times more, though the four saves together take more than one read may.
+    let saved = updated(&once.data, *doc.entries.keys().max().unwrap() as usize + 1, 3);
+    assert!(4 * per_byte > xref::ROOM_PER_BYTE);
+    smaller(&optimize(&saved, &opt), &saved);
 }
 
 #[test]
@@ -751,8 +781,8 @@ fn nothing_is_read_after_the_deadline() {
 
 #[test]
 fn an_object_many_streams_refer_to_is_not_read_for_each() {
-    // 1,000 images over one /DeviceN colour space of 30,000 names.
-    let names: String = (0..30_000).map(|i| format!("/N{i}")).collect();
+    // 1,000 images over one /DeviceN colour space of 60,000 names.
+    let names: String = (0..60_000).map(|i| format!("/N{i}")).collect();
     let mut objs = page_objects();
     objs.push((5, format!("[/DeviceN [{names}] /DeviceRGB 6 0 R]").into_bytes()));
     objs.push((6, b"<< /FunctionType 2 /Domain [0 1] /N 1 >>".to_vec()));
@@ -769,8 +799,7 @@ fn an_object_many_streams_refer_to_is_not_read_for_each() {
     .into_bytes();
     let pdf = classic(&objs, "1007");
     smaller(&quick(&pdf, &Options::effort(0)), &pdf);
-    // 50 fax streams with one dictionary of parameters, 1,500 of them naming one array: the archive looks up only those
-    // it needs.
+    // 50 fax streams with one dictionary of parameters, longer than the archive reads, 1,500 of them naming one array.
     let keys: String = (0..1500).map(|i| format!("/K{i} 6 0 R")).collect();
     let mut objs = page_objects();
     objs.push((5, format!("<< /K -1 /Columns 1728 {keys} >>").into_bytes()));

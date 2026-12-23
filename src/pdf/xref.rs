@@ -63,6 +63,11 @@ fn is_refusal(e: &LoadError) -> bool {
     matches!(e, LoadError::BadObject(_, why) if WHY.contains(why))
 }
 
+/// Did reading the cross-reference sections take more than the file may (see `ROOM_PER_BYTE`)?
+pub(crate) fn past_budget(e: &LoadError) -> bool {
+    *e == LoadError::BadXref(NO_ROOM)
+}
+
 /// A decoded object stream: its data, its header as far as the cross-reference data points, how many rows of
 /// the cross-reference data point into it and have not been read yet, and what it counts for against
 /// `Limits::held`.
@@ -89,7 +94,7 @@ pub const OBJSTM_PER_BYTE: u64 = 64;
 /// cross-reference stream decodes to at each filter stage, `ROW_COST` for every cross-reference row and
 /// `parse::ITEM_COST` for every item of an array or a dictionary. A section or an object counts each time it is read,
 /// so that many sections naming one stream, or objects lying in each other's bytes, take no more. (The test files take
-/// far less; a tagged table of 60,000 cells, its object streams packed again by us, takes 192, rows not counted.)
+/// 72 at most; a tagged table of 60,000 cells, its object streams packed again by us, takes 201.)
 pub const ROOM_PER_BYTE: u64 = 512;
 
 /// What reading a file may take (see `open_with`).
@@ -929,7 +934,7 @@ pub fn saves_at_most(data: &[u8], most: usize, limits: Limits) -> Result<Vec<Sav
                 }
                 let mut rare = Rare::default();
                 let read = read_rows(data, at, &mut left, Some(&mut rare)).map_err(|e| {
-                    if e == LoadError::BadXref(NO_ROOM) {
+                    if past_budget(&e) {
                         TOO_MANY
                     } else {
                         KEEPS

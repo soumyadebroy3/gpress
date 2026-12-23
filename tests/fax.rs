@@ -306,6 +306,22 @@ fn bomb(w: usize, h: usize, x: u32) -> Image {
     img
 }
 
+/// The archive looks up the parameters it reads, no others: one that names a missing object doesn't matter.
+#[test]
+#[cfg(feature = "archive")]
+fn only_the_fax_parameters_that_count_are_looked_up() {
+    let img = bomb(1728, 200, 10);
+    let data = ccitt::encode(&img, &layout(&img, Scheme::G4, false));
+    let of = |parms: &str| {
+        let dict = "/Width 1728 /Height 200 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode";
+        let d = pdf(&format!("{dict} /DecodeParms << /Columns 1728 {parms} >>"), &data);
+        let (packed, stats) = pack(&d);
+        assert_eq!(unpack(&packed).unwrap(), d);
+        stats.fax
+    };
+    assert_eq!((of("/K -1 /Note 99 0 R"), of("/K 99 0 R")), (1, 0));
+}
+
 /// A few bytes of CCITT data can describe a huge image: the work of coding one is bounded by the size of its
 /// data (normal PDF) or of the file (gpress archive), so that a file's size bounds its time.
 #[test]

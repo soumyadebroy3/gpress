@@ -260,6 +260,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_encrypted_file_is_read_within_the_deadline() {
+        let d = include_bytes!("../../tests/data/enc/r3_rc4_128.pdf");
+        let decrypted = |deadline| {
+            let plans = plan(d, &PackOptions { decrypt: false, ..PackOptions::default() });
+            let plans = crypt_plans(d, plans, &PackOptions { deadline, ..PackOptions::default() });
+            plans.iter().any(|p| matches!(p, Plan::CryptKey(_)))
+        };
+        assert!(decrypted(crate::clock::Deadline::NONE));
+        assert!(!decrypted(crate::clock::Deadline::after(std::time::Duration::ZERO)));
+    }
+
+    #[test]
     fn finds_the_object_before_a_stream() {
         // "obj" inside the dictionary twice (a name and a string) and in the "endobj" before it.
         let d =

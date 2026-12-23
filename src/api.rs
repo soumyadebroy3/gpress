@@ -149,9 +149,9 @@ pub struct Options {
     /// is left as it is (with 0, every file that has an object read from an object stream).
     pub max_stream: usize,
     /// Archive: largest decoded stream stored in its decoded form, in bytes. A stream that decodes to more
-    /// is stored as it is. (The decoder takes up to 2 GiB per part, whatever this was.) The object streams
-    /// read to open an encrypted file are held to it as `max_stream` holds them; past it, the file's encrypted
-    /// streams are stored as they are.
+    /// is stored as it is. (The decoder takes up to 2 GiB per part, whatever this was.) What is
+    /// read to open an encrypted file is held to it as `max_stream` holds what optimize reads; past it, the
+    /// file's encrypted streams are stored as they are.
     pub max_stream_archive: usize,
     /// Archive, both ways: the most decoded bytes the parts of one archive may claim in all (decoded streams,
     /// and Lepton data). Compress: in file order, a stream whose claim doesn't fit in what is left is stored
