@@ -300,15 +300,12 @@ fn bilevel(s: &Stream, bits: &[u8]) -> Option<Image> {
     // the allowance a small stream has.
     let most = MAX_CHANGES.min((WORK_BASE as usize).saturating_add(s.data.len().saturating_mul(8)));
     let mut img = Image::new(w);
-    let (mut px, mut ch) = (vec![0u8; w], Vec::new());
+    let mut ch = Vec::new();
     let mut above: &[u8] = &[];
     for r in bits.chunks_exact(row) {
         // A row of the same bytes as the row above has its changes.
         if r != above {
-            for (x, p) in px.iter_mut().enumerate() {
-                *p = r[x / 8] >> (7 - x % 8) & 1;
-            }
-            ccitt::row_changes(&px, &mut ch);
+            ccitt::packed_row_changes(r, w, &mut ch);
             above = r;
         }
         if img.changes.len() + ch.len() > most {
