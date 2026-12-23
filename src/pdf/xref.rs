@@ -38,6 +38,8 @@ struct Head {
     at: u32,
     end: u32,
     shared: bool,
+    /// The header lists its number at another place too.
+    twice: bool,
     read: bool,
 }
 
@@ -52,14 +54,15 @@ const TOO_LARGE: &str = "object stream past the stream limit";
 const HELD_TOO_MUCH: &str = "object streams held at once past their limit";
 const OVER_BUDGET: &str = "object streams past their decoding budget";
 
-/// Why an object of an object stream is refused: it runs into the next one's bytes, or the entry after it
-/// starts at the same place.
+/// Why an object of an object stream is refused: it runs into the next one's bytes, the entry after it starts at
+/// the same place, or its number is listed at two places.
 const RUNS_ON: &str = "object runs into the next one in its object stream";
 const SHARED: &str = "object stream lists two objects at one offset";
+const TWICE: &str = "object stream lists the number at two places";
 
 /// Is this an object of an object stream refused for the limits or the rules above (rather than unreadable)?
 fn is_refusal(e: &LoadError) -> bool {
-    const WHY: [&str; 6] = [TOO_LARGE, HELD_TOO_MUCH, OVER_BUDGET, RUNS_ON, SHARED, NO_ROOM];
+    const WHY: [&str; 7] = [TOO_LARGE, HELD_TOO_MUCH, OVER_BUDGET, RUNS_ON, SHARED, TWICE, NO_ROOM];
     matches!(e, LoadError::BadObject(_, why) if WHY.contains(why))
 }
 
@@ -1152,6 +1155,10 @@ impl<'a> Doc<'a> {
                 if head.shared {
                     return Err(LoadError::BadObject(n, SHARED));
                 }
+                // qpdf and pdf.js read the last entry of a number, MuPDF and pypdf the first, others its row's.
+                if head.twice {
+                    return Err(LoadError::BadObject(n, TWICE));
+                }
                 let (at, end) = (head.at as usize, head.end as usize);
                 let mut lx = Lexer { room: Some(&self.room), ..Lexer::new(&h.raw[..end], at) };
                 let o = lx.parse_obj().map_err(|e| LoadError::BadObject(n, e.msg))?;
@@ -1218,6 +1225,9 @@ impl<'a> Doc<'a> {
         let mut stats = self.stats.get();
         let mut lx = Lexer::new(&raw, 0);
         let mut heads: Vec<Head> = Vec::new();
+        // The numbers of the entries kept and where each is listed first; those listed at another place too, by
+        // any entry.
+        let (mut listed, mut twice) = (HashMap::new(), HashSet::new());
         // Where the first entry after the ones kept starts: it ends the window of the one before it too.
         let mut beyond = PAST;
         for i in 0..count as u64 {
@@ -1226,10 +1236,14 @@ impl<'a> Doc<'a> {
             lx.skip_ws();
             let b = parse_u64(lx.regular_token()).ok_or(LoadError::BadObject(sn, "bad object stream header"))?;
             let a = u32::try_from(a).map_err(|_| LoadError::BadObject(sn, "bad object stream header"))?;
+            let at = (first as u64).checked_add(b).filter(|&p| p <= raw.len() as u64).map_or(PAST, |p| p as u32);
+            let there = if i < keep { *listed.entry(a).or_insert(at) } else { listed.get(&a).copied().unwrap_or(at) };
+            if there != at {
+                twice.insert(a);
+            }
             if i > keep {
                 continue;
             }
-            let at = (first as u64).checked_add(b).filter(|&p| p <= raw.len() as u64).map_or(PAST, |p| p as u32);
             if let Some(h) = heads.last_mut().filter(|h| h.at != PAST && at != PAST) {
                 stats.unordered += usize::from(at <= h.at);
             }
@@ -1241,9 +1255,11 @@ impl<'a> Doc<'a> {
             if holdable.is_some_and(|h| cost > h) {
                 return Err(LoadError::BadObject(sn, HELD_TOO_MUCH));
             }
-            heads.push(Head { num: a, at, end: len, shared: false, read: false });
+            heads.push(Head { num: a, at, end: len, shared: false, twice: false, read: false });
         }
+        drop(listed);
         heads.shrink_to_fit();
+        heads.iter_mut().for_each(|h| h.twice = twice.contains(&h.num));
         // Of the entries kept (up to the last one the cross-reference data points at) and the first one after
         // them, only the last listed at each place may be read, wherever the others are listed: an entry is
         // shared when one listed after it among those starts there too. Entries further on are never read, so

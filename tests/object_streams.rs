@@ -419,6 +419,14 @@ fn each_object_of_an_object_stream_is_read_within_its_own_bytes() {
             assert!(untouched(&r, &pdf).contains("object stream lists two objects at one offset"));
         }
     }
+    // A number listed at two places: qpdf and pdf.js read the last entry, MuPDF and pypdf the first, whichever its
+    // row names, and whether or not a row reaches the other entry.
+    let raw = b"1000 0 1000 10 << /A 1 >> << /A 2 >>".to_vec();
+    for index in [0, 1] {
+        let pdf = build(&catalog(1000..1001, 0), &[(5, raw.clone(), 2, 15)], &[(1000, 5, index)]);
+        let why = untouched(&optimize(&pdf, &opt(64 << 20)), &pdf);
+        assert!(why.contains("object stream lists the number at two places"), "{why}");
+    }
     // An object that runs into the next one's bytes is not read past them.
     let raw = b"1000 0 1001 3 << /A 1 >>\n<< /B 2 >>".to_vec();
     let pdf = build(&catalog(1000..1002, 0), &[(5, raw, 2, 14)], &[(1000, 5, 0), (1001, 5, 1)]);
