@@ -5,12 +5,6 @@
 
 /// Optimal code lengths for `freqs` with no code longer than `max_bits`, by package-merge
 /// (Larmore and Hirschberg). Symbols with frequency 0 get length 0. One used symbol gets length 1.
-pub fn limited_lengths(freqs: &[u32], max_bits: u32) -> Vec<u8> {
-    let mut lens = vec![0u8; freqs.len()];
-    limited_lengths_into(freqs, max_bits, &mut lens);
-    lens
-}
-
 pub fn limited_lengths_into(freqs: &[u32], max_bits: u32, lens: &mut [u8]) {
     lens.fill(0);
     with_scratch(2 * freqs.len(), |s| {
@@ -22,7 +16,7 @@ pub fn limited_lengths_into(freqs: &[u32], max_bits: u32, lens: &mut [u8]) {
 
 /// Huffman code lengths without a length limit, computed in place (Moffat and Katajainen's method), with no
 /// heap allocation for alphabets up to 320 symbols. Returns the longest length; callers fall back to
-/// `limited_lengths` when it exceeds their limit. `lens` receives one length per symbol (0 for unused symbols).
+/// `limited_lengths_into` when it exceeds their limit. `lens` receives one length per symbol (0 for unused symbols).
 pub fn fast_lengths(freqs: &[u32], lens: &mut [u8]) -> u8 {
     lens[..freqs.len()].fill(0);
     with_scratch(2 * freqs.len(), |s| {
@@ -399,6 +393,7 @@ pub fn reverse_bits(code: u16, len: u32) -> u16 {
 }
 
 /// Kraft sum scaled by 2^15: equals 32768 for a complete code.
+#[cfg(test)]
 pub fn kraft(lens: &[u8]) -> u64 {
     lens.iter().filter(|&&l| l > 0).map(|&l| 1u64 << (15 - l as u32)).sum()
 }
@@ -573,6 +568,13 @@ pub(crate) mod old {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// `limited_lengths_into` a new vector.
+    pub(crate) fn limited_lengths(freqs: &[u32], max_bits: u32) -> Vec<u8> {
+        let mut lens = vec![0u8; freqs.len()];
+        limited_lengths_into(freqs, max_bits, &mut lens);
+        lens
+    }
 
     fn cost(freqs: &[u32], lens: &[u8]) -> u64 {
         freqs.iter().zip(lens).map(|(&f, &l)| f as u64 * l as u64).sum()

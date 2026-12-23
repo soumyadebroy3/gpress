@@ -67,7 +67,7 @@ impl Matches {
         &self.steps[self.start[k] as usize..self.start[k + 1] as usize]
     }
     /// The steps longer than every closer one: for each length, the smallest distance that reaches it.
-    #[inline(always)]
+    #[cfg(test)]
     pub fn chain_at(&self, pos: usize) -> &[Step] {
         let steps = self.at(pos);
         if self.alternatives {
@@ -83,7 +83,7 @@ impl Matches {
         all.sort_by_key(|s| s.1);
         all
     }
-    #[inline(always)]
+    #[cfg(test)]
     pub fn same_at(&self, pos: usize) -> u8 {
         self.same[pos - self.from]
     }

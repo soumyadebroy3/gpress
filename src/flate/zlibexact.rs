@@ -24,6 +24,7 @@
 
 use super::bits::BitWriter;
 use super::inflate::first_block_symbols;
+use super::lz::{d_extra, ll_extra};
 use super::matcher::common;
 use super::tables::*;
 use crate::clock::Deadline;
@@ -648,8 +649,6 @@ fn flush_block(w: &mut BitWriter, t: &Tally, block: &[u8], stored_len: usize, la
     let mut opt: u64 = 0;
     let mut stat: u64 = 0;
     let fixed_ll = fixed_litlen_lengths();
-    let ll_extra = |n: usize| if n >= 257 { LEN_EXTRA[n - 257] as u32 } else { 0 };
-    let d_extra = |n: usize| DIST_EXTRA[n] as u32;
     let st_ll = |n: usize| fixed_ll[n] as u32;
     let st_d = |_n: usize| 5u32;
     let lt = build_tree(&t.lit_freq, &ll_extra, Some(&st_ll), 15, &mut opt, &mut stat);

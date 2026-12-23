@@ -2,7 +2,7 @@
 
 use super::bits::BitWriter;
 use super::huffman::{canonical_codes, fast_lengths, lengths_into, limited_lengths_into};
-use super::lz::{d_extra, ll_extra, Hist, Sym};
+use super::lz::{Hist, Sym};
 use super::rules::{rule, FlateRules};
 use super::tables::*;
 
@@ -302,29 +302,6 @@ impl<const N: usize> Alphabet<N> {
             l
         }
     }
-}
-
-/// Very fast estimate for choosing block boundaries: Shannon cost of the symbols, their extra bits, and a
-/// header charge per used symbol.
-pub fn entropy_estimate_bits(h: &Hist) -> u64 {
-    fn part(c: &[u32], extra: fn(usize) -> u32) -> f64 {
-        let total: u64 = c.iter().map(|&x| x as u64).sum();
-        if total == 0 {
-            return 0.0;
-        }
-        let lt = crate::math::log2(total as f64);
-        let mut bits = 0.0;
-        let mut used = 0;
-        for (s, &x) in c.iter().enumerate() {
-            if x > 0 {
-                let xf = x as f64;
-                bits += xf * (lt - crate::math::log2(xf)) + xf * extra(s) as f64;
-                used += 1;
-            }
-        }
-        bits + 4.5 * used as f64
-    }
-    (part(&h.ll, ll_extra) + part(&h.d, d_extra) + 40.0) as u64
 }
 
 /// Quick size estimate: the plain optimal code with a cheap header estimate. Also how many of the bits are not
@@ -1030,7 +1007,7 @@ pub fn write_stored(w: &mut BitWriter, bytes: &[u8], last: bool) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::huffman::limited_lengths;
+    use super::super::huffman::tests::limited_lengths;
     use super::*;
 
     /// A dynamic block whose end-of-block code is 4 bits shorter than its longest code, and its input: 16
@@ -1833,6 +1810,7 @@ mod estimate_tests {
 #[cfg(test)]
 mod search_tests {
     use super::super::huffman;
+    use super::super::lz::{d_extra, ll_extra};
     use super::*;
 
     /// The code search as it was before it skipped repeated variants (a518968), on the package-merge and the
@@ -1841,6 +1819,7 @@ mod search_tests {
         use super::super::super::huffman::old::limited_lengths;
         use super::super::tests::old::{best_header, quick_header};
         use super::super::*;
+        use super::{d_extra, ll_extra};
 
         /// Data bits for a histogram under given lengths (end-of-block included via the histogram).
         pub fn data_bits(h: &Hist, ll: &[u8], d: &[u8]) -> u64 {

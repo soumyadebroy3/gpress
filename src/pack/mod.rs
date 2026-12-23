@@ -208,11 +208,9 @@ pub mod type1;
 
 #[derive(Debug, Default, Clone)]
 pub struct PackStats {
-    pub syntax_bytes: usize,
     pub streams: usize,
     pub rebuilt: usize,
     pub rebuilt_bytes: usize,
-    pub raw_stream_bytes: usize,
     pub decoded_bytes: usize,
     pub unpredicted_images: usize,
     /// Type 1 fonts coded with their encryption removed.
@@ -1429,12 +1427,10 @@ fn run<'d, C: Coder>(
                 let mut flat = false;
                 if tag == T_SYNTAX {
                     io.m.set_kind(Kind::Syntax, Geom::default(), out.len() as u64);
-                    stats.syntax_bytes += n;
                 } else {
                     flat = io.byte(src.map(|x| (font.is_none() && plainly(x, io.plain, io.rules)) as u8)) == 1;
                     io.m.set_kind(Kind::Raw, Geom::default(), out.len() as u64);
                     stats.streams += 1;
-                    stats.raw_stream_bytes += n;
                     if flat {
                         stats.flat_bytes += n;
                     }
