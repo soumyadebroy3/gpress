@@ -212,7 +212,7 @@ const EXTENSION: Code = Code { bits: 0b0000001, len: 7 };
 pub struct Tables {
     /// [colour][run 0..=63]
     pub term: [[Code; 64]; 2],
-    /// [colour][k] for run 64 * (k + 1), k = 0..=26
+    /// `[colour][k]` for run 64 * (k + 1), k = 0..=26
     pub makeup: [[Code; 27]; 2],
     /// run 1792 + 64 * k, k = 0..=12
     pub ext: [Code; 13],
