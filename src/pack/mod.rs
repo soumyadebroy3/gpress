@@ -688,9 +688,9 @@ pub struct PackOptions {
     /// build has.
     pub existing: bool,
     /// Stop when this passes (checked while planning, before each stream and every 64 KiB of the search for
-    /// zlib's settings, and every 64 KiB of coding): the file is then stored as it is (a valid archive, restored
-    /// exactly) and `PackStats::timed_out` says so. The check that a new archive restores runs to its end. A pack
-    /// that finishes gives the same bytes with or without a deadline.
+    /// zlib's settings, every 64 KiB of coding and every 64 rows of a fax image): the file is then stored as it
+    /// is (a valid archive, restored exactly) and `PackStats::timed_out` says so. The check that a new
+    /// archive restores runs to its end. A pack that finishes gives the same bytes with or without a deadline.
     pub deadline: Deadline,
     /// The tuning values (see `rules`). With a shared one changed the archive is version 10 and restores only
     /// with a build that reads it.
@@ -726,9 +726,9 @@ pub struct UnpackOptions {
     /// Most decoded bytes the parts may claim in all: a file whose header declares more is refused before
     /// anything is decoded, and every part is then held to what the header declared.
     pub max_decoded: u64,
-    /// Stop when this passes (checked between parts and every 64 KiB of model work and of writing a zlib
-    /// stream again): the restore is then given up with `PackStats::timed_out` set, never a wrong file. A restore
-    /// that finishes gives the same bytes with or without a deadline.
+    /// Stop when this passes (checked between parts, every 64 KiB of model work and of writing a zlib stream
+    /// again, and every 64 rows of a fax image): the restore is then given up with `PackStats::timed_out` set,
+    /// never a wrong file. A restore that finishes gives the same bytes with or without a deadline.
     pub deadline: Deadline,
     /// Of these the decoder reads `deadline_step` only. The shared rules come from the archive (the defaults
     /// in version 9, the header's profile in version 10), never from here, and the rest decide nothing in a
@@ -1569,13 +1569,15 @@ fn run<'d, C: Coder>(
                     Some(Plan::Fax { parsed, .. }) => Some(&**parsed),
                     _ => None,
                 };
-                let fc = fax_coder.get_or_insert_with(|| crate::fax::part::FaxCoder::new(total_len, &opt.rules));
+                let fc = fax_coder
+                    .get_or_insert_with(|| crate::fax::part::FaxCoder::new(total_len, &opt.rules).by(io.deadline));
                 match crate::fax::part::code(&mut io.c, fc, src, out.len(), left) {
                     Some(bytes) => {
                         out.keep_all(&bytes);
                         given = Cow::Owned(bytes);
                     }
                     None => {
+                        io.out_of_time();
                         io.damaged = true;
                         break;
                     }

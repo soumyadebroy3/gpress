@@ -833,6 +833,26 @@ fn the_time_budget_holds_inside_one_stream_of_an_archive() {
     let mut objs = page_objects();
     objs[3].1 = stream("/Filter /FlateDecode", &flate::zlib(&text.repeat(8), 8));
     archive_stops_in_time("zlib", &classic(&objs, "5"));
+    #[cfg(feature = "fax")]
+    archive_stops_in_time("fax", &with_fax_image(2000, 8000));
+}
+
+/// A page with one Group 4 image of `h` rows of `w` pixels, each row one pixel to the side of the one above.
+#[cfg(feature = "fax")]
+fn with_fax_image(w: usize, h: usize) -> Vec<u8> {
+    use gpress::fax::ccitt::{encode, Gap, Image, Layout, Rule, Scheme};
+    let mut img = Image::new(w);
+    for y in 0..h {
+        img.push_row(&(1..40).map(|k| (k * w / 40 + y % 2) as u32).collect::<Vec<u32>>());
+    }
+    let end = vec![Gap { fill: 0, eol: true, tag: false }; 2];
+    let gaps = vec![Gap::default(); h];
+    let data = encode(&img, &Layout { scheme: Scheme::G4, rule: Rule::Standard, gaps, end, pad: 0, trailing: vec![] });
+    let mut objs = page_objects();
+    objs[2].1 = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec();
+    let dict = format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {w} >>");
+    objs.push((5, stream(&dict, &data)));
+    classic(&objs, "6")
 }
 
 #[test]
