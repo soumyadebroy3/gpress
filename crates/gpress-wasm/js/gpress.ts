@@ -261,8 +261,9 @@ export class Gpress {
     if (isBytes(source)) return WebAssembly.compile(bytesOf(source));
     const url = kind === "URL" ? (source as URL) : null;
     if (typeof source === "string" || url?.protocol === "file:") {
-      // A file (Node only). The import is dynamic so browser bundlers don't try to resolve it.
-      const fs = (await import(/* @vite-ignore */ "node:fs/promises" as string)) as { readFile(p: string | URL): Promise<Uint8Array> };
+      // A file (Node only). The name is put together here: a bundler for the browser stops at one it can't resolve, in
+      // a dynamic import too.
+      const fs = (await import(/* webpackIgnore: true */ /* @vite-ignore */ ["node:fs", "promises"].join("/"))) as { readFile(p: string | URL): Promise<Uint8Array> };
       return WebAssembly.compile(bytesOf(await fs.readFile(source as string | URL)));
     }
     const response = await (url ? fetch(url) : (source as Response | Promise<Response>));
