@@ -1506,7 +1506,7 @@ mod tests {
 
     struct Null;
     impl Coder for Null {
-        fn code(&mut self, bit: Option<u32>, _p: i32) -> u32 {
+        fn code16(&mut self, bit: Option<u32>, _p: u32) -> u32 {
             bit.unwrap_or(0)
         }
     }

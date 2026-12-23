@@ -110,12 +110,13 @@ fn boxed<T: Clone, const N: usize>(v: T) -> Box<[T; N]> {
 
 // ---------------------------------------------------------------- arithmetic coder
 
-/// Codes one bit with probability `p1` (12-bit, of a 1) — the same interface for encoding and decoding.
+/// Codes one bit with the probability of a 1 — the same interface for encoding and decoding.
 pub trait Coder {
-    fn code(&mut self, bit: Option<u32>, p1: i32) -> u32;
-    /// The same with a 16-bit probability, for decisions that are almost certain (long repeats).
-    fn code16(&mut self, bit: Option<u32>, p16: u32) -> u32 {
-        self.code(bit, (p16 >> 4) as i32)
+    fn code16(&mut self, bit: Option<u32>, p16: u32) -> u32;
+    /// The same with a 12-bit probability.
+    #[inline]
+    fn code(&mut self, bit: Option<u32>, p1: i32) -> u32 {
+        self.code16(bit, (p1.clamp(1, 4095) as u32) << 4)
     }
     /// A decoder that has read well past the end of its input is decoding a damaged file.
     fn exhausted(&self) -> bool {
@@ -146,36 +147,17 @@ impl Default for Encoder {
     }
 }
 
-impl Encoder {
-    #[inline]
-    fn code_at(&mut self, bit: u32, xmid: u32) -> u32 {
-        if bit == 1 {
-            self.x2 = xmid;
-        } else {
-            self.x1 = xmid + 1;
-        }
-        while (self.x1 ^ self.x2) & 0xff00_0000 == 0 {
-            self.out.push((self.x2 >> 24) as u8);
-            self.x1 <<= 8;
-            self.x2 = (self.x2 << 8) | 255;
-        }
-        bit
-    }
+/// Where the interval `x1..=x2` splits: a 1 takes the lower part.
+#[inline]
+fn split(x1: u32, x2: u32, p16: u32) -> u32 {
+    x1 + (((x2 - x1) as u64 * p16.clamp(1, 65535) as u64) >> 16) as u32
 }
 
 impl Coder for Encoder {
     #[inline]
     fn code16(&mut self, bit: Option<u32>, p16: u32) -> u32 {
         let bit = bit.expect("encoder needs the bit");
-        let p = p16.clamp(1, 65535) as u64;
-        let xmid = self.x1 + (((self.x2 - self.x1) as u64 * p) >> 16) as u32;
-        self.code_at(bit, xmid)
-    }
-    #[inline]
-    fn code(&mut self, bit: Option<u32>, p1: i32) -> u32 {
-        let bit = bit.expect("encoder needs the bit");
-        let p = p1.clamp(1, 4095) as u64;
-        let xmid = self.x1 + (((self.x2 - self.x1) as u64 * p) >> 12) as u32;
+        let xmid = split(self.x1, self.x2, p16);
         if bit == 1 {
             self.x2 = xmid;
         } else {
@@ -190,17 +172,25 @@ impl Coder for Encoder {
     }
 }
 
-pub struct Decoder<'a> {
+pub struct Decoder<I> {
     x1: u32,
     x2: u32,
     x: u32,
-    data: &'a [u8],
-    pos: usize,
+    bytes: I,
+    /// Zeros read past the end of the data.
+    past: usize,
 }
 
-impl<'a> Decoder<'a> {
-    pub fn new(data: &'a [u8]) -> Decoder<'a> {
-        let mut d = Decoder { x1: 0, x2: 0xffff_ffff, x: 0, data, pos: 0 };
+impl<'a> Decoder<std::iter::Copied<std::slice::Iter<'a, u8>>> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self::over(data.iter().copied())
+    }
+}
+
+impl<I: Iterator<Item = u8>> Decoder<I> {
+    /// `bytes` keeps giving `None` after its end.
+    pub fn over(bytes: I) -> Self {
+        let mut d = Decoder { x1: 0, x2: 0xffff_ffff, x: 0, bytes, past: 0 };
         for _ in 0..4 {
             d.x = (d.x << 8) | d.next() as u32;
         }
@@ -208,48 +198,21 @@ impl<'a> Decoder<'a> {
     }
     #[inline]
     fn next(&mut self) -> u8 {
-        let b = self.data.get(self.pos).copied().unwrap_or(0);
-        self.pos += 1;
-        b
-    }
-    pub fn overrun(&self) -> bool {
-        self.pos > self.data.len() + 4
+        self.bytes.next().unwrap_or_else(|| {
+            self.past += 1;
+            0
+        })
     }
 }
 
-impl<'a> Decoder<'a> {
-    #[inline]
-    fn code_at(&mut self, xmid: u32) -> u32 {
-        let bit = if self.x <= xmid { 1 } else { 0 };
-        if bit == 1 {
-            self.x2 = xmid;
-        } else {
-            self.x1 = xmid + 1;
-        }
-        while (self.x1 ^ self.x2) & 0xff00_0000 == 0 {
-            self.x1 <<= 8;
-            self.x2 = (self.x2 << 8) | 255;
-            self.x = (self.x << 8) | self.next() as u32;
-        }
-        bit
-    }
-}
-
-impl<'a> Coder for Decoder<'a> {
+impl<I: Iterator<Item = u8>> Coder for Decoder<I> {
     fn exhausted(&self) -> bool {
-        self.overrun()
+        self.past > 4
     }
     #[inline]
     fn code16(&mut self, _bit: Option<u32>, p16: u32) -> u32 {
-        let p = p16.clamp(1, 65535) as u64;
-        let xmid = self.x1 + (((self.x2 - self.x1) as u64 * p) >> 16) as u32;
-        self.code_at(xmid)
-    }
-    #[inline]
-    fn code(&mut self, _bit: Option<u32>, p1: i32) -> u32 {
-        let p = p1.clamp(1, 4095) as u64;
-        let xmid = self.x1 + (((self.x2 - self.x1) as u64 * p) >> 12) as u32;
-        let bit = if self.x <= xmid { 1 } else { 0 };
+        let xmid = split(self.x1, self.x2, p16);
+        let bit = (self.x <= xmid) as u32;
         if bit == 1 {
             self.x2 = xmid;
         } else {

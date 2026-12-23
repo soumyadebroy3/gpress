@@ -875,10 +875,6 @@ mod tests {
     }
 
     impl<C: Coder> Coder for Counted<C> {
-        fn code(&mut self, bit: Option<u32>, p1: i32) -> u32 {
-            self.decisions += 1;
-            self.c.code(bit, p1)
-        }
         fn code16(&mut self, bit: Option<u32>, p16: u32) -> u32 {
             self.decisions += 1;
             self.c.code16(bit, p16)

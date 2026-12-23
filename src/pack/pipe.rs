@@ -2,7 +2,7 @@
 //! written (handed over in chunks through a channel), so the check costs little extra time when a second
 //! thread is free. It is the same check as `unpack`: the same `run`, on the same bytes.
 
-use crate::cm::{Coder, Encoder};
+use crate::cm::{Coder, Decoder, Encoder};
 use std::sync::mpsc::{Receiver, Sender};
 
 /// Bytes handed to the decoder at a time.
@@ -40,12 +40,6 @@ impl TeeEncoder {
 
 impl Coder for TeeEncoder {
     #[inline]
-    fn code(&mut self, bit: Option<u32>, p1: i32) -> u32 {
-        let b = self.enc.code(bit, p1);
-        self.pass_on();
-        b
-    }
-    #[inline]
     fn code16(&mut self, bit: Option<u32>, p16: u32) -> u32 {
         let b = self.enc.code16(bit, p16);
         self.pass_on();
@@ -53,101 +47,14 @@ impl Coder for TeeEncoder {
     }
 }
 
-/// The arithmetic decoder of `cm::Decoder`, reading its bytes from a channel as they arrive. Past the end of
-/// the data it reads zeros and counts them, exactly like `cm::Decoder` on the whole data.
-pub struct StreamDecoder {
-    x1: u32,
-    x2: u32,
-    x: u32,
-    rx: Receiver<Vec<u8>>,
-    buf: Vec<u8>,
-    at: usize,
-    /// Bytes read so far (zeros past the end included), and bytes received.
-    pos: usize,
-    received: usize,
-    closed: bool,
-}
-
-impl StreamDecoder {
-    pub fn new(rx: Receiver<Vec<u8>>) -> StreamDecoder {
-        let mut d = StreamDecoder {
-            x1: 0,
-            x2: 0xffff_ffff,
-            x: 0,
-            rx,
-            buf: Vec::new(),
-            at: 0,
-            pos: 0,
-            received: 0,
-            closed: false,
-        };
-        for _ in 0..4 {
-            d.x = (d.x << 8) | d.next() as u32;
-        }
-        d
-    }
-
-    #[inline]
-    fn next(&mut self) -> u8 {
-        while self.at >= self.buf.len() && !self.closed {
-            match self.rx.recv() {
-                Ok(chunk) => {
-                    self.received += chunk.len();
-                    self.buf = chunk;
-                    self.at = 0;
-                }
-                Err(_) => self.closed = true,
-            }
-        }
-        self.pos += 1;
-        if self.at < self.buf.len() {
-            self.at += 1;
-            self.buf[self.at - 1]
-        } else {
-            0
-        }
-    }
-
-    #[inline]
-    fn code_at(&mut self, xmid: u32) -> u32 {
-        let bit = if self.x <= xmid { 1 } else { 0 };
-        if bit == 1 {
-            self.x2 = xmid;
-        } else {
-            self.x1 = xmid + 1;
-        }
-        while (self.x1 ^ self.x2) & 0xff00_0000 == 0 {
-            self.x1 <<= 8;
-            self.x2 = (self.x2 << 8) | 255;
-            self.x = (self.x << 8) | self.next() as u32;
-        }
-        bit
-    }
-}
-
-impl Coder for StreamDecoder {
-    /// Read well past the end of everything the encoder sent: only a damaged stream gets here.
-    fn exhausted(&self) -> bool {
-        self.closed && self.pos > self.received + 4
-    }
-    #[inline]
-    fn code16(&mut self, _bit: Option<u32>, p16: u32) -> u32 {
-        let p = p16.clamp(1, 65535) as u64;
-        let xmid = self.x1 + (((self.x2 - self.x1) as u64 * p) >> 16) as u32;
-        self.code_at(xmid)
-    }
-    #[inline]
-    fn code(&mut self, _bit: Option<u32>, p1: i32) -> u32 {
-        let p = p1.clamp(1, 4095) as u64;
-        let xmid = self.x1 + (((self.x2 - self.x1) as u64 * p) >> 12) as u32;
-        self.code_at(xmid)
-    }
+/// The decoder of the bytes a `TeeEncoder` sends, waiting for each chunk.
+pub fn stream_decoder(rx: Receiver<Vec<u8>>) -> Decoder<impl Iterator<Item = u8>> {
+    Decoder::over(rx.into_iter().flatten())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cm::Decoder;
 
     fn rng(s: &mut u64) -> u64 {
         *s ^= *s << 13;
@@ -180,7 +87,7 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let (bytes, got) = std::thread::scope(|s| {
                 let check = s.spawn(|| {
-                    let mut d = StreamDecoder::new(rx);
+                    let mut d = stream_decoder(rx);
                     let bits: Vec<u32> = it
                         .iter()
                         .map(|&(wide, p, _)| if wide { d.code16(None, p) } else { d.code(None, p as i32) })
@@ -226,7 +133,7 @@ mod tests {
             tx.send(c.to_vec()).unwrap();
         }
         drop(tx);
-        let mut sd = StreamDecoder::new(rx);
+        let mut sd = stream_decoder(rx);
         let mut pd = Decoder::new(cut);
         for &(wide, p, _) in &it {
             let (a, b) = if wide {
