@@ -1172,7 +1172,7 @@ struct Feed<'a> {
 }
 
 impl Feed<'_> {
-    /// Hands the decoded bytes to `f` in order, a Deflate block at a time. False if `f` stopped, or if they
+    /// Hands the decoded bytes to `f` in order, a piece at a time. False if `f` stopped, or if they
     /// aren't the `dlen` bytes they were when the stream was planned. (`dyn`: one inflater for every caller.)
     fn each(&self, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         matches!(zlib::unwrap_pieces(self.raw, self.dlen, f), Ok(Some((n, _))) if n == self.dlen)

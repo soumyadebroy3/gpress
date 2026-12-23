@@ -55,8 +55,8 @@ largest tables, peaked at 147 MiB, against 20.5 MiB with the defaults). A decode
 history: its zlib stream is made again from there, with one copy of the part only for PNG or TIFF predictor rows
 or a JPEG, and up to three while a Type 1 font is closed again (each at most `max_decoded` and 2 GiB). Compress
 holds the input and its archive. Its encoder holds the
-same history and tables and no copy of the file: a stream is inflated again as it is coded, a Deflate block at
-a time (a Type 1 font whole; for PNG predictor rows also their row types, a byte a row, and about 64 KiB of
+same history and tables and no copy of the file: a stream is inflated again as it is coded, at most about 160
+KiB at a time (a Type 1 font whole; for PNG predictor rows also their row types, a byte a row, and about 64 KiB of
 rows, or one row if longer). The planner keeps no decoded Flate data, only each stream's zlib settings and
 Lepton data, a fax stream's image and an encrypted stream's decrypted bytes. Every pack ends with a restore
 check, which is an expand as above: after the encoder with one thread, beside it with two (two histories and

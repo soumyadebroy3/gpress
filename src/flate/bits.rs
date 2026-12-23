@@ -62,6 +62,7 @@ impl Default for BitWriter {
 
 /// Reads bits least-significant-first. Reading past the end is an error (no silent zero padding),
 /// so a truncated stream is always noticed.
+#[derive(Clone, Copy)]
 pub struct BitReader<'a> {
     data: &'a [u8],
     pos: usize, // next byte to load into acc
@@ -84,6 +85,19 @@ impl<'a> BitReader<'a> {
             self.pos += 1;
             self.n += 8;
         }
+    }
+
+    /// Makes at least 56 bits available at once, if the input has 8 bytes more (true). (The bits above `n` that
+    /// this leaves in `acc` are the input's next ones, which the next refill puts there again.) Never with all 64
+    /// bits full: `consume` one first.
+    #[inline(always)]
+    pub fn refill_word(&mut self) -> bool {
+        debug_assert!(self.n < 64);
+        let Some(w) = self.data.get(self.pos..).and_then(|d| d.first_chunk()) else { return false };
+        self.acc |= u64::from_le_bytes(*w) << self.n;
+        self.pos += (63 - self.n) as usize / 8;
+        self.n |= 56;
+        true
     }
 
     /// Makes at least `count` bits available if the input has them.
@@ -117,6 +131,14 @@ impl<'a> BitReader<'a> {
         debug_assert!(count <= self.n);
         self.acc >>= count;
         self.n -= count;
+    }
+
+    /// `count` bits that are known to be available.
+    #[inline(always)]
+    pub fn take(&mut self, count: u32) -> u32 {
+        let v = self.peek(count);
+        self.consume(count);
+        v
     }
 
     #[inline]
