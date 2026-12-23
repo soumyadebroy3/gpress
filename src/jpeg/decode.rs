@@ -480,7 +480,10 @@ mod tests {
         assert!(decode(a, 7680, NONE).is_ok());
         assert_eq!(decode(a, 7679, NONE), Err(Refused("too large")));
         assert_eq!(decode(a, 0, NONE), Err(Refused("too large")));
-        assert_eq!(decode(a, 1 << 20, Deadline::after(Duration::ZERO)), Err(Refused("out of time")));
+        let gone = Deadline::after(Duration::ZERO);
+        assert_eq!(decode(a, 1 << 20, gone), Err(Refused("out of time")));
+        assert_eq!(super::super::optimize_with(a, 1, 0, gone), Err(Refused("out of time")));
+        assert!(super::super::equivalent(a, a) && !super::super::equivalent_by(a, a, gone));
     }
 
     #[test]

@@ -17,6 +17,7 @@
 //! pixels and are not compared.
 
 use super::ccitt::{self, Image, Limits, Parsed, Scheme, Stop, MAX_COLUMNS};
+use crate::clock::Deadline;
 
 /// Most work (`Image::work`) for one image: keeps the time bounded for huge images.
 const MAX_WORK: u64 = 1 << 30;
@@ -206,13 +207,13 @@ fn clean_parse(data: &[u8], p: &FaxParams, h: usize) -> Result<Parsed, &'static 
 }
 
 /// `min_saving`: the percentage the JBIG2 data must save on the fax data (and it must save a byte).
-fn decide(s: &Stream, resolve: Lookup, min_saving: u64) -> Result<(Dict, Vec<u8>), &'static str> {
+fn decide(s: &Stream, resolve: Lookup, min_saving: u64, deadline: Deadline) -> Result<(Dict, Vec<u8>), &'static str> {
     let (p, h) = lone_fax(s, resolve)?;
     let parsed = clean_parse(&s.data, &p, h)?;
     if !affordable(&parsed.image, s.data.len()) {
         return Err("too much work for the size of the data");
     }
-    as_jbig2(s, &parsed.image, p.black_is_1, s.data.len(), min_saving)
+    as_jbig2(s, &parsed.image, p.black_is_1, s.data.len(), min_saving, deadline)
 }
 
 /// The image of stream `s` as a JBIG2 stream of the bitmap `img` (its inverse if asked), when that is at least
@@ -223,13 +224,14 @@ fn as_jbig2(
     invert: bool,
     best: usize,
     min_saving: u64,
+    deadline: Deadline,
 ) -> Result<(Dict, Vec<u8>), &'static str> {
-    let out = jbig2::pdf_stream(img, invert);
+    let out = jbig2::pdf_stream_by(img, invert, deadline).ok_or("out of time")?;
     if out.len() as u64 * 100 > best as u64 * 100u64.saturating_sub(min_saving) || out.len() >= best {
         return Err("JBIG2 not smaller by the percentage asked");
     }
     // Our JBIG2 decoder must give the very same pixels back.
-    if jbig2::read_pdf_stream(&out, invert, img.changes.len()).as_ref() != Some(img) {
+    if jbig2::read_pdf_stream_by(&out, invert, img.changes.len(), deadline).as_ref() != Some(img) {
         return Err("JBIG2 does not decode to the same pixels");
     }
     let mut d = s.dict.clone();
@@ -245,14 +247,14 @@ fn lone_jbig2(d: &Dict) -> bool {
 
 /// A lone CCITTFaxDecode image as JBIG2 when that is at least `min_saving` percent smaller (5 by default) and
 /// every check passes: (the new dictionary, the new data). None leaves the stream to the other candidates.
-pub fn jbig2_candidate(s: &Stream, resolve: Lookup, min_saving: u64) -> Option<(Dict, Vec<u8>)> {
-    decide(s, resolve, min_saving).ok()
+pub fn jbig2_candidate(s: &Stream, resolve: Lookup, min_saving: u64, deadline: Deadline) -> Option<(Dict, Vec<u8>)> {
+    decide(s, resolve, min_saving, deadline).ok()
 }
 
 /// What `jbig2_candidate` does with a stream, in words (for measuring).
 pub fn explain(s: &Stream, resolve: Lookup) -> String {
     use crate::pdf::rules::{RewriteRules, Rule};
-    match decide(s, resolve, RewriteRules::default().at(Rule::jbig2_min_saving)) {
+    match decide(s, resolve, RewriteRules::default().at(Rule::jbig2_min_saving), Deadline::NONE) {
         Ok((_, out)) => format!("JBIG2 {} -> {} bytes", s.data.len(), out.len()),
         Err(why) => format!("kept: {why}"),
     }
@@ -260,7 +262,7 @@ pub fn explain(s: &Stream, resolve: Lookup) -> String {
 
 /// For the self-check: `a` is a lone CCITT image and `b` the JBIG2 stream `jbig2_candidate` makes of it, and
 /// the two filters give the same data (decoded with our decoders).
-pub fn same_image(a: &Stream, b: &Stream, resolve: Lookup) -> bool {
+pub fn same_image(a: &Stream, b: &Stream, resolve: Lookup, deadline: Deadline) -> bool {
     let (p, h) = match lone_fax(a, resolve) {
         Ok(x) => x,
         Err(_) => return false,
@@ -273,7 +275,8 @@ pub fn same_image(a: &Stream, b: &Stream, resolve: Lookup) -> bool {
         Err(_) => return false,
     };
     affordable(&parsed.image, a.data.len())
-        && jbig2::read_pdf_stream(&b.data, p.black_is_1, parsed.image.changes.len()).as_ref() == Some(&parsed.image)
+        && jbig2::read_pdf_stream_by(&b.data, p.black_is_1, parsed.image.changes.len(), deadline).as_ref()
+            == Some(&parsed.image)
 }
 
 /// The pixels of a 1-bit image (`one_bit`) whose filters are general ones only: `bits` is what those filters
@@ -321,15 +324,22 @@ fn bilevel(s: &Stream, bits: &[u8]) -> Option<Image> {
 /// data). `bits`: what the filters give, a predictor undone. JBIG2Decode gives 1 for a 0 of the bitmap, so the
 /// bitmap is the inverse of the bits and the filter gives the same bits back. None leaves the stream to the
 /// other candidates.
-pub fn bilevel_candidate(s: &Stream, bits: &[u8], best: usize, min_saving: u64) -> Option<(Dict, Vec<u8>)> {
-    as_jbig2(s, &bilevel(s, bits)?, true, best, min_saving).ok()
+pub fn bilevel_candidate(
+    s: &Stream,
+    bits: &[u8],
+    best: usize,
+    min_saving: u64,
+    deadline: Deadline,
+) -> Option<(Dict, Vec<u8>)> {
+    as_jbig2(s, &bilevel(s, bits)?, true, best, min_saving, deadline).ok()
 }
 
 /// For the self-check: `a` is a 1-bit image whose filters, general ones only, give `bits` (a predictor undone),
 /// `b` is the JBIG2 stream `bilevel_candidate` makes of it, and JBIG2Decode gives the same pixels (decoded with
 /// our decoder).
-pub fn same_bits(a: &Stream, bits: &[u8], b: &Stream) -> bool {
+pub fn same_bits(a: &Stream, bits: &[u8], b: &Stream, deadline: Deadline) -> bool {
     lone_jbig2(&b.dict)
-        && bilevel(a, bits)
-            .is_some_and(|img| jbig2::read_pdf_stream(&b.data, true, img.changes.len()).as_ref() == Some(&img))
+        && bilevel(a, bits).is_some_and(|img| {
+            jbig2::read_pdf_stream_by(&b.data, true, img.changes.len(), deadline).as_ref() == Some(&img)
+        })
 }

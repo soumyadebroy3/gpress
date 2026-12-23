@@ -7,6 +7,7 @@
 //! expect, so the filter's output is the inverse of this bitmap.)
 
 use super::ccitt::{expand_row, row_changes, Image};
+use crate::clock::Deadline;
 
 /// Probability estimation table (T.88 Table E.1): Qe, next index after an MPS, after an LPS, MPS switch.
 const QE: [(u32, u8, u8, bool); 47] = [
@@ -304,14 +305,17 @@ impl Template {
 }
 
 /// Generic region coding of `img` (inverted if asked: then black and white swap), template 0, typical
-/// prediction on. Returns the arithmetic-coded data, ending with the 0xFF 0xAC marker.
-pub fn encode_generic(img: &Image, invert: bool) -> Vec<u8> {
+/// prediction on. Returns the arithmetic-coded data, ending with the 0xFF 0xAC marker; None past the deadline.
+pub fn encode_generic(img: &Image, invert: bool, deadline: Deadline) -> Option<Vec<u8>> {
     let w = img.width;
     let mut cx = vec![0u8; 1 << 16];
     let mut e = MqEncoder::new();
     let mut rows = [vec![0u8; w + 2 * M], vec![0u8; w + 2 * M], vec![0u8; w + 2 * M]];
     let mut ltp = 0u32;
     for y in 0..img.rows() {
+        if y % 64 == 0 && deadline.passed() {
+            return None;
+        }
         // Typical prediction: is the row the same as the row above? Above the first row the decoder sees 0
         // pixels, so there the question is whether the row is all 0 after the inversion.
         let same = if y == 0 { row_is_zero(img.row(0), w, invert) } else { img.row(y) == img.row(y - 1) };
@@ -337,7 +341,7 @@ pub fn encode_generic(img: &Image, invert: bool) -> Vec<u8> {
             t.push(p);
         }
     }
-    e.finish()
+    Some(e.finish())
 }
 
 fn row_is_zero(changes: &[u32], w: usize, invert: bool) -> bool {
@@ -352,8 +356,15 @@ fn row_is_zero(changes: &[u32], w: usize, invert: bool) -> bool {
 /// Decodes generic region data (template 0, nominal adaptive pixels, typical prediction on) into an image
 /// (inverted if asked). Any bytes decode to some image (past the end the decoder reads the end marker), so
 /// callers compare the result with the image they expect; None once it has more than `max_changes`
-/// changing elements (it can't be the expected image, and memory stays bounded).
-pub fn decode_generic(data: &[u8], w: usize, h: usize, invert: bool, max_changes: usize) -> Option<Image> {
+/// changing elements (it can't be the expected image, and memory stays bounded) or the deadline passes.
+pub fn decode_generic(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    invert: bool,
+    max_changes: usize,
+    deadline: Deadline,
+) -> Option<Image> {
     let mut cx = vec![0u8; 1 << 16];
     let mut d = MqDecoder::new(data);
     let mut rows = [vec![0u8; w + 2 * M], vec![0u8; w + 2 * M], vec![0u8; w + 2 * M]];
@@ -362,6 +373,9 @@ pub fn decode_generic(data: &[u8], w: usize, h: usize, invert: bool, max_changes
     let mut ch = Vec::new();
     let mut flipped = vec![0u8; w];
     for y in 0..h {
+        if y % 64 == 0 && deadline.passed() {
+            return None;
+        }
         ltp ^= d.decode(&mut cx[TPGDON_CX]);
         rows.rotate_right(1);
         let (cur, rest) = rows.split_at_mut(1);
@@ -421,8 +435,13 @@ fn segment_header(out: &mut Vec<u8>, number: u32, kind: u8, len: usize) {
 
 /// A JBIG2Decode stream for `img` (inverted if asked).
 pub fn pdf_stream(img: &Image, invert: bool) -> Vec<u8> {
+    pdf_stream_by(img, invert, Deadline::NONE).expect("no deadline")
+}
+
+/// `pdf_stream`, or None when the deadline passes first.
+pub fn pdf_stream_by(img: &Image, invert: bool, deadline: Deadline) -> Option<Vec<u8>> {
     let (w, h) = (img.width as u32, img.rows() as u32);
-    let data = encode_generic(img, invert);
+    let data = encode_generic(img, invert, deadline)?;
     let mut out = Vec::with_capacity(data.len() + 64);
     segment_header(&mut out, 0, PAGE_INFO, 19);
     out.extend_from_slice(&w.to_be_bytes());
@@ -438,12 +457,17 @@ pub fn pdf_stream(img: &Image, invert: bool) -> Vec<u8> {
     out.push(GENERIC_FLAGS);
     out.extend_from_slice(&NOMINAL_AT);
     out.extend_from_slice(&data);
-    out
+    Some(out)
 }
 
 /// Reads back a stream exactly as `pdf_stream` writes it (anything else: None) and decodes the image, if it
 /// has at most `max_changes` changing elements.
 pub fn read_pdf_stream(s: &[u8], invert: bool, max_changes: usize) -> Option<Image> {
+    read_pdf_stream_by(s, invert, max_changes, Deadline::NONE)
+}
+
+/// `read_pdf_stream`, or None when the deadline passes first.
+pub fn read_pdf_stream_by(s: &[u8], invert: bool, max_changes: usize, deadline: Deadline) -> Option<Image> {
     let u32_at = |i: usize| -> Option<u32> { Some(u32::from_be_bytes(s.get(i..i + 4)?.try_into().ok()?)) };
     // Page information segment.
     if u32_at(0)? != 0 || s.get(4..7)? != [PAGE_INFO, 0, 1] || u32_at(7)? != 19 {
@@ -472,7 +496,7 @@ pub fn read_pdf_stream(s: &[u8], invert: bool, max_changes: usize) -> Option<Ima
     if w == 0 || w > super::ccitt::MAX_COLUMNS || h > 1 << 20 {
         return None;
     }
-    decode_generic(&s[67..], w, h, invert, max_changes)
+    decode_generic(&s[67..], w, h, invert, max_changes, deadline)
 }
 
 #[cfg(test)]
@@ -617,6 +641,15 @@ mod tests {
             }
             assert_eq!(read_pdf_stream(&pdf_stream(&img, invert), invert, usize::MAX).unwrap(), img);
         }
+    }
+
+    #[test]
+    fn a_passed_deadline_ends_the_work() {
+        let img = sample(9, 30, 4);
+        let s = pdf_stream(&img, false);
+        let passed = Deadline::after(std::time::Duration::ZERO);
+        assert_eq!(pdf_stream_by(&img, false, passed), None);
+        assert_eq!(read_pdf_stream_by(&s, false, usize::MAX, passed), None);
     }
 
     #[test]

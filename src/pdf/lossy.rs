@@ -718,7 +718,7 @@ fn photo_jpeg(
             break;
         }
         let coded = jpeg::encode(&planes, q, opt.deadline).ok_or("the JPEG encoder refused it")?;
-        let coded = jpeg::optimize(&coded).unwrap_or(coded);
+        let coded = jpeg::optimize_with(&coded, 1, 0, opt.deadline).unwrap_or(coded);
         // The quick lossless size is worked out once, and only for a JPEG that beats the stored bytes.
         if worth(coded.len(), limit, rules.min_saving) {
             if let Some(f) = lossless.take() {
@@ -777,7 +777,7 @@ fn from_jpeg(
     if size.is_none() && !opt.lossy.rejpeg {
         return Err("a JPEG at or near its floor");
     }
-    let lossless = || jpeg::optimize(data).map_or(data.len(), |j| j.len());
+    let lossless = || jpeg::optimize_with(data, 1, 0, opt.deadline).map_or(data.len(), |j| j.len());
     let (coded, (w, h)) = photo_jpeg(pic.planes, size, quality, img.s.data.len(), lossless, opt)?;
     let dict = new_dict(&img.s.dict, w, h, b"DCTDecode", None, coded.len());
     let what = if size.is_some() { "JPEG resampled" } else { REJPEG };

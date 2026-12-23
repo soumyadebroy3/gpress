@@ -143,7 +143,7 @@ fn packs_and_restores(_input: &[u8]) {}
 
 /// `run` tells whether it ran out of time. It does with one `part`th of the time it takes, and ends less than a fifth
 /// of that time after it (in one of three tries, for a busy machine).
-#[cfg(feature = "archive")]
+#[cfg(any(feature = "archive", feature = "fax", feature = "jpeg"))]
 fn stops_in_time(what: &str, part: u32, run: impl Fn(Deadline) -> bool) {
     let timed = |deadline| {
         let t = Instant::now();
@@ -837,6 +837,15 @@ fn the_time_budget_holds_inside_one_stream_of_an_archive() {
     archive_stops_in_time("fax", &with_fax_image(2000, 8000));
 }
 
+/// A page with one more object, the image drawn on it.
+#[cfg(any(feature = "fax", feature = "jpeg"))]
+fn with_image(w: usize, h: usize, entries: &str, data: &[u8]) -> Vec<u8> {
+    let mut objs = page_objects();
+    objs[2].1 = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec();
+    objs.push((5, stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} {entries}"), data)));
+    classic(&objs, "6")
+}
+
 /// A page with one Group 4 image of `h` rows of `w` pixels, each row one pixel to the side of the one above.
 #[cfg(feature = "fax")]
 fn with_fax_image(w: usize, h: usize) -> Vec<u8> {
@@ -848,11 +857,31 @@ fn with_fax_image(w: usize, h: usize) -> Vec<u8> {
     let end = vec![Gap { fill: 0, eol: true, tag: false }; 2];
     let gaps = vec![Gap::default(); h];
     let data = encode(&img, &Layout { scheme: Scheme::G4, rule: Rule::Standard, gaps, end, pad: 0, trailing: vec![] });
-    let mut objs = page_objects();
-    objs[2].1 = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec();
-    let dict = format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {w} >>");
-    objs.push((5, stream(&dict, &data)));
-    classic(&objs, "6")
+    let entries = format!(
+        "/BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {w} >>"
+    );
+    with_image(w, h, &entries, &data)
+}
+
+#[test]
+#[cfg(any(feature = "fax", feature = "jpeg"))]
+fn the_time_budget_holds_inside_one_image() {
+    let stops = |what: &str, pdf: &[u8]| {
+        stops_in_time(what, 10, |deadline| {
+            matches!(optimize(pdf, &Options { threads: 1, deadline, ..Options::effort(0) }).outcome, Outcome::TimedOut)
+        })
+    };
+    #[cfg(feature = "fax")]
+    stops("fax", &with_fax_image(4000, 8000));
+    #[cfg(feature = "jpeg")]
+    {
+        // A grey photo of 25 million pixels, every block different.
+        let side = 5000;
+        let px = (0..side * side).map(|i| ((i % side) * (i / side) / 97 % 251) as u8).collect();
+        let photo = gpress::jpeg::Plane { w: side, h: side, px };
+        let data = gpress::jpeg::encode(&[photo], 85, Deadline::NONE).unwrap();
+        stops("jpeg", &with_image(side, side, "/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode", &data));
+    }
 }
 
 #[test]

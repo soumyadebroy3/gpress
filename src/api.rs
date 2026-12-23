@@ -206,9 +206,10 @@ pub struct Options {
     /// Give up after this much wall time: the call then returns [`Error::TimeBudget`] and nothing else, and
     /// the input is unchanged. A call that finishes in time gives the same bytes as one without a budget
     /// (the engine never decides anything from time). Checked between streams, Flate segments and archive
-    /// parts (every 64 KiB of model work and of zlib re-creation) in all three operations, and between the
-    /// cross-reference sections and objects of a PDF while it is read, so a budget may be overshot by a little. The
-    /// check in compress that a new archive restores is not cut short: it can take as long as expanding it.
+    /// parts (every 64 KiB of model work and of zlib re-creation) in all three operations, between the
+    /// cross-reference sections and objects of a PDF while it is read, and while a fax image (every 64 rows) or a
+    /// JPEG is coded or compared, so a budget may be overshot by a little. The check in compress that a new
+    /// archive restores is not cut short: it can take as long as expanding it.
     /// `None` = no limit. On a platform without a clock (WebAssembly without a host clock) there is no budget.
     pub time_budget: Option<Duration>,
     /// Archive: the tuning values compress works by, each with a name, a default and a range

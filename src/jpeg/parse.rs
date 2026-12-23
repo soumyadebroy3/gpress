@@ -2,6 +2,7 @@
 //! interpreted; every other byte is kept as a range of the input.
 
 use super::huffman::{DecodeTable, Spec};
+use crate::clock::Deadline;
 use std::ops::Range;
 
 pub type Fail = &'static str;
@@ -53,6 +54,8 @@ pub struct Jpeg<'a> {
     pub pieces: Vec<Piece>,
     pub scans: Vec<Scan>,
     pub tables: Vec<DecodeTable>,
+    /// Reading the scans fails once this has passed.
+    pub deadline: Deadline,
 }
 
 /// Most Huffman table definitions in one file (a sequential file needs at most 8 per scan, 4 scans).
@@ -207,7 +210,7 @@ pub fn parse(d: &[u8]) -> Result<Jpeg<'_>, Fail> {
             return Err("a component not in exactly one scan");
         }
     }
-    Ok(Jpeg { data: d, frame, pieces, scans, tables })
+    Ok(Jpeg { data: d, frame, pieces, scans, tables, deadline: Deadline::NONE })
 }
 
 fn read_frame(b: &[u8]) -> Result<Frame, Fail> {

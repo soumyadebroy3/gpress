@@ -269,7 +269,9 @@ fn without_fax_no_one_bit_image_becomes_jbig2() {
 #[test]
 #[cfg(feature = "fax")]
 fn the_jbig2_proof_compares_pixels_and_nothing_else_passes() {
-    use gpress::fax::pdf::{bilevel_candidate, same_bits};
+    use gpress::{clock::Deadline, fax::pdf};
+    let bilevel_candidate = |s: &_, bits: &_, best, min| pdf::bilevel_candidate(s, bits, best, min, Deadline::NONE);
+    let same_bits = |a: &_, bits: &_, b: &_| pdf::same_bits(a, bits, b, Deadline::NONE);
     let dict = |text: &str| match gpress::pdf::parse::Lexer::new(text.as_bytes(), 0).parse_obj() {
         Ok(Obj::Dict(d)) => d,
         x => panic!("{text}: {x:?}"),
