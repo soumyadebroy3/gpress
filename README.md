@@ -72,7 +72,7 @@ resampled, wrote as JPEG, and wrote as JPEG again). `pack` prints the input, byt
 statistics. For `tests/data/format-v9.pdf`, copied to `in.pdf`:
 
 ```
-in.pdf	SMALLER	8791	4955	0.15	objects=6 streams=2 reencoded=2 kept=0 objstms=1 dropped=1 jpegs_retabled=0 fax_to_jbig2=0 bilevel_to_jbig2=0 images_indexed=0
+in.pdf	SMALLER	8791	4965	0.15	objects=6 streams=2 reencoded=2 kept=0 objstms=1 dropped=1 jpegs_retabled=0 fax_to_jbig2=0 bilevel_to_jbig2=0 images_indexed=0
 in.pdf	8791	6963	0.10	PACKED streams=3 rebuilt=3 rebuilt_bytes=7909 lepton=0 type1=0 fax=0 decrypted=0 decoded_bytes=54664
 ```
 
