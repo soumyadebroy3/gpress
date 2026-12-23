@@ -14,7 +14,7 @@
 //! closes every opened font again and opens it only if that gives back exactly the original bytes.
 
 use super::{find as find_from, ArchiveRules, Io, PackStats};
-use crate::cm::model::{Geom, Kind};
+use crate::cm::model::{int_token, Geom, Kind};
 use crate::cm::Coder;
 use crate::pdf::object::{is_delim, is_white, Dict, Obj};
 use std::borrow::Cow;
@@ -197,7 +197,7 @@ pub fn charstrings(p: &[u8]) -> Vec<(usize, usize)> {
         let tok = &p[s..i];
         // The binary string starts after the one white-space byte that ends the RD token.
         if (tok == b"RD" || tok == b"-|") && i < p.len() && is_white(p[i]) {
-            if let Some(n) = number(prev).filter(|&v| v >= 0) {
+            if let Some(n) = int_token(prev).filter(|&v| v >= 0) {
                 let start = i + 1;
                 let n = n as usize;
                 if n > p.len() - start {
@@ -212,7 +212,7 @@ pub fn charstrings(p: &[u8]) -> Vec<(usize, usize)> {
             }
         }
         if prev == b"/lenIV" {
-            if let Some(v) = number(tok) {
+            if let Some(v) = int_token(tok) {
                 len_iv = v;
             }
         }
@@ -239,20 +239,6 @@ fn skip_string(p: &[u8], mut i: usize) -> usize {
         i += 1;
     }
     p.len()
-}
-
-/// A small decimal integer token (optional sign, at most 9 digits).
-fn number(t: &[u8]) -> Option<i64> {
-    let (neg, digits) = match t.first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
-    };
-    if digits.is_empty() || digits.len() > 9 || !digits.iter().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let v = digits.iter().fold(0i64, |v, &c| v * 10 + (c - b'0') as i64);
-    Some(if neg { -v } else { v })
 }
 
 /// Decrypted bytes that must be text for a layout to be taken: 32 by default (the rule `font_min_text`).

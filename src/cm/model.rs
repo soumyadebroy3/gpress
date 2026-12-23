@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::pack::rules::ArchiveRules;
-use crate::pdf::object::{is_delim, is_white};
+use crate::pdf::object::{is_delim, is_regular, is_white};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -210,7 +210,7 @@ impl Cs {
 }
 
 /// A decimal integer token (optional sign, at most 9 digits).
-fn int_token(t: &[u8]) -> Option<i64> {
+pub(crate) fn int_token(t: &[u8]) -> Option<i64> {
     let (neg, d) = match t.first() {
         Some(b'-') => (true, &t[1..]),
         Some(b'+') => (false, &t[1..]),
@@ -963,8 +963,7 @@ impl Model {
             }
             return;
         }
-        let is_ws = matches!(b, 0 | 9 | 10 | 12 | 13 | 32);
-        if !is_ws && !matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%') {
+        if is_regular(b) {
             // Only short tokens matter (RD, -|, /lenIV, numbers).
             if cs.tok.len() < 32 {
                 cs.tok.push(b);
@@ -974,7 +973,7 @@ impl Model {
         if !cs.tok.is_empty() {
             let t = std::mem::take(&mut cs.tok);
             // "length RD " (or -|): the charstring starts after this one white-space byte.
-            if (t == b"RD" || t == b"-|") && is_ws {
+            if (t == b"RD" || t == b"-|") && is_white(b) {
                 if let Some(n) = int_token(&cs.prev[1]).filter(|&n| n > 0) {
                     let name = cs.prev[0].iter().fold(0x811C_9DC5, |h, &x| hb(h, x));
                     *cs = Cs { len_iv: cs.len_iv, left: n as usize, name, ..Cs::new() };
@@ -1154,8 +1153,7 @@ impl Model {
 
     #[inline(never)]
     fn syntax_byte(&mut self, b: u8) {
-        let is_ws = matches!(b, 0 | 9 | 10 | 12 | 13 | 32);
-        let is_delim = matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+        let (is_ws, is_delim) = (is_white(b), is_delim(b));
         if self.tok.in_string > 0 {
             if b == b')' {
                 self.tok.in_string -= 1;
