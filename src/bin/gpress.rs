@@ -635,7 +635,7 @@ fn main() {
             // with it.
             let data =
                 std::fs::read(pos.get(1).unwrap_or_else(|| die("need FILE"))).unwrap_or_else(|e| die(&e.to_string()));
-            let doc = gpress::pdf::xref::open(&data).unwrap_or_else(|e| die(&format!("unreadable: {e:?}")));
+            let doc = gpress::pdf::xref::open(&data).unwrap_or_else(|e| die(&format!("unreadable: {e}")));
             let load = |&n: &u32| doc.load(n).ok().map(|x| (n, x.1));
             let objs: std::collections::BTreeMap<u32, _> = doc.entries.keys().filter_map(load).collect();
             for (n, o) in &objs {

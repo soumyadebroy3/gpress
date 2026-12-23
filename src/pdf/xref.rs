@@ -20,6 +20,19 @@ pub enum LoadError {
     OutOfTime,
 }
 
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            LoadError::NoHeader => write!(f, "no %PDF- header"),
+            LoadError::NoStartXref => write!(f, "no startxref and %%EOF at the end"),
+            LoadError::BadXref(why) => write!(f, "{why}"),
+            LoadError::BadObject(n, why) => write!(f, "object {n}: {why}"),
+            LoadError::Missing(n) => write!(f, "object {n}: missing"),
+            LoadError::OutOfTime => write!(f, "out of time"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Entry {
     Free,
@@ -582,7 +595,7 @@ fn root_metadata(doc: &Doc) -> Result<Option<u32>, String> {
             Some(&Obj::Ref(m, _)) => Ok(Some(m)),
             _ => Err("bad /Metadata in the catalog".into()),
         },
-        Err(e) if is_refusal(&e) => Err(format!("unreadable catalog: {e:?}")),
+        Err(e) if is_refusal(&e) => Err(format!("unreadable catalog: {e}")),
         _ => Err("unreadable catalog".into()),
     }
 }

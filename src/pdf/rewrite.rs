@@ -248,7 +248,7 @@ fn load_reachable(doc: &Doc) -> Result<BTreeMap<u32, (u16, Obj)>, String> {
         }
         let (g, o) = match doc.entries.get(&n) {
             None | Some(Entry::Free) => continue, // a dangling reference stays a null reference
-            Some(_) => doc.load(n).map_err(|e| format!("unreadable object {n}: {e:?}"))?,
+            Some(_) => doc.load(n).map_err(|e| format!("unreadable {e}"))?,
         };
         let mut refs = Vec::new();
         links(&o, &mut refs);
@@ -1574,7 +1574,7 @@ fn limits(opt: &Options) -> xref::Limits {
 }
 
 fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
-    let doc = xref::open_with(input, limits(opt)).map_err(|e| format!("unreadable: {e:?}"))?;
+    let doc = xref::open_with(input, limits(opt)).map_err(|e| format!("unreadable: {e}"))?;
     // An encrypted file the empty password doesn't open stays as it is. One it opens is read decrypted and
     // written with the same encryption: same dictionary, /ID, file key and permissions.
     if let Some(Err(why)) = &doc.crypt {
@@ -2119,7 +2119,7 @@ fn self_check(
     pool: Option<&par::Pool>,
     deadline: Deadline,
 ) -> Result<usize, String> {
-    let doc2 = xref::open(out).map_err(|e| format!("self-check: output unreadable: {e:?}"))?;
+    let doc2 = xref::open(out).map_err(|e| format!("self-check: output unreadable: {e}"))?;
     // It opens the same way: the same encryption dictionary and object, file key and methods. Objects are then
     // compared decrypted.
     let same_crypt = match (crypt, &doc2.crypt) {
