@@ -564,23 +564,28 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
             return None;
         }
     }
+    // PDFium reads predictor parameters that are out of range (/Columns 0) or no whole numbers one way behind LZW and
+    // another behind Flate. (An unknown predictor is kept with them.)
+    let odd = |st: &Stage| matches!(filters::unpredict(st, &[]), Err(filters::FilterError::Bad(_)));
+    if stages[..k].last().is_some_and(|st| st.name == b"LZWDecode" && odd(st)) {
+        return None;
+    }
     // The stored bytes are read where they are, not copied: with no general filter they are the data.
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for st in &stages[..k] {
         data = Cow::Owned(decode_stage(st, &data, opt.max_stream).ok()?);
     }
-    let carried: Option<Dict> = if k > 0 {
-        stages[k - 1].parms.clone().and_then(|mut p| {
+    // Only Flate and LZW have predictors: another filter's /Predictor means nothing and is not carried over, where
+    // it would come to mean something behind our Flate.
+    let carried: Option<Dict> = stages[..k]
+        .last()
+        .filter(|st| matches!(st.name.as_slice(), b"FlateDecode" | b"LZWDecode"))
+        .and_then(|st| st.parms.clone())
+        .filter(|p| p.has(b"Predictor"))
+        .map(|mut p| {
             p.remove(b"EarlyChange");
-            if p.has(b"Predictor") {
-                Some(p)
-            } else {
-                None
-            }
-        })
-    } else {
-        None
-    };
+            p
+        });
     let rest = &stages[k..];
     // On the bridge to 20, what won't shrink is left alone (the rule `bridge_test`): a stream the plan gives the
     // strong encoder (`on_bridge`), other than an image and already compressed by Flate, whose re-encode at effort 0's
@@ -880,7 +885,7 @@ fn samples<'a>(
             if (pc, pb, pcol) != (g.colors, g.bpc, g.columns) {
                 return None; // predictor geometry differs from the image's: leave it
             }
-            if pred >= 10 {
+            if (10..=15).contains(&pred) {
                 images::png_unfilter(data, row, bpp)?
             } else if pred == 2 && g.bpc == 8 {
                 images::tiff_unfilter(data, row, bpp)
@@ -2071,8 +2076,8 @@ fn bytes_for(v: u64) -> usize {
     n
 }
 
-/// Decoded content of a stream through its general filters, predictors undone, plus the image-codec stages
-/// that remain (their bytes are compared as they are).
+/// Decoded content of a stream through its general filters, predictors undone, plus the stages that remain, an
+/// image codec's or a predictor's that we don't undo (their bytes are compared as they are).
 type Content = (Vec<u8>, Vec<Stage>);
 
 /// Most bytes the self-check decodes a stream to.
@@ -2093,7 +2098,16 @@ fn content_in(dict: &Dict, data: &[u8], limit: usize) -> Option<Content> {
         if is_general(&st.name) && rest.is_empty() {
             data = std::borrow::Cow::Owned(decode_stage(&st, &data, limit).ok()?);
             if predicted(&st) {
-                data = std::borrow::Cow::Owned(super::filters::unpredict(&st, &data).ok()?);
+                match super::filters::unpredict(&st, &data) {
+                    Ok(d) => data = std::borrow::Cow::Owned(d),
+                    // One we don't undo (TIFF's on other than 8-bit samples, a row type that is none of PNG's): the
+                    // bytes before it are compared, under the same parameters.
+                    Err(_) => {
+                        let mut parms = st.parms;
+                        parms.iter_mut().for_each(|p| drop(p.remove(b"EarlyChange")));
+                        rest.push(Stage { name: b"Predictor".to_vec(), parms });
+                    }
+                }
             }
         } else {
             rest.push(st);
@@ -3606,8 +3620,8 @@ pub(super) mod check_tests {
                 true,
             ),
             (format!("{image} /Filter /FlateDecode {}", parms(2, 8)), stored(&tiff), true),
-            // Predictor 2 is undone only for 8-bit samples: the content is unknown, and the check fails.
-            (format!("/Filter /FlateDecode {}", parms(2, 4)), stored(&tiff), true),
+            // Predictor 2 is undone only for 8-bit samples: the self-check compares the bytes before it.
+            (format!("/Filter /FlateDecode {}", parms(2, 4)), stored(&tiff), false),
             ("/Filter [/ASCIIHexDecode /FlateDecode]".into(), hex, true),
             ("/Filter /LZWDecode".into(), lzw(&text), true),
             (format!("{image} /Filter [/FlateDecode /DCTDecode]"), stored(&text), true),
