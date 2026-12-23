@@ -118,6 +118,11 @@ impl Options {
         let effort = effort.min(100);
         Options { flate: flate::Options::effort(effort), effort, ..Default::default() }
     }
+
+    /// Flate settings `f` with the pool, the store and the deadline of these options.
+    fn sharing(&self, f: flate::Options) -> flate::Options {
+        flate::Options { shared: self.flate.shared.clone(), deadline: self.flate.deadline, ..f }
+    }
 }
 
 /// The reason `rewrite` gives up when its deadline passes (see `Outcome::TimedOut`).
@@ -222,6 +227,15 @@ fn trailer_refs(doc: &Doc) -> Vec<(u32, u16)> {
     refs
 }
 
+/// The references object `o` makes, a stream's /Length aside: that is written as a direct number, so its target
+/// doesn't matter.
+fn links(o: &Obj, refs: &mut Vec<(u32, u16)>) {
+    match o {
+        Obj::Stream(s) => s.dict.0.iter().filter(|(k, _)| k != b"Length").for_each(|(_, v)| v.refs(refs)),
+        _ => o.refs(refs),
+    }
+}
+
 /// Everything reachable from the trailer, in a stable order, with its generation and value.
 fn load_reachable(doc: &Doc) -> Result<BTreeMap<u32, (u16, Obj)>, String> {
     let mut all = BTreeMap::new();
@@ -235,16 +249,7 @@ fn load_reachable(doc: &Doc) -> Result<BTreeMap<u32, (u16, Obj)>, String> {
             Some(_) => doc.load(n).map_err(|e| format!("unreadable object {n}: {e:?}"))?,
         };
         let mut refs = Vec::new();
-        match &o {
-            Obj::Stream(s) => {
-                for (k, v) in &s.dict.0 {
-                    if k != b"Length" {
-                        v.refs(&mut refs);
-                    }
-                }
-            }
-            _ => o.refs(&mut refs),
-        }
+        links(&o, &mut refs);
         todo.extend(refs.iter().map(|r| r.0).filter(|r| !all.contains_key(r)));
         all.insert(n, (g, o));
     }
@@ -266,10 +271,13 @@ fn walk<'o>(o: &'o Obj, f: &mut dyn FnMut(&'o Obj)) {
 /// Reasons to leave a file exactly as it is. With `conformance` false, a claimed conformance (PDF/A, PDF/X), a
 /// signature, certification or usage rights don't count.
 fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Result<(), String> {
-    match &doc.crypt {
-        Some(Err(why)) => return Err(format!("encrypted: {why}")),
-        Some(Ok(c)) => encrypted_gate(c, objs)?,
-        None => {}
+    // The encryption dictionary and the objects it refers to stay apart from the document: they are written as
+    // they are, unencrypted. Trailer strings need nothing: readers read the trailer before decrypting anything,
+    // and it is copied as it is into the cross-reference stream, which is never encrypted. (Both callers have
+    // refused a file the empty password doesn't open.)
+    let crypt = doc.crypt.as_ref().and_then(|c| c.as_ref().ok());
+    if crypt.is_some_and(|c| objs.keys().any(|&n| c.is_own(n))) {
+        return Err("encrypted: the encryption dictionary is also part of the document".into());
     }
     if doc.has_revisions {
         return Err(xref::KEEPS.into());
@@ -279,7 +287,6 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     }
     // Only objects the document uses count (an xref stream numbered at /Size is harmless), and the encryption
     // dictionary's.
-    let crypt = doc.crypt.as_ref().and_then(|c| c.as_ref().ok());
     let enc = crypt_objects(crypt);
     let max_used = objs.keys().copied().chain(enc.iter().map(|o| o.0)).max().unwrap_or(0);
     // Objects numbered at or beyond /Size: readers disagree on whether they exist.
@@ -309,17 +316,9 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     }
     // A reference to an object missing from the cross-reference data is null — unless the object is
     // physically in the file, where some readers find it anyway.
-    let mut dangling: HashSet<u32> =
-        trailer_refs(doc).into_iter().map(|r| r.0).filter(|n| !objs.contains_key(n)).collect();
-    for (_, o) in objs.values() {
-        let mut r = Vec::new();
-        match o {
-            // A stream's /Length is replaced by a direct number, so its target doesn't matter.
-            Obj::Stream(st) => st.dict.0.iter().filter(|(k, _)| k != b"Length").for_each(|(_, v)| v.refs(&mut r)),
-            _ => o.refs(&mut r),
-        }
-        dangling.extend(r.into_iter().map(|r| r.0).filter(|n| !objs.contains_key(n)));
-    }
+    let mut refs = trailer_refs(doc);
+    objs.values().for_each(|(_, o)| links(o, &mut refs));
+    let dangling: HashSet<u32> = refs.into_iter().map(|r| r.0).filter(|n| !objs.contains_key(n)).collect();
     if holds_header(doc.data, &dangling) {
         return Err("an object in the file is missing from its cross-reference data".into());
     }
@@ -387,30 +386,13 @@ fn metadata_text(s: &Stream) -> Option<Vec<u8>> {
     xref::decode_fully(&s.dict, &s.data, 16 << 20)
 }
 
-/// Encrypted files we rewrite: the encryption dictionary and the objects it refers to stay apart from the
-/// document (they are written as they are, unencrypted). Trailer strings need nothing: readers read the trailer
-/// before decrypting anything, and it is copied as it is into the cross-reference stream, which is never
-/// encrypted.
-fn encrypted_gate(c: &Crypt, objs: &BTreeMap<u32, (u16, Obj)>) -> Result<(), String> {
-    if objs.keys().any(|&n| c.is_own(n)) {
-        return Err("encrypted: the encryption dictionary is also part of the document".into());
-    }
-    Ok(())
-}
-
 /// The highest object number the document uses: its reachable objects, the encryption dictionary's, and
-/// every number the trailer or a reachable object refers to. New objects are numbered above it: a reference
-/// to a missing object is a null reference, and stays one only while nothing takes its number (a stream's
-/// /Length is written as a direct number, so its target doesn't count).
+/// every number the trailer or a reachable object refers to (`links`). New objects are numbered above it: a
+/// reference to a missing object is a null reference, and stays one only while nothing takes its number.
 fn highest_number(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, crypt: Option<&Crypt>) -> u32 {
     let mut refs = Vec::new();
     doc.trailer.0.iter().for_each(|(_, v)| v.refs(&mut refs));
-    for (_, o) in objs.values() {
-        match o {
-            Obj::Stream(st) => st.dict.0.iter().filter(|(k, _)| k != b"Length").for_each(|(_, v)| v.refs(&mut refs)),
-            _ => o.refs(&mut refs),
-        }
-    }
+    objs.values().for_each(|(_, o)| links(o, &mut refs));
     let top = objs.keys().copied().max().unwrap_or(0);
     crypt_objects(crypt).iter().map(|o| o.0).chain(refs.iter().map(|r| r.0)).fold(top, u32::max)
 }
@@ -516,6 +498,20 @@ fn set_chain(dict: &mut Dict, stages: &[Stage]) {
     }
 }
 
+/// `d` for data behind our Flate alone, with its predictor's parameters.
+fn flate_dict(d: &Dict, parms: Option<Dict>) -> Dict {
+    let mut d = d.clone();
+    set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms }]);
+    d
+}
+
+/// The bytes a dictionary takes as it is written.
+fn dict_len(d: &Dict) -> usize {
+    let mut out = Vec::new();
+    Writer { out: &mut out, hex: false }.dict(d);
+    out.len()
+}
+
 /// The best encoding of one stream: (new dict, new data, what changed), or None to keep it exactly as it is.
 /// With a new encoding, `content` gets the stream's content (see `content_of`) when it can be had from the
 /// decoding done here, so the stream is not decoded again to check the new data or its size.
@@ -608,11 +604,7 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         // The data without any filter is an alternative too (below); when it is smaller, go on.
         && data.len() >= s.data.len() + bare
     {
-        let fast = flate::Options {
-            shared: opt.flate.shared.clone(),
-            deadline: opt.flate.deadline,
-            ..flate::Options::effort_with(0, &opt.flate.rules)
-        };
+        let fast = opt.sharing(flate::Options::effort_with(0, &opt.flate.rules));
         if !opt.flate.same_output(&fast) && flate::deflate_zlib(&data, &fast).len() >= s.data.len() {
             return None;
         }
@@ -723,8 +715,8 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         }
         None if searched && estimate => {
             let plain = match &best {
-                Some(b) => best_len + to_bytes(&Obj::Dict(b.0.clone())).len(),
-                None => (s.data.len() + to_bytes(&Obj::Dict(s.dict.clone())).len()).saturating_sub(cut),
+                Some(b) => best_len + dict_len(&b.0),
+                None => (s.data.len() + dict_len(&s.dict)).saturating_sub(cut),
             };
             if let Some((d, z)) = repredict_fast(s, &data, carried.as_ref(), opt, resolve, plain) {
                 best = Some((d, z));
@@ -839,8 +831,7 @@ fn exact_form(
         };
         (d, z, Change { indexed: true, ..Change::default() })
     };
-    let whole = |len: usize, d: &Dict| len + to_bytes(&Obj::Dict(d.clone())).len();
-    (whole(z.len(), &d) < whole(other.0, other.1).saturating_sub(cut)).then_some((d, z, change))
+    (z.len() + dict_len(&d) < (other.0 + dict_len(other.1)).saturating_sub(cut)).then_some((d, z, change))
 }
 
 /// Whether a JPEG's original bytes (`original` of them) get a Flate pass of their own: when Flate took the
@@ -866,9 +857,7 @@ fn reencode_xmp(s: &Stream, opt: &Options) -> Option<Reencoded> {
     if z.len() as u64 + opt.rewrite_rules.at(R::min_stream_saving) > s.data.len() as u64 {
         return None;
     }
-    let mut d = s.dict.clone();
-    set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms: None }]);
-    Some((d, z, Change::default()))
+    Some((flate_dict(&s.dict, None), z, Change::default()))
 }
 
 /// An image's geometry and its samples, whatever predictor they are stored with now; None when it is not an
@@ -944,10 +933,9 @@ fn repredict_fast(
     } else {
         return None;
     };
-    let mut d = s.dict.clone();
-    set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms }]);
+    let d = flate_dict(&s.dict, parms);
     let z = flate::deflate_zlib(&bytes, &opt.flate);
-    (z.len() + to_bytes(&Obj::Dict(d.clone())).len() < plain).then_some((d, z))
+    (z.len() + dict_len(&d) < plain).then_some((d, z))
 }
 
 /// The predictor candidates of the rule `predictor_candidates`, in ranking order (the first of equal scores
@@ -1014,14 +1002,10 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     let nrows = px.len() / row;
     let rows = predictor_sample(nrows, row, opt.effort, rules);
     let sampled = rows.as_ref().map_or(nrows, |r| r.iter().map(|&(a, b)| b - a).sum());
-    let dict_len = |parms: Option<&Dict>| {
-        let mut d = s.dict.clone();
-        set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms: parms.cloned() }]);
-        to_bytes(&Obj::Dict(d)).len() as u64
-    };
+    let with = |parms: Option<&Dict>| dict_len(&flate_dict(&s.dict, parms.cloned())) as u64;
     // The parameters of every candidate with a predictor, and both dictionary sizes.
     let png = png_parms(&g);
-    let (dict_plain, dict_png) = (dict_len(None), dict_len(Some(&png)));
+    let (dict_plain, dict_png) = (with(None), with(Some(&png)));
     // A candidate's score: (data for all rows + dictionary) x sampled rows, in whole numbers. Its input (the
     // sampled rows below effort 100) is dropped once encoded; the winner is filtered again below.
     let score = |k: usize| -> u64 {
@@ -1062,7 +1046,7 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
         && {
             let stored = match candidates.iter().position(|c| c.is_none()) {
                 Some(i) if carried.is_none() => scores[i],
-                _ => flate::deflate_zlib(data, &quick).len() as u64 * nrows as u64 + dict_len(carried) * sampled as u64,
+                _ => flate::deflate_zlib(data, &quick).len() as u64 * nrows as u64 + with(carried) * sampled as u64,
             };
             stored as u128 * 100 > scores[k] as u128 * (100 + margin as u128)
         };
@@ -1091,22 +1075,18 @@ fn repredict(
     if *bytes == *data {
         return None;
     }
-    let dict_with = |parms: &Option<Dict>| {
-        let mut d = s.dict.clone();
-        set_chain(&mut d, &[Stage { name: b"FlateDecode".to_vec(), parms: parms.clone() }]);
-        d
-    };
-    let dict_len = |parms: &Option<Dict>| to_bytes(&Obj::Dict(dict_with(parms))).len();
+    let d = flate_dict(&s.dict, parms);
     let z = flate::deflate_zlib(&bytes, &opt.flate);
     // Without a predictor before, `data` is the plain samples: a predictor that saves fewer bytes than its
     // parameters take is not kept. When the ranking left the plain samples' full encode out (`stored_rank_margin`)
     // there is nothing to weigh it against, and the winner stands alone: that is the size the rule trades.
     if let Some(flate_len) = flate_len {
-        if parms.is_some() && carried.is_none() && z.len() + dict_len(&parms) >= flate_len + dict_len(&None) {
+        let plain = || flate_len + dict_len(&flate_dict(&s.dict, None));
+        if winner.is_some() && carried.is_none() && z.len() + dict_len(&d) >= plain() {
             return None;
         }
     }
-    Some((dict_with(&parms), z))
+    Some((d, z))
 }
 
 /// Below this effort the fast encoder is used (`flate::fast`): effort 0 is the fast path, 1 to 19 bridge to
@@ -1285,11 +1265,7 @@ fn structure_flate(opt: &Options, raw: usize, input_len: usize) -> flate::Option
         && on_bridge(&opt.rewrite_rules, opt.effort)
         && raw as f64 <= bridge_budget(opt.effort, input_len, &opt.rewrite_rules)
     {
-        flate::Options {
-            shared: opt.flate.shared.clone(),
-            deadline: opt.flate.deadline,
-            ..flate::Options::quick_with(&opt.flate.rules)
-        }
+        opt.sharing(flate::Options::quick_with(&opt.flate.rules))
     } else {
         opt.flate.clone()
     }
@@ -1385,14 +1361,7 @@ fn effort_plan(
             }
             decoded_size(streams[unique[u]].1, opt.max_stream, whole)
         });
-        let strong = Options {
-            flate: flate::Options {
-                shared: opt.flate.shared.clone(),
-                deadline: opt.flate.deadline,
-                ..flate::Options::quick_with(&opt.flate.rules)
-            },
-            ..opt.clone()
-        };
+        let strong = Options { flate: opt.sharing(flate::Options::quick_with(&opt.flate.rules)), ..opt.clone() };
         let mut budget = bridge_budget(opt.effort, input_len, rules);
         for u in order {
             let s = streams[unique[u]].1;
@@ -1417,25 +1386,13 @@ fn effort_plan(
         return out;
     }
     let at = |e: u8| Options {
-        flate: flate::Options {
-            shared: opt.flate.shared.clone(),
-            deadline: opt.flate.deadline,
-            ..flate::Options::effort_with(e, &opt.flate.rules)
-        },
+        flate: opt.sharing(flate::Options::effort_with(e, &opt.flate.rules)),
         effort: e,
         ..opt.clone()
     };
     let sizes = counted();
     // From 20 on, every stream gets at least the strong encoder's quick settings.
-    let quick = Options {
-        flate: flate::Options {
-            shared: opt.flate.shared.clone(),
-            deadline: opt.flate.deadline,
-            ..flate::Options::quick_with(&opt.flate.rules)
-        },
-        effort: 0,
-        ..opt.clone()
-    };
+    let quick = Options { flate: opt.sharing(flate::Options::quick_with(&opt.flate.rules)), effort: 0, ..opt.clone() };
     // The settings that may be given above quick, strongest first, with their extra work per decoded byte.
     let mut steps = Vec::new();
     if !(opt.flate.same_output(&quick.flate) && predictor_budget(opt.effort, rules) == predictor_budget(0, rules)) {
@@ -2050,7 +2007,7 @@ fn write_xref(
     let mut p = Dict::default();
     p.set(b"Predictor", Obj::Int(12));
     p.set(b"Columns", Obj::Int(cols as i64));
-    let parms = to_bytes(&Obj::Dict(p.clone())).len() + b"/DecodeParms".len();
+    let parms = dict_len(&p) + b"/DecodeParms".len();
     let up_wins = match rules.at(R::xref_predictor) {
         0 => z_up.len() + parms < z_plain.len(),
         choice => choice == 2,
