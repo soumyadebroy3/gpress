@@ -98,8 +98,7 @@ impl Budget {
     }
 
     fn take(&mut self, doc: &Doc) -> Result<(), String> {
-        let s = doc.objstm_stats();
-        let decoded = s.decoded_bytes.saturating_add(s.stored_bytes);
+        let decoded = doc.objstm_stats().decoded_bytes;
         let room = doc.taken();
         if doc.rows > self.rows || decoded > self.decoded || room > self.room {
             return Err(xref::TOO_MANY.into());

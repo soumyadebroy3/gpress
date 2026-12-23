@@ -684,6 +684,13 @@ fn what_a_file_takes_to_read_is_bounded_by_its_size() {
     let comment_after = |k: usize| shared_end(k, b"", &[&b"%".repeat(1 << 16), END].concat());
     assert!(!reason(&comment_after(10)).contains("unreadable"), "{}", reason(&comment_after(10)));
     assert!(reason(&comment_after(2000)).contains(NO_ROOM), "{}", reason(&comment_after(2000)));
+    // Such objects may span four times the file, whatever max_stream lets the rest take: 2,000 streams in one another
+    // are 164 KB of file and 107 MB of data, 4,000 strings 198 KB and 167 MB.
+    let strings = overlapping(4000, |_| " (".into(), &b") endobj ".repeat(4000));
+    for d in [&streams(2000), &comments(4000), &strings] {
+        let why = untouched(&quick(d, &Options::effort(0)), d);
+        assert!(why.contains(NO_ROOM), "{why}");
+    }
     // One cross-reference stream named by many sections counts each time it is read.
     assert!(!reason(&one_stream_named_by(10)).contains("unreadable"), "{}", reason(&one_stream_named_by(10)));
     assert!(reason(&one_stream_named_by(300)).contains(NO_ROOM), "{}", reason(&one_stream_named_by(300)));

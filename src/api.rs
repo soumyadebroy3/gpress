@@ -141,12 +141,14 @@ pub struct Options {
     /// It holds the file's object streams too, which are decoded once each (in an encrypted file whose metadata
     /// is not encrypted, the catalog's once more) and let go once their objects are read: each may decode to
     /// this much or 256 MiB, whichever is less, at each filter stage; the ones held at once to four times that,
-    /// each header entry kept counted as 16 bytes; and all of them, their stored bytes and every stage counted,
-    /// to four times that or 64 bytes per byte of the file, whichever is more. What reading the file takes in all
-    /// is held to four times that or 512 bytes per byte of the file, whichever is more: the bytes of every object
-    /// and cross-reference section, counted each time it is read, what cross-reference streams decode to, 128
-    /// for every cross-reference row and 64 for every array element, dictionary key and dictionary value. A file
-    /// past any of these is left as it is (with 0, every file that has an object read from an object stream).
+    /// each header entry kept counted as 16 bytes; and all of them, every stage counted, to four times that or 64
+    /// bytes per byte of the file, whichever is more. What reading the file takes in all is held to four times
+    /// that or 512 bytes per byte of the file, whichever is more: the bytes of every object and cross-reference
+    /// section, counted each time it is read, what cross-reference streams decode to, 128 for every
+    /// cross-reference row and 64 for every array element, dictionary key and dictionary value. The objects may
+    /// span four times the file's bytes or 1 MiB, whichever is more (objects written inside one another are each
+    /// the rest of the file). A file past any of these is left as it is (with 0, every file that has an object
+    /// read from an object stream).
     pub max_stream: usize,
     /// Archive: largest decoded stream stored in its decoded form, in bytes. A stream that decodes to more
     /// is stored as it is. (The decoder takes up to 2 GiB per part, whatever this was.) What is

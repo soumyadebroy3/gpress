@@ -1642,17 +1642,9 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
     if std::env::var_os("PDFE_DEBUG").is_some() {
         let s = doc.objstm_stats();
         eprintln!(
-            "object streams: {} decoded, largest {} B, {} B decoded and {} B read of a budget of {} B, at most {} B \
-             held, {} integers read again, {} header entries out of order, {} sharing an offset",
-            s.decoded,
-            s.largest,
-            s.decoded_bytes,
-            s.stored_bytes,
-            s.budget,
-            s.peak_held,
-            s.memo_hits,
-            s.unordered,
-            s.shared
+            "object streams: {} decoded, largest {} B, {} B decoded of a budget of {} B, at most {} B held, {} \
+             integers read again, {} header entries out of order, {} sharing an offset",
+            s.decoded, s.largest, s.decoded_bytes, s.budget, s.peak_held, s.memo_hits, s.unordered, s.shared
         );
     }
     let mut objs = objs?;
