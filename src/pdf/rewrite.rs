@@ -298,7 +298,7 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     // PDFium opens a file whose trailer holds a value nested 64 dictionaries deep, and not what would be
     // written from it, where the cross-reference stream's dictionary carries the trailer's keys. The gate
     // stops far below that, and counts arrays like dictionaries.
-    if doc.trailer.0.iter().any(|(_, v)| nested(v, 16)) {
+    if doc.trailer.0.iter().any(|(_, v)| xref::nested(v, xref::MOST_NESTED)) {
         return Err("a trailer value nested too deeply".into());
     }
     // The trailer's entries go into the dictionary of the cross-reference stream, where some readers take these two for
@@ -384,14 +384,7 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
 /// stage would decode further, the data is damaged, its filter is unknown or given by reference, readers differ on its
 /// parameters): the claim may be there, so the file is left as it is.
 fn metadata_text(s: &Stream) -> Option<Vec<u8>> {
-    let mut data = s.data.clone();
-    for st in &chain(&s.dict)? {
-        data = decode_stage(st, &data, 16 << 20).ok()?;
-        if st.name == b"FlateDecode" || st.name == b"LZWDecode" {
-            data = filters::unpredict(st, &data).ok()?;
-        }
-    }
-    Some(data)
+    xref::decode_fully(&s.dict, &s.data, 16 << 20)
 }
 
 /// Encrypted files we rewrite: the encryption dictionary and the objects it refers to stay apart from the
@@ -429,16 +422,6 @@ fn crypt_objects(c: Option<&Crypt>) -> Vec<(u32, u16)> {
 
 fn contains(h: &[u8], n: &[u8]) -> bool {
     h.windows(n.len()).any(|w| w == n)
-}
-
-/// Whether `o` is an array or a dictionary with others nested in it `levels` deep, `o` counted.
-fn nested(o: &Obj, levels: usize) -> bool {
-    match o {
-        Obj::Array(_) | Obj::Dict(_) if levels <= 1 => true,
-        Obj::Array(a) => a.iter().any(|x| nested(x, levels - 1)),
-        Obj::Dict(d) => d.0.iter().any(|(_, v)| nested(v, levels - 1)),
-        _ => false,
-    }
 }
 
 /// Whether `data` holds the header of an object numbered as one of `nums`, anywhere: the number, a gap, the

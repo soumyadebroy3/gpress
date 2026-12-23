@@ -110,14 +110,6 @@ fn mul(m: &M, n: &M) -> M {
     ]
 }
 
-fn abs(x: f64) -> f64 {
-    if x < 0.0 {
-        -x
-    } else {
-        x
-    }
-}
-
 /// The value of a number. None for anything else, and for a real `real` does not read.
 pub(super) fn num(o: &Obj) -> Option<f64> {
     match o {
@@ -468,7 +460,7 @@ impl<'a> Walk<'a> {
     /// The area of a box: four numbers.
     fn area(&self, o: Option<&'a Obj>) -> Option<f64> {
         let [x1, y1, x2, y2] = self.value(o?)?.as_array()?.as_slice() else { return None };
-        Some(abs(num(x2)? - num(x1)?) * abs(num(y2)? - num(y1)?))
+        Some((num(x2)? - num(x1)?).abs() * (num(y2)? - num(y1)?).abs())
     }
 
     /// Walks page-tree node `n` below node `above`, `inh` being what the nodes above pass down (see
@@ -578,10 +570,10 @@ impl<'a> Walk<'a> {
         // cosine of the angle between them, no direction is stretched more than sqrt(1 + c) times what the
         // sides say, so both count as that much longer.
         let lean = m[0] * m[2] + m[1] * m[3];
-        let stretch = if lean == 0.0 { 1.0 } else { (1.0 + abs(lean) / (across * up).sqrt()).sqrt() };
+        let stretch = if lean == 0.0 { 1.0 } else { (1.0 + lean.abs() / (across * up).sqrt()).sqrt() };
         let width = across.sqrt() * stretch / 72.0 * unit;
         let height = up.sqrt() * stretch / 72.0 * unit;
-        let covers = abs(m[0] * m[3] - m[1] * m[2]);
+        let covers = (m[0] * m[3] - m[1] * m[2]).abs();
         if !(width.is_finite() && height.is_finite() && covers.is_finite()) {
             return None;
         }

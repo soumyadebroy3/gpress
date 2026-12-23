@@ -202,18 +202,13 @@ pub fn unpredict(st: &Stage, data: &[u8]) -> Result<Vec<u8>, FilterError> {
 }
 
 pub fn lzw_decode(data: &[u8], early: bool, limit: usize) -> Result<Vec<u8>, FilterError> {
-    let mut prefix: Vec<u16> = vec![0; 4096];
-    let mut last: Vec<u8> = vec![0; 4096];
-    let mut lens: Vec<u16> = vec![0; 4096];
-    for i in 0..256 {
-        last[i] = i as u8;
-        lens[i] = 1;
-    }
+    // The string of a code from 258 on: that of `prefix`, then the byte `last`. Below 256 it is the byte itself.
+    let mut prefix = [0u16; 4096];
+    let mut last = [0u8; 4096];
     let (mut next, mut width) = (258usize, 9u32);
     let mut prev: Option<usize> = None;
     let mut out = Vec::new();
     let (mut acc, mut nbits, mut pos) = (0u32, 0u32, 0usize);
-    let mut buf = Vec::new();
     loop {
         while nbits < width && pos < data.len() {
             acc = (acc << 8) | data[pos] as u32;
@@ -234,58 +229,42 @@ pub fn lzw_decode(data: &[u8], early: bool, limit: usize) -> Result<Vec<u8>, Fil
         if code == 257 {
             break;
         }
-        // The string for `code`.
-        buf.clear();
-        let first;
-        if code < next && (code < 256 || lens[code] > 0) {
-            let mut c = code;
-            loop {
-                buf.push(last[c]);
-                if lens[c] == 1 {
-                    break;
-                }
-                c = prefix[c] as usize;
+        // The string for `code`, written from its end: the code about to be made is the one before it and that
+        // one's first byte again.
+        let start = out.len();
+        let mut c = match prev {
+            _ if code < next => code,
+            Some(p) if code == next => {
+                out.push(0);
+                p
             }
-            buf.reverse();
-            first = buf[0];
-        } else if code == next && prev.is_some() {
-            let mut c = prev.unwrap();
-            loop {
-                buf.push(last[c]);
-                if lens[c] == 1 {
-                    break;
-                }
-                c = prefix[c] as usize;
-            }
-            buf.reverse();
-            first = buf[0];
-            buf.push(first);
-        } else {
-            return Err(FilterError::Bad("LZW code out of range"));
+            _ => return Err(FilterError::Bad("LZW code out of range")),
+        };
+        while c > 255 {
+            out.push(last[c]);
+            c = prefix[c] as usize;
         }
-        if out.len() + buf.len() > limit {
+        let first = c as u8;
+        out.push(first);
+        if code == next {
+            out[start] = first;
+        }
+        if out.len() > limit {
             return Err(FilterError::TooLarge);
         }
-        out.extend_from_slice(&buf);
-        if let Some(p) = prev {
-            if next < 4096 {
-                prefix[next] = p as u16;
-                last[next] = first;
-                lens[next] = lens[p].saturating_add(1);
-                next += 1;
-            }
+        out[start..].reverse();
+        if let Some(p) = prev.filter(|_| next < 4096) {
+            prefix[next] = p as u16;
+            last[next] = first;
+            next += 1;
         }
         prev = Some(code);
-        let e = early as usize;
-        if next + e >= 512 && width < 10 {
-            width = 10;
-        }
-        if next + e >= 1024 && width < 11 {
-            width = 11;
-        }
-        if next + e >= 2048 && width < 12 {
-            width = 12;
-        }
+        width = match next + early as usize {
+            0..512 => 9,
+            512..1024 => 10,
+            1024..2048 => 11,
+            _ => 12,
+        };
     }
     Ok(out)
 }
@@ -301,12 +280,7 @@ pub fn ascii_hex_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterErro
         if super::object::is_white(c) {
             continue;
         }
-        let v = match c {
-            b'0'..=b'9' => c - b'0',
-            b'a'..=b'f' => c - b'a' + 10,
-            b'A'..=b'F' => c - b'A' + 10,
-            _ => return Err(FilterError::Bad("bad hex digit")),
-        };
+        let v = super::parse::hexval(c).ok_or(FilterError::Bad("bad hex digit"))?;
         match hi {
             None => hi = Some(v),
             Some(h) => {
@@ -331,11 +305,14 @@ pub fn ascii_hex_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterErro
 /// bytes, so the output can be four times the input.
 pub fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
     let mut out = Vec::with_capacity((data.len() * 4 / 5).min(limit));
-    let push = |out: &mut Vec<u8>, bytes: &[u8]| {
-        if out.len() + bytes.len() > limit {
+    // The first `n` bytes of the four a group of five digits stands for.
+    let push = |out: &mut Vec<u8>, group: &[u8; 5], n: usize| {
+        let v = group.iter().fold(0u64, |v, &g| v * 85 + g as u64);
+        let v = u32::try_from(v).map_err(|_| FilterError::Bad("ASCII85 group overflow"))?;
+        if out.len() + n > limit {
             return Err(FilterError::TooLarge);
         }
-        out.extend_from_slice(bytes);
+        out.extend_from_slice(&v.to_be_bytes()[..n]);
         Ok(())
     };
     let mut group = [0u8; 5];
@@ -361,7 +338,7 @@ pub fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError>
             if n != 0 {
                 return Err(FilterError::Bad("z inside an ASCII85 group"));
             }
-            push(&mut out, &[0, 0, 0, 0])?;
+            push(&mut out, &[0; 5], 4)?;
             continue;
         }
         if !(b'!'..=b'u').contains(&c) {
@@ -370,14 +347,7 @@ pub fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError>
         group[n] = c - b'!';
         n += 1;
         if n == 5 {
-            let mut v: u64 = 0;
-            for &g in &group {
-                v = v * 85 + g as u64;
-            }
-            if v > u32::MAX as u64 {
-                return Err(FilterError::Bad("ASCII85 group overflow"));
-            }
-            push(&mut out, &(v as u32).to_be_bytes())?;
+            push(&mut out, &group, 4)?;
             n = 0;
         }
     }
@@ -385,17 +355,8 @@ pub fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError>
         return Err(FilterError::Bad("lone ASCII85 character"));
     }
     if n > 1 {
-        for k in n..5 {
-            group[k] = 84;
-        }
-        let mut v: u64 = 0;
-        for &g in &group {
-            v = v * 85 + g as u64;
-        }
-        if v > u32::MAX as u64 {
-            return Err(FilterError::Bad("ASCII85 group overflow"));
-        }
-        push(&mut out, &(v as u32).to_be_bytes()[..n - 1])?;
+        group[n..].fill(84);
+        push(&mut out, &group, n - 1)?;
     }
     Ok(out)
 }
