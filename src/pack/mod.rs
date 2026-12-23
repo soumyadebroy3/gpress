@@ -284,7 +284,7 @@ fn segments(d: &[u8]) -> Vec<Seg> {
         let start = after + eol;
         // Prefer /Length when it lands on endstream; otherwise search. The sum is checked: on a 32-bit
         // target a crafted /Length would wrap and could land on an "endstream" before the data.
-        let dict = dict_before(d, k);
+        let dict = dict_before(&d[syn_start..k]);
         let mut end = None;
         if let Some(Obj::Int(l)) = dict.as_ref().and_then(|x| x.get(b"Length").cloned()) {
             if let Some(e) = usize::try_from(l).ok().and_then(|l| start.checked_add(l)) {
@@ -330,14 +330,14 @@ fn segments(d: &[u8]) -> Vec<Seg> {
     out
 }
 
-/// The stream dictionary just before a "stream" keyword (best effort).
-fn dict_before(d: &[u8], k: usize) -> Option<Dict> {
+/// The stream dictionary just before a "stream" keyword, where `d` ends (best effort). Nothing outside `d` is read:
+/// planning gives it from the end of the stream before, so it reads a whole file once, not once for each stream.
+/// Coding and restoring give it all that is before: archives already written need the dictionary found that way.
+fn dict_before(d: &[u8]) -> Option<Dict> {
     // Look back for "obj" within 64 KiB and parse the object after it.
-    let lo = k.saturating_sub(65536);
-    let window = &d[lo..k];
-    let o = window.windows(3).rposition(|w| w == b"obj")?;
-    let mut lx = Lexer::new(d, lo + o + 3);
-    match lx.parse_obj() {
+    let lo = d.len().saturating_sub(65536);
+    let o = d[lo..].windows(3).rposition(|w| w == b"obj")?;
+    match Lexer::new(d, lo + o + 3).parse_obj() {
         Ok(Obj::Dict(dd)) => Some(dd),
         _ => None,
     }
@@ -856,7 +856,13 @@ fn plan(d: &[u8], opt: &PackOptions) -> Vec<Plan> {
         Seg::Stream(a, b) if opt.deadline.passed() => Plan::Raw(a, b),
         Seg::Stream(a, b) => match stream_plan(&d[a..b], opt) {
             Some(found) => found.plan(Source::File(a, b)),
-            None => fax(d, a, b, &objects, &opt.rules).unwrap_or(Plan::Raw(a, b)),
+            None => {
+                // The syntax before a stream starts at the end of the stream before it.
+                let dict = match segs[k - 1] {
+                    Seg::Syntax(s, _) | Seg::Stream(s, _) => s,
+                };
+                fax(d, dict, a, b, &objects, &opt.rules).unwrap_or(Plan::Raw(a, b))
+            }
         },
     });
     if std::env::var_os("PDFE_DEBUG").is_some() {
@@ -1673,7 +1679,7 @@ fn payload<C: Coder>(
             }
         };
     }
-    let dict = dict_before(out, out.len().saturating_sub(1));
+    let dict = dict_before(&out[..out.len().saturating_sub(1)]);
     let looks = io.byte(feed.map(|f| f.looks as u8));
     let mut inf = info(dict.as_ref(), looks == 1);
     let mut decoded = Decoded::Bytes(Vec::new());
@@ -1839,15 +1845,15 @@ fn object_index(d: &[u8]) -> std::collections::HashMap<(u32, u16), usize> {
 /// A stream stored as it is in the file whose only filter is CCITTFaxDecode, when our CCITT decoder
 /// understands most of it: the image and the encoder's choices, checked to give the very same bytes back.
 #[cfg(feature = "fax")]
-fn fax(d: &[u8], a: usize, b: usize, objects: &ObjIndex, r: &ArchiveRules) -> Option<Plan> {
-    let dict = dict_before(d, a.checked_sub(1)?)?;
+fn fax(d: &[u8], from: usize, a: usize, b: usize, objects: &ObjIndex, r: &ArchiveRules) -> Option<Plan> {
+    let dict = dict_before(d.get(from..a.checked_sub(1)?)?)?;
     let parsed = fax_parse(&d[a..b], dict, &file_resolver(d, objects), r)?;
     Some(Plan::Fax { parsed: Box::new(parsed), at: a, raw: Some((a, b)) })
 }
 
 /// Without the `fax` feature a fax stream is stored as it is.
 #[cfg(not(feature = "fax"))]
-fn fax(_d: &[u8], _a: usize, _b: usize, _objects: &ObjIndex, _r: &ArchiveRules) -> Option<Plan> {
+fn fax(_d: &[u8], _from: usize, _a: usize, _b: usize, _objects: &ObjIndex, _r: &ArchiveRules) -> Option<Plan> {
     None
 }
 

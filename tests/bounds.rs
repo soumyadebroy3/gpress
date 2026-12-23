@@ -831,6 +831,17 @@ fn a_long_operand_before_a_run_of_white_space_is_looked_at_once() {
 }
 
 #[test]
+fn planning_an_archive_reads_what_is_before_each_stream_once() {
+    // A string that is never closed before each of 12,000 streams: nothing after a stream's keyword is read for it.
+    let open = b"obj(>>stream\nendstream\n".repeat(12_000);
+    // Ten times one dictionary of 32 KB before 1,700 streams that have none, all of them less than 64 KiB after it.
+    let one = [&b"1 0 obj<<"[..], &b"/A 1".repeat(8_000), &b">>stream\nendstream\n".repeat(1_700)].concat();
+    for body in [open, one.repeat(10)] {
+        packs_and_restores(&[&b"%PDF-1.4\n"[..], &body, b"%%EOF\n"].concat());
+    }
+}
+
+#[test]
 fn an_image_width_that_wraps_around_is_refused() {
     // 8-bit gray with /Width 2^61: colours x bits x width wraps to 0 in 64 bits (the review's file divided by
     // it), with and without a TIFF predictor naming the same /Columns. No predictor is tried for such an
