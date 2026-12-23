@@ -387,6 +387,17 @@ fn a_trailer_nested_deeply_is_left_untouched() {
 }
 
 #[test]
+fn a_trailer_entry_read_as_the_streams_own_leaves_it_untouched() {
+    // The output's trailer is a stream's dictionary. There /F names a file with the data (MuPDF finds no pages, pdf.js
+    // does not open it) and /DP is /DecodeParms (Poppler and pdf.js do not open it).
+    for entry in ["/F (x)", "/DP << /Predictor 12 >>"] {
+        let pdf = classic(&page_objects(), &format!("5 {entry}"));
+        let reason = "a trailer entry that means something else in a stream";
+        assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), reason);
+    }
+}
+
+#[test]
 fn a_file_without_its_catalog_is_left_untouched() {
     // /Root names an object that is nowhere, or one that is no dictionary. What the trailer reaches is then not
     // the document (in the first file it is nothing), and a rewrite keeps nothing else.

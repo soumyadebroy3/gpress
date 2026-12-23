@@ -295,6 +295,11 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     if doc.trailer.0.iter().any(|(_, v)| nested(v, 16)) {
         return Err("a trailer value nested too deeply".into());
     }
+    // The trailer's entries go into the dictionary of the cross-reference stream, where MuPDF, Poppler and pdf.js
+    // read these two as the stream's own: they then don't open the file.
+    if doc.trailer.has(b"F") || doc.trailer.has(b"DP") {
+        return Err("a trailer entry that means something else in a stream".into());
+    }
     // A reference to an object missing from the cross-reference data is null — unless the object is
     // physically in the file, where some readers find it anyway.
     let mut dangling: HashSet<u32> =
