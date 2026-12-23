@@ -8,7 +8,8 @@ the benchmark and check scripts.
 
 Everything a caller can tune is a field of `Options` (the C struct has every field, with `engine_effort` and
 `lossy` in the shapes their rows give and the groups of rules as one text, `rules`; the TypeScript options have
-most of them, the rules by name too, and their sizes in MiB, a fraction rounded up), with
+most of them, the rules by name too, and their sizes in MiB, a fraction rounded up; a number outside its range
+is refused there, never cut down to it), with
 `Options::check` saying whether the engine accepts a set; nothing is read from the environment except
 `PDFE_DEBUG`, which only prints timings and figures to standard error. For a normal PDF that includes one
 summary line per file, which `bench/p5.py` reads:
