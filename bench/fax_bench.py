@@ -104,7 +104,7 @@ def main():
             np_, pt, pout = pack(PDFE, f, os.path.join(td, 'n.pyj'))
             u, _ = run([PDFE, 'unpack', os.path.join(td, 'n.pyj'), os.path.join(td, 'back.pdf')])
             same = u.returncode == 0 and open(os.path.join(td, 'back.pdf'), 'rb').read() == open(f, 'rb').read()
-            fax = pout.split('fax: ')[1].split()[0].rstrip(',}') if 'fax: ' in pout else '0'
+            fax = pout.split('fax=')[1].split()[0] if 'fax=' in pout else '0'
             frows.append([name, size, bo, bwhy, no, nwhy, f'{nt:.1f}', bp, np_, fax, f'{pt:.1f}', 'exact' if same else 'MISMATCH'])
             print('\t'.join(map(str, frows[-1])), flush=True)
             for n, k, cols, al, raw in fax_streams(f):
