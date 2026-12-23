@@ -481,6 +481,24 @@ fn each_object_of_an_object_stream_is_read_within_its_own_bytes() {
 }
 
 #[test]
+fn an_object_that_is_only_a_reference_stays_in_or_out_of_an_object_stream() {
+    // MuPDF follows it outside an object stream and not inside one (where PDF forbids it, 7.5.7): moved in, a page
+    // lost its box; moved out, it got another.
+    let mut plain = catalog(std::iter::empty(), 0);
+    plain[2].1 = b"<< /Type /Page /Parent 2 0 R /MediaBox 5 0 R >>".to_vec();
+    let of = |r: &Optimized, n: u32| xref::open(&r.data).unwrap().entries[&n];
+    let (raw, first) = objstm_raw(&[(5, b"6 0 R".to_vec()), (6, b"[0 0 200 200]".to_vec())], 0);
+    let inside = build(&plain, &[(7, raw, 2, first)], &[(5, 7, 0), (6, 7, 1)]);
+    plain.extend([(5, b"6 0 R".to_vec()), (6, b"[0 0 200 200]".to_vec())]);
+    for (pdf, in_stream) in [(inside, true), (build(&plain, &[], &[]), false)] {
+        let r = optimize(&pdf, &Options::effort(0));
+        smaller(&r, &pdf);
+        assert_eq!(matches!(of(&r, 5), xref::Entry::InStream(..)), in_stream);
+        assert!(matches!(of(&r, 6), xref::Entry::InStream(..)));
+    }
+}
+
+#[test]
 fn object_streams_without_a_filter_or_with_a_predictor_are_held_to_the_limits() {
     // Four objects in 64 KiB of object stream, stored three ways. Each reads back the same within the limits
     // and is left as it is past them.

@@ -1819,7 +1819,12 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
                 body.extend_from_slice(b"\nendstream");
                 direct.insert(n, (*g, body));
             }
-            _ if *g != 0 || !pack => {
+            // (An object that is only a reference stays outside object streams when the input has it there: MuPDF
+            // doesn't follow it inside one.)
+            _ if *g != 0
+                || !pack
+                || (matches!(o, Obj::Ref(..)) && !matches!(doc.entries.get(&n), Some(Entry::InStream(..)))) =>
+            {
                 let body = match crypt {
                     Some(c) => to_bytes_as(&c.seal_object(n, *g, o).map_err(|e| format!("object {n}: {e}"))?, hex),
                     None => to_bytes_as(o, hex),
