@@ -1031,9 +1031,10 @@ pub fn expand(d: &[u8]) -> (Vec<u8>, usize) {
 fn lepton_features() -> lepton_jpeg::EnabledFeatures {
     lepton_jpeg::EnabledFeatures {
         max_processor_threads: 1,
-        // The library's own defaults for these, new in 0.5.9, refuse JPEGs in archives made with 0.5.8.
+        // The library's own defaults for these, new in 0.5.9, refuse JPEGs in archives made with 0.5.8. (A JPEG of the
+        // 128 MiB it takes has fewer than 2^24 scans of 10 bytes and more; the count also sizes a table.)
         max_jpeg_pixels: u64::MAX,
-        max_progressive_scans: u32::MAX,
+        max_progressive_scans: 1 << 24,
         max_jpeg_coefficient_bytes: u64::MAX,
         max_jpeg_work_units: u64::MAX,
         ..lepton_jpeg::EnabledFeatures::compat_lepton_vector_write()
