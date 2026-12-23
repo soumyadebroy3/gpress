@@ -210,8 +210,8 @@ fn anything_uncertain_stays_ccitt() {
 
 /// What normal-PDF output does with the image of a PDF made by `pdf` (object 4), in words.
 fn explain(d: &[u8]) -> String {
-    let id = |_| None;
-    gpress::fax::pdf::explain(&image_stream(d), &id)
+    let none = |_| None;
+    gpress::fax::pdf::explain(&image_stream(d), &none)
 }
 
 /// Data that readers see differently stays CCITT: Poppler and xpdf look for an EOL after every row when
@@ -441,7 +441,7 @@ fn archive_reads_eols_that_end_on_a_byte_boundary() {
 #[test]
 fn self_check_compares_fax_and_jbig2_by_pixels() {
     let img = page(600, 400);
-    let id = |_| None;
+    let none = |_| None;
     for black_is_1 in [false, true] {
         let parms = if black_is_1 { "/BlackIs1 true" } else { "" };
         let a = image_stream(&fax_pdf(&img, Scheme::G4, "/ColorSpace /DeviceGray", parms));
@@ -452,7 +452,7 @@ fn self_check_compares_fax_and_jbig2_by_pixels() {
             b.data = jbig2::pdf_stream(pixels, black_is_1);
             b
         };
-        assert!(gpress::fax::pdf::same_image(&a, &as_jbig2(&img), &id));
+        assert!(gpress::fax::pdf::same_image(&a, &as_jbig2(&img), &none));
         // One pixel flipped (the first pixel of row 200), or the other polarity: caught.
         let mut flipped = Image::new(img.width);
         for r in 0..img.rows() {
@@ -465,10 +465,10 @@ fn self_check_compares_fax_and_jbig2_by_pixels() {
             row_changes(&px, &mut ch);
             flipped.push_row(&ch);
         }
-        assert!(!gpress::fax::pdf::same_image(&a, &as_jbig2(&flipped), &id));
+        assert!(!gpress::fax::pdf::same_image(&a, &as_jbig2(&flipped), &none));
         let mut wrong_polarity = as_jbig2(&img);
         wrong_polarity.data = jbig2::pdf_stream(&img, !black_is_1);
-        assert!(!gpress::fax::pdf::same_image(&a, &wrong_polarity, &id));
+        assert!(!gpress::fax::pdf::same_image(&a, &wrong_polarity, &none));
     }
 }
 

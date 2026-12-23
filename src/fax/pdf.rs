@@ -49,6 +49,18 @@ pub struct FaxParams {
 }
 
 impl FaxParams {
+    /// The keys `from` reads.
+    pub const KEYS: [&'static [u8]; 8] = [
+        b"K",
+        b"Columns",
+        b"Rows",
+        b"DamagedRowsBeforeError",
+        b"EncodedByteAlign",
+        b"EndOfLine",
+        b"EndOfBlock",
+        b"BlackIs1",
+    ];
+
     /// From a filter's DecodeParms (None: all defaults). None if a value is not a direct one of the right type.
     pub fn from(parms: Option<&Dict>) -> Option<FaxParams> {
         let get = |k: &[u8]| parms.and_then(|p| p.get(k)).filter(|v| **v != Obj::Null);

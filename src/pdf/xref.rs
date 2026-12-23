@@ -59,7 +59,8 @@ const SHARED: &str = "object stream lists two objects at one offset";
 
 /// Is this an object of an object stream refused for the limits or the rules above (rather than unreadable)?
 fn is_refusal(e: &LoadError) -> bool {
-    matches!(e, LoadError::BadObject(_, why) if [TOO_LARGE, HELD_TOO_MUCH, OVER_BUDGET, RUNS_ON, SHARED].contains(why))
+    const WHY: [&str; 6] = [TOO_LARGE, HELD_TOO_MUCH, OVER_BUDGET, RUNS_ON, SHARED, NO_ROOM];
+    matches!(e, LoadError::BadObject(_, why) if WHY.contains(why))
 }
 
 /// A decoded object stream: its data, its header as far as the cross-reference data points, how many rows of
@@ -85,11 +86,11 @@ pub const OBJSTM_PER_BYTE: u64 = 64;
 
 /// With `Limits::once`, what reading a file may take in all is this much per byte of the file, or what object streams
 /// may hold at once when that is more: every byte an object or a cross-reference section spans, every byte a
-/// cross-reference stream decodes to at each filter stage, and `parse::ITEM_COST` for every item of an array or a
-/// dictionary. A section or an object counts each time it is read, so that many sections naming one stream, or
-/// objects lying in each other's bytes, take no more. The 907 test files take 2.8 per byte at the median and 38.1 at
-/// most, none more than 14.2 MB in all.
-pub const ROOM_PER_BYTE: u64 = 128;
+/// cross-reference stream decodes to at each filter stage, `ROW_COST` for every cross-reference row and
+/// `parse::ITEM_COST` for every item of an array or a dictionary. A section or an object counts each time it is read,
+/// so that many sections naming one stream, or objects lying in each other's bytes, take no more. (The test files take
+/// far less; a tagged table of 60,000 cells, its object streams packed again by us, takes 192, rows not counted.)
+pub const ROOM_PER_BYTE: u64 = 512;
 
 /// What reading a file may take (see `open_with`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +166,9 @@ pub struct ObjStmStats {
 pub const ROWS_PER_BYTE: usize = 16;
 pub const SPARE_ROWS: usize = 1 << 16;
 
+/// What a row read takes of the budget (see `ROOM_PER_BYTE`), about what it takes of memory.
+const ROW_COST: u64 = 128;
+
 /// The most cross-reference rows a file of `len` bytes may have, read or written.
 pub fn row_limit(len: usize) -> usize {
     len.saturating_mul(ROWS_PER_BYTE).saturating_add(SPARE_ROWS)
@@ -202,8 +206,6 @@ pub struct Doc<'a> {
     pub trailing: usize,
     /// Cross-reference rows read to open the file.
     pub rows: usize,
-    /// What its cross-reference sections took of `room`.
-    pub opening: u64,
     /// Encrypted files: the security handler when the empty password opens the file (strings and streams are
     /// then decrypted as objects load), or why it doesn't (objects then load as stored).
     pub crypt: Option<Result<Crypt, String>>,
@@ -214,7 +216,7 @@ pub struct Doc<'a> {
     objstm_last: HashMap<u32, (u32, usize)>,
     limits: Limits,
     /// What reading the file may still take (see `ROOM_PER_BYTE`; without `Limits::held`, no limit).
-    room: Cell<u64>,
+    pub(crate) room: Cell<u64>,
     /// Bytes the object streams held take (`ObjStm::cost`).
     held: Cell<u64>,
     /// Bytes object streams may still decode to (with `Limits::held`).
@@ -372,7 +374,6 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
     let mut next = Some(off);
     // Rows are counted against the file's size as they are read, before anything holds them.
     let mut left = Left::new(data.len(), &limits);
-    let room = left.room.get();
     while let Some(off) = next {
         if !seen.insert(off) || sections.len() > 1000 {
             return Err(LoadError::BadXref("loop in /Prev"));
@@ -469,7 +470,6 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
         has_revisions,
         trailing,
         rows: row_limit(data.len()) - left.rows,
-        opening: room - left.room.get(),
         crypt: None,
         objstm_cache: RefCell::new(HashMap::new()),
         objstm_last,
@@ -598,7 +598,7 @@ fn count_row(left: &mut Left) -> Result<(), LoadError> {
         return Err(LoadError::BadXref("more cross-reference rows than the file can hold"));
     }
     left.rows -= 1;
-    Ok(())
+    spend(&left.room, ROW_COST).map_err(LoadError::BadXref)
 }
 
 /// A section's rows and its trailer (a cross-reference stream's dictionary), and where it ends: after the trailer
@@ -693,8 +693,13 @@ fn read_rows(d: &[u8], off: usize, left: &mut Left, mut rare: Option<&mut Rare>)
     // Decoded only as far as the rows the file may have reach (see `row_limit`): a stream of more is
     // refused without holding it.
     let most = row_limit(d.len()).saturating_mul(rec).min(1 << 28);
-    let raw = decode_within(&s.dict, &s.data, most, &left.room)
-        .ok_or(LoadError::BadXref("xref stream undecodable or more rows than the file can hold"))?;
+    let raw = decode_within(&s.dict, &s.data, most, &left.room).ok_or(LoadError::BadXref(
+        if left.room.get() < most as u64 {
+            NO_ROOM
+        } else {
+            "xref stream undecodable or more rows than the file can hold"
+        },
+    ))?;
     let field = |b: &[u8]| b.iter().fold(0u64, |a, &x| a << 8 | x as u64);
     let mut out = Vec::new();
     let mut p = 0;
@@ -923,7 +928,13 @@ pub fn saves_at_most(data: &[u8], most: usize, limits: Limits) -> Result<Vec<Sav
                     return Err(TOO_MANY);
                 }
                 let mut rare = Rare::default();
-                let read = read_rows(data, at, &mut left, Some(&mut rare)).map_err(|_| KEEPS)?;
+                let read = read_rows(data, at, &mut left, Some(&mut rare)).map_err(|e| {
+                    if e == LoadError::BadXref(NO_ROOM) {
+                        TOO_MANY
+                    } else {
+                        KEEPS
+                    }
+                })?;
                 // (A reader that gives up inside a deep trailer loses the keys after that place: PDFium reads 63
                 // levels.)
                 let deep = read.1 .0.iter().any(|(_, v)| nesting(v) >= MOST_NESTED);
@@ -1343,6 +1354,11 @@ impl<'a> Doc<'a> {
             cache.clear();
         }
         self.held.set(0);
+    }
+
+    /// What reading the file took so far of the room it has (see `ROOM_PER_BYTE`).
+    pub fn taken(&self) -> u64 {
+        self.limits.for_file(self.data.len(), ROOM_PER_BYTE) - self.room.get()
     }
 
     /// What reading object streams took so far.

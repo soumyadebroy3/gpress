@@ -1002,6 +1002,23 @@ fn saves_that_are_too_long_together_or_do_not_read_leave_the_file_untouched() {
     untouched_for(&many(39), xref::TOO_MANY, &Options::effort(0));
     assert_eq!(dropped(&many(16)).len(), 16);
 
+    // Each save reads object 7 again: 100,000 arrays of one number, 13 MB of the budget for reading each time.
+    let heavy = |updates: usize| {
+        let mut p = Pdf::new();
+        page(&mut p, "ORIGINAL SECRET TEXT");
+        p.obj(7, format!("[{}]", "[0]".repeat(100_000)).as_bytes());
+        p.obj(6, b"<< /Title (First save) /X 7 0 R >>");
+        let mut x = p.table(0, 8, "/Size 8 /Root 1 0 R /Info 6 0 R", None);
+        for k in 0..updates {
+            p.obj(6, format!("<< /Title (Save {k}) /X 7 0 R >>").as_bytes());
+            x = p.table(6, 1, &format!("/Size 8 /Root 1 0 R /Info 6 0 R /Prev {x}"), None);
+        }
+        p.d
+    };
+    let opt = Options { max_stream: 1 << 20, ..Options::effort(0) };
+    untouched_for(&heavy(14), xref::TOO_MANY, &opt);
+    assert!(matches!(optimize(&heavy(2), &opt).outcome, Outcome::Smaller(_)));
+
     // A first whole file without a /Root, then a second whole file after it: the first doesn't open on its own.
     let mut p = Pdf::new();
     page(&mut p, "ORIGINAL SECRET TEXT");

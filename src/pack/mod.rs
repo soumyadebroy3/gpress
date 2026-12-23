@@ -1851,14 +1851,14 @@ fn fax_budget(plans: Vec<Plan>) -> Vec<Plan> {
 }
 
 /// Follows a reference to an object of the file by its bytes ("n g obj"), for guesses that are checked
-/// afterwards. The index is built once per file, when first needed. An object is read within its first 16 KiB: many
+/// afterwards. The index is built once per file, when first needed. An object is read within its first 1 KiB: many
 /// streams may refer to one, and parameters are short.
 #[cfg(any(feature = "fax", feature = "encryption"))]
 fn file_resolver<'a>(d: &'a [u8], objects: &'a ObjIndex) -> impl Fn(&Obj) -> Option<Obj> + 'a {
     move |o: &Obj| match o {
         Obj::Ref(n, g) => {
             let at = *objects.get_or_init(|| object_index(d)).get(&(*n, *g))?;
-            Lexer::new(&d[..d.len().min(at + (16 << 10))], at).parse_obj().ok()
+            Lexer::new(&d[..d.len().min(at + (1 << 10))], at).parse_obj().ok()
         }
         x => Some(x.clone()),
     }
@@ -1884,8 +1884,10 @@ pub(super) fn fax_parse(
     if let Some(p) = dict.get(b"DecodeParms").cloned() {
         let mut p = resolve(&p)?;
         if let Obj::Dict(pd) = &mut p {
-            for (_, v) in pd.0.iter_mut() {
-                *v = resolve(v)?;
+            for key in FaxParams::KEYS {
+                if let Some(v) = pd.get_mut(key) {
+                    *v = resolve(v)?;
+                }
             }
         }
         dict.set(b"DecodeParms", p);
@@ -2186,6 +2188,15 @@ mod tests {
     use super::*;
     use crate::flate::zlibexact::{zlib_stream, Params};
     use crate::par::tests::RefuseSpawns;
+
+    #[test]
+    #[cfg(any(feature = "fax", feature = "encryption"))]
+    fn an_object_named_by_many_streams_is_read_within_its_first_bytes() {
+        let file = |n: usize| format!("5 0 obj [{}] endobj\n", "0 ".repeat(n)).into_bytes();
+        let read = |d: &[u8]| file_resolver(d, &ObjIndex::new())(&Obj::Ref(5, 0));
+        assert_eq!(read(&file(300)), Some(Obj::Array(vec![Obj::Int(0); 300])));
+        assert_eq!(read(&file(600)), None);
+    }
 
     fn rng(s: &mut u64) -> u64 {
         *s ^= *s << 13;

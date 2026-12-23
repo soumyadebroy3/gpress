@@ -41,7 +41,11 @@ pub fn components(cs: &Obj, resolve: Lookup) -> Option<usize> {
                 b"CalGray" => Some(1),
                 b"CalRGB" | b"Lab" => Some(3),
                 b"ICCBased" => match a.get(1)?.follow(resolve)? {
-                    Obj::Stream(st) => st.dict.get(b"N")?.as_int().map(|n| n as usize),
+                    // Among the first 64 keys: many images may refer to one profile, and real ones have about five.
+                    Obj::Stream(st) => {
+                        let (_, n) = st.dict.0.iter().take(64).find(|(k, _)| k == b"N")?;
+                        usize::try_from(n.as_int()?).ok()
+                    }
                     _ => None,
                 },
                 b"Separation" => Some(1),

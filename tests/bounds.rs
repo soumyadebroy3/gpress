@@ -583,13 +583,13 @@ fn one_stream_named_by(k: usize) -> Vec<u8> {
 #[test]
 fn what_a_file_takes_to_read_is_bounded_by_its_size() {
     const NO_ROOM: &str = "objects past what a file of this size may take to read";
-    // With a max_stream of 1 MiB: 4 MiB, or 128 bytes per byte of the file when that is more.
+    // With a max_stream of 1 MiB: 4 MiB, or 512 bytes per byte of the file when that is more.
     let opt = Options { max_stream: 1 << 20, ..Options::effort(0) };
     let reason = |d: &[u8]| match quick(d, &opt).outcome {
         Outcome::Untouched(why) => why,
         _ => String::new(),
     };
-    // Arrays of one number, 3 bytes and about 130 of memory each, in an object stream.
+    // Arrays of one number, 3 bytes and 131 of the budget each, in an object stream.
     let nested = |k: usize| {
         let mut raw = b"4 0 [".to_vec();
         raw.extend_from_slice(&b"[0]".repeat(k));
@@ -641,14 +641,95 @@ fn what_a_file_takes_to_read_is_bounded_by_its_size() {
     assert!(reason(&streams(2000)).contains(NO_ROOM), "{}", reason(&streams(2000)));
     let comment_after = |k: usize| shared_end(k, b"", &[&b"%".repeat(1 << 16), END].concat());
     assert!(!reason(&comment_after(10)).contains("unreadable"), "{}", reason(&comment_after(10)));
-    assert!(reason(&comment_after(300)).contains(NO_ROOM), "{}", reason(&comment_after(300)));
+    assert!(reason(&comment_after(2000)).contains(NO_ROOM), "{}", reason(&comment_after(2000)));
     // One cross-reference stream named by many sections counts each time it is read.
     assert!(!reason(&one_stream_named_by(10)).contains("unreadable"), "{}", reason(&one_stream_named_by(10)));
-    let many = reason(&one_stream_named_by(300));
-    assert!(many.contains("xref stream undecodable"), "{many}");
+    assert!(reason(&one_stream_named_by(300)).contains(NO_ROOM), "{}", reason(&one_stream_named_by(300)));
+    // So does one of its own for each of 20 saves.
+    let mut saves = classic(&page_objects(), "5");
+    let rows = z(&z(&vec![0u8; 1 << 20]));
+    let dict = "/Type /XRef /Size 6 /Index [0 1] /W [8 8 8] /Filter [/FlateDecode /FlateDecode]";
+    for _ in 0..20 {
+        let x = saves.len();
+        saves.extend_from_slice(b"5 0 obj\n");
+        saves.extend_from_slice(&stream(dict, &rows));
+        saves.extend_from_slice(format!("\nendobj\nstartxref\n{x}\n%%EOF\n").as_bytes());
+    }
+    assert_eq!(xref::saves_at_most(&saves, 64, Limits::once(1 << 20)).err(), Some(xref::TOO_MANY));
+    assert_eq!(xref::saves(&saves).map(|s| s.len()), Ok(21));
+    // So does every row, free or not.
+    assert!(!reason(&with_free_rows(20_000)).contains("unreadable"), "{}", reason(&with_free_rows(20_000)));
+    assert!(reason(&with_free_rows(50_000)).contains(NO_ROOM), "{}", reason(&with_free_rows(50_000)));
     // Read without limits, as our own output is, every one of them opens.
-    for d in [nested(50_000), comments(4000), streams(2000), comment_after(300), one_stream_named_by(300)] {
+    for d in [nested(50_000), comments(4000), streams(2000), comment_after(2000), one_stream_named_by(300)] {
         assert!(xref::open(&d).is_ok());
+    }
+}
+
+/// A page with a tagged table of `k` cells, their attributes written out the way office programs do, in object streams.
+fn tagged(k: usize) -> Vec<u8> {
+    let cell = |i: usize| {
+        let (x, y) = (40 + i % 10 * 52, 780 - i / 10 % 60 * 12);
+        format!(
+            "<</Type/StructElem/S/TD/P 6 0 R/Pg 3 0 R/A[<</O/Table/RowSpan 1/ColSpan 1/Scope/Column>><</O/Layout\
+             /Placement/Block/WritingMode/LrTb/BBox[{x} {y} {} {}]/Width 52/Height 12/BlockAlign/Middle/InlineAlign\
+             /Start/BorderStyle/Solid/BorderThickness 1/BorderColor[0 0 0]/Padding[2 2 2 2]>>]/K {i}>>",
+            x + 52,
+            y + 12
+        )
+    };
+    let kids: String = (0..k).map(|i| format!("{} 0 R ", 7 + i)).collect();
+    let mut packed =
+        vec!["<</Type/StructTreeRoot/K 6 0 R>>".into(), format!("<</Type/StructElem/S/Table/P 5 0 R/K[{kids}]>>")];
+    packed.extend((0..k).map(cell));
+    let mut objs = page_objects();
+    objs[0].1 = b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >>".to_vec();
+    let mut rows = vec![0u8; 8];
+    let mut inside = Vec::new();
+    for (s, part) in packed.chunks(1000).enumerate() {
+        let (mut head, mut body) = (String::new(), String::new());
+        for (i, o) in part.iter().enumerate() {
+            head += &format!("{} {} ", 5 + s * 1000 + i, body.len());
+            body += o;
+            body.push(' ');
+            inside.push([&[2][..], &(7 + k as u32 + s as u32).to_be_bytes(), &[0], &(i as u16).to_be_bytes()].concat());
+        }
+        let dict = format!("/Type /ObjStm /N {} /First {} /Filter /FlateDecode", part.len(), head.len());
+        objs.push((7 + k as u64 + s as u64, stream(&dict, &z((head + &body).as_bytes()))));
+    }
+    let mut d = b"%PDF-1.5\n".to_vec();
+    for (i, (n, body)) in objs.iter().enumerate() {
+        if i == 4 {
+            rows.extend(inside.concat());
+        }
+        rows.push(1);
+        rows.extend_from_slice(&(d.len() as u32).to_be_bytes());
+        rows.extend_from_slice(&[0; 3]);
+        d.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        d.extend_from_slice(body);
+        d.extend_from_slice(b"\nendobj\n");
+    }
+    let (x, size) = (d.len(), rows.len() / 8);
+    d.extend_from_slice(format!("{size} 0 obj\n").as_bytes());
+    let dict = format!("/Type /XRef /Size {size} /W [1 4 3] /Root 1 0 R /Filter /FlateDecode");
+    d.extend_from_slice(&stream(&dict, &z(&rows)));
+    d.extend_from_slice(format!("\nendobj\nstartxref\n{x}\n%%EOF\n").as_bytes());
+    d
+}
+
+#[test]
+fn a_large_tagged_table_is_within_what_a_file_may_take() {
+    let opt = Options { max_stream: 1 << 20, ..Options::effort(20) };
+    let pdf = tagged(4000);
+    let once = optimize(&pdf, &opt);
+    smaller(&once, &pdf);
+    // Our own output packs the same objects into fewer bytes: 200 and more of the budget for each. It is read too.
+    let doc = xref::open_with(&once.data, Limits::once(1 << 20)).unwrap();
+    doc.entries.keys().for_each(|&n| drop(doc.load(n)));
+    let per_byte = doc.taken() / once.data.len() as u64;
+    assert!((200..xref::ROOM_PER_BYTE).contains(&per_byte), "{per_byte}");
+    if let Outcome::Untouched(why) = optimize(&once.data, &opt).outcome {
+        assert_eq!(why, "no saving possible");
     }
 }
 
@@ -670,8 +751,8 @@ fn nothing_is_read_after_the_deadline() {
 
 #[test]
 fn an_object_many_streams_refer_to_is_not_read_for_each() {
-    // 1,000 images over one /DeviceN colour space of 100,000 names.
-    let names: String = (0..100_000).map(|i| format!("/N{i}")).collect();
+    // 1,000 images over one /DeviceN colour space of 30,000 names.
+    let names: String = (0..30_000).map(|i| format!("/N{i}")).collect();
     let mut objs = page_objects();
     objs.push((5, format!("[/DeviceN [{names}] /DeviceRGB 6 0 R]").into_bytes()));
     objs.push((6, b"<< /FunctionType 2 /Domain [0 1] /N 1 >>".to_vec()));
@@ -688,16 +769,18 @@ fn an_object_many_streams_refer_to_is_not_read_for_each() {
     .into_bytes();
     let pdf = classic(&objs, "1007");
     smaller(&quick(&pdf, &Options::effort(0)), &pdf);
-    // 500 fax streams with one dictionary of parameters of 50,000 keys: the archive looks them up for each.
-    let keys: String = (0..50_000).map(|i| format!("/K{i} 0")).collect();
+    // 50 fax streams with one dictionary of parameters, 1,500 of them naming one array: the archive looks up only those
+    // it needs.
+    let keys: String = (0..1500).map(|i| format!("/K{i} 6 0 R")).collect();
     let mut objs = page_objects();
     objs.push((5, format!("<< /K -1 /Columns 1728 {keys} >>").into_bytes()));
-    for i in 0..500u64 {
+    objs.push((6, format!("[{}]", "[0]".repeat(5000)).into_bytes()));
+    for i in 0..50u64 {
         let data: Vec<u8> = (0..80).map(|k| (i * 31 + k * k * 7 + 1) as u8).collect();
         let dict = format!("{image} /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms 5 0 R");
         objs.push((7 + i, stream(&dict, &data)));
     }
-    packs_and_restores(&classic(&objs, "507"));
+    packs_and_restores(&classic(&objs, "57"));
 }
 
 #[test]

@@ -533,9 +533,8 @@ are not figures for the current code.
   restored wrongly.
 - **Untrusted input.** Sizes are bounded by `Options`, by the file's own size or by a fixed limit, decoding stops
   when data runs out, nothing a file claims sizes memory on its own, and no call to `optimize`, `compress` or
-  `expand` panics across the library boundary. What no option bounds yet: cross-reference streams decode as far as the file's size allows, the
-  PDF/A check reads metadata up to 16 MiB, and objects parsed from object streams take more memory than the bytes
-  the limits count (see `max_stream` in the [reference](docs/reference.md#options)).
+  `expand` panics across the library boundary. What no option bounds yet: the PDF/A check
+  reads metadata up to 16 MiB, whatever the options say.
 - **Deterministic.** The same bytes for any thread count and with or without a time budget (tested); the archive's
   context-mixing model uses integer arithmetic only, its constants are fixed in code and never read from the environment, and the
   WebAssembly module is checked against the native library's bytes.
