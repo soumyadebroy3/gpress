@@ -1,7 +1,8 @@
 #![no_main]
 // Arbitrary bytes into the PDF reader and writer: a smaller file, the input untouched or a clean error,
 // never a panic. The library's guard turns a panic into Error::Internal, which is the bug this target
-// hunts, so that result fails the run too.
+// hunts, so that result fails the run too. So does a failed self-check: the input comes back whole, but the
+// output made from it was wrong.
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -23,8 +24,9 @@ fuzz_target!(|data: &[u8]| {
     for opt in [opt.clone(), opt.lossy(Some(gpress::Lossy::level(3))), ruled] {
         match gpress::optimize(data, &opt) {
             Ok(r) => {
-                if let gpress::Outcome::Untouched(_) = r.outcome {
+                if let gpress::Outcome::Untouched(why) = r.outcome {
                     assert_eq!(r.data, data);
+                    assert!(!why.starts_with("self-check"), "{why}");
                 }
             }
             Err(gpress::Error::Internal(why)) => panic!("a panic reached the guard: {why}"),
