@@ -26,6 +26,7 @@ use super::bits::BitWriter;
 use super::inflate::first_block_symbols;
 use super::matcher::common;
 use super::tables::*;
+use crate::clock::Deadline;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
@@ -119,10 +120,12 @@ struct State<'a> {
     block_start: usize,
     /// End (absolute) of the input read into the window so far.
     read_upto: usize,
-    /// When rebuilding known bytes: they, how many were compared so far, and whether a difference was seen.
+    /// When rebuilding known bytes: they, and how many were compared so far.
     target: Option<&'a [u8]>,
     checked: usize,
-    differs: bool,
+    /// Set when a difference was seen, or the deadline has passed: the attempt is given up.
+    given_up: bool,
+    deadline: Deadline,
 }
 
 impl<'a> State<'a> {
@@ -153,6 +156,8 @@ impl<'a> State<'a> {
         h
     }
     fn fill(&mut self) {
+        // Looked at here because this runs at least once for every 64 KiB of input.
+        self.given_up |= self.deadline.passed();
         // Slide when the current position is far enough into the window (zlib does this even when no
         // input is left).
         if self.strstart - self.base >= self.w_size + self.max_dist {
@@ -235,7 +240,7 @@ impl<'a> State<'a> {
         if let Some(target) = self.target {
             let done = &self.out.out;
             if done.len() > target.len() || done[self.checked..] != target[self.checked..done.len()] {
-                self.differs = true;
+                self.given_up = true;
             }
             self.checked = done.len();
         }
@@ -244,17 +249,17 @@ impl<'a> State<'a> {
 
 /// Compresses `d` exactly as zlib would with these parameters (raw Deflate data, no zlib wrapper).
 pub fn deflate_like_zlib(d: &[u8], p: Params) -> Vec<u8> {
-    run_zlib(d, p, None).expect("no target to differ from")
+    run_zlib(d, p, None, Deadline::NONE).expect("no target to differ from and no deadline")
 }
 
 /// Whether `d` compressed with these parameters gives exactly `target` (raw Deflate data). Stops at the
-/// first block that differs, so a wrong guess costs little.
-pub fn rebuilds(d: &[u8], p: Params, target: &[u8]) -> bool {
-    run_zlib(d, p, Some(target)).is_some_and(|z| z == target)
+/// first block that differs, so a wrong guess costs little, and at the deadline.
+pub fn rebuilds(d: &[u8], p: Params, target: &[u8], deadline: Deadline) -> bool {
+    run_zlib(d, p, Some(target), deadline).is_some_and(|z| z == target)
 }
 
-/// The compressed data, or None as soon as it is known to differ from `target`.
-fn run_zlib(d: &[u8], p: Params, target: Option<&[u8]>) -> Option<Vec<u8>> {
+/// The compressed data, or None as soon as it is known to differ from `target` or the deadline has passed.
+fn run_zlib(d: &[u8], p: Params, target: Option<&[u8]>, deadline: Deadline) -> Option<Vec<u8>> {
     let w_size = 1usize << p.window_bits;
     let hash_bits = p.mem_level as u32 + 7;
     let mut s = State {
@@ -280,7 +285,8 @@ fn run_zlib(d: &[u8], p: Params, target: Option<&[u8]>) -> Option<Vec<u8>> {
         read_upto: 0,
         target,
         checked: 0,
-        differs: false,
+        given_up: false,
+        deadline,
     };
     let mut t = Tally::new((1usize << (p.mem_level + 6)) - 1);
     if s.cfg.fast {
@@ -288,7 +294,7 @@ fn run_zlib(d: &[u8], p: Params, target: Option<&[u8]>) -> Option<Vec<u8>> {
     } else {
         run_slow(&mut s, &mut t);
     }
-    if s.differs {
+    if s.given_up {
         return None;
     }
     s.flush(&mut t, true);
@@ -300,7 +306,7 @@ fn run_fast(s: &mut State, t: &mut Tally) {
     loop {
         if s.lookahead < MIN_LOOKAHEAD {
             s.fill();
-            if s.lookahead == 0 {
+            if s.lookahead == 0 || s.given_up {
                 break;
             }
         }
@@ -340,7 +346,7 @@ fn run_fast(s: &mut State, t: &mut Tally) {
         }
         if bflush {
             s.flush(t, false);
-            if s.differs {
+            if s.given_up {
                 return;
             }
         }
@@ -354,7 +360,7 @@ fn run_slow(s: &mut State, t: &mut Tally) {
     loop {
         if s.lookahead < MIN_LOOKAHEAD {
             s.fill();
-            if s.lookahead == 0 {
+            if s.lookahead == 0 || s.given_up {
                 break;
             }
         }
@@ -393,7 +399,7 @@ fn run_slow(s: &mut State, t: &mut Tally) {
             s.strstart += 1;
             if bflush {
                 s.flush(t, false);
-                if s.differs {
+                if s.given_up {
                     return;
                 }
             }
@@ -401,7 +407,7 @@ fn run_slow(s: &mut State, t: &mut Tally) {
             let bflush = t.lit(s.d[s.strstart - 1]);
             if bflush {
                 s.flush(t, false);
-                if s.differs {
+                if s.given_up {
                     return;
                 }
             }
@@ -739,7 +745,7 @@ fn compress_block(w: &mut BitWriter, t: &Tally, lc: &[u16], ll: &[u16], dc: &[u1
 /// Finds zlib parameters that reproduce `raw` (a whole zlib stream) from `data`, if any. Tries the
 /// likeliest settings first, guided by the zlib header.
 pub fn find_params(data: &[u8], raw: &[u8]) -> Option<Params> {
-    find_params_among(data, raw, 0x1FF, 0x1FF, true)
+    find_params_among(data, raw, 0x1FF, 0x1FF, true, Deadline::NONE)
 }
 
 /// `find_params` among the levels and memory levels whose bit is set (bit 0 is 1, bit 8 is 9), with the
@@ -750,6 +756,7 @@ pub fn find_params_among(
     levels_tried: u16,
     mems_tried: u16,
     filtered_too: bool,
+    deadline: Deadline,
 ) -> Option<Params> {
     if raw.len() < 6 || raw[0] & 0x0f != 8 || raw[1] & 0x20 != 0 {
         return None;
@@ -784,7 +791,7 @@ pub fn find_params_among(
                     continue;
                 }
                 let p = Params { level, window_bits: wb, mem_level: mem, filtered };
-                if rebuilds(data, p, body) {
+                if rebuilds(data, p, body, deadline) {
                     return Some(p);
                 }
             }
@@ -795,6 +802,11 @@ pub fn find_params_among(
 
 /// The full zlib stream for these parameters (header, data, Adler-32).
 pub fn zlib_stream(data: &[u8], p: Params) -> Vec<u8> {
+    zlib_stream_by(data, p, Deadline::NONE).expect("no deadline")
+}
+
+/// `zlib_stream`, or None when the deadline passes first.
+pub fn zlib_stream_by(data: &[u8], p: Params, deadline: Deadline) -> Option<Vec<u8>> {
     let cmf = ((p.window_bits - 8) << 4) | 8;
     let flevel = if p.level < 2 {
         0
@@ -808,9 +820,9 @@ pub fn zlib_stream(data: &[u8], p: Params) -> Vec<u8> {
     let mut hdr = ((cmf as u16) << 8) | ((flevel as u16) << 6);
     hdr += 31 - (hdr % 31);
     let mut out = vec![(hdr >> 8) as u8, hdr as u8];
-    out.extend_from_slice(&deflate_like_zlib(data, p));
+    out.extend_from_slice(&run_zlib(data, p, None, deadline)?);
     out.extend_from_slice(&super::zlib::adler32(data).to_be_bytes());
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -850,6 +862,16 @@ mod tests {
     }
 
     #[test]
+    fn a_passed_deadline_ends_the_work() {
+        let (d, p) = (vec![7u8; 1 << 20], Params { level: 9, window_bits: 15, mem_level: 9, filtered: false });
+        let z = zlib_stream(&d, p);
+        let passed = Deadline::after(std::time::Duration::ZERO);
+        assert_eq!(zlib_stream_by(&d, p, passed), None);
+        assert!(!rebuilds(&d, p, &z[2..z.len() - 4], passed));
+        assert!(rebuilds(&d, p, &z[2..z.len() - 4], Deadline::NONE));
+    }
+
+    #[test]
     fn early_stop_agrees_with_full_encoding() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
         let mut data = std::fs::read(dir.join("mixed.raw")).unwrap();
@@ -868,7 +890,7 @@ mod tests {
                     for m2 in [1u8, 8] {
                         let p = Params { level: l2, window_bits: 15, mem_level: m2, filtered: false };
                         assert_eq!(
-                            rebuilds(&data, p, &target),
+                            rebuilds(&data, p, &target, Deadline::NONE),
                             deflate_like_zlib(&data, p) == target,
                             "{level}/{mem} vs {p:?}"
                         );
@@ -877,16 +899,16 @@ mod tests {
                 }
                 // A damaged target is never rebuilt, wherever the damage is.
                 let p = Params { level, window_bits: 15, mem_level: mem, filtered: false };
-                assert!(rebuilds(&data, p, &target));
+                assert!(rebuilds(&data, p, &target, Deadline::NONE));
                 for pos in [0, target.len() / 3, target.len() - 1] {
                     let mut bad = target.clone();
                     bad[pos] ^= 0x10;
-                    assert!(!rebuilds(&data, p, &bad));
+                    assert!(!rebuilds(&data, p, &bad, Deadline::NONE));
                 }
-                assert!(!rebuilds(&data, p, &target[..target.len() - 1]));
+                assert!(!rebuilds(&data, p, &target[..target.len() - 1], Deadline::NONE));
                 let mut longer = target.clone();
                 longer.push(0);
-                assert!(!rebuilds(&data, p, &longer));
+                assert!(!rebuilds(&data, p, &longer, Deadline::NONE));
             }
         }
         assert_eq!(tried, 64);
@@ -908,7 +930,7 @@ mod tests {
             for &level in levels {
                 for filtered in [false, true] {
                     let p = Params { level, window_bits: wb, mem_level, filtered };
-                    if !(filtered && level < 4) && rebuilds(data, p, &raw[2..raw.len() - 4]) {
+                    if !(filtered && level < 4) && rebuilds(data, p, &raw[2..raw.len() - 4], Deadline::NONE) {
                         return Some(p);
                     }
                 }

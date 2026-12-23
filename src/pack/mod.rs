@@ -687,9 +687,10 @@ pub struct PackOptions {
     /// A file with parts it made restores only with such a build (`unpack` says so); the default is what the
     /// build has.
     pub existing: bool,
-    /// Stop when this passes (checked while planning and every 64 KiB of coding): the file is then stored
-    /// as it is (a valid archive, restored exactly) and `PackStats::timed_out` says so. A pack that finishes
-    /// gives the same bytes with or without a deadline.
+    /// Stop when this passes (checked while planning, before each stream and every 64 KiB of the search for
+    /// zlib's settings, and every 64 KiB of coding): the file is then stored as it is (a valid archive, restored
+    /// exactly) and `PackStats::timed_out` says so. The check that a new archive restores runs to its end. A pack
+    /// that finishes gives the same bytes with or without a deadline.
     pub deadline: Deadline,
     /// The tuning values (see `rules`). With a shared one changed the archive is version 10 and restores only
     /// with a build that reads it.
@@ -725,9 +726,9 @@ pub struct UnpackOptions {
     /// Most decoded bytes the parts may claim in all: a file whose header declares more is refused before
     /// anything is decoded, and every part is then held to what the header declared.
     pub max_decoded: u64,
-    /// Stop when this passes (checked between parts and every 64 KiB of model work): the restore is then
-    /// given up with `PackStats::timed_out` set, never a wrong file. A restore that finishes gives the same
-    /// bytes with or without a deadline.
+    /// Stop when this passes (checked between parts and every 64 KiB of model work and of writing a zlib
+    /// stream again): the restore is then given up with `PackStats::timed_out` set, never a wrong file. A restore
+    /// that finishes gives the same bytes with or without a deadline.
     pub deadline: Deadline,
     /// Of these the decoder reads `deadline_step` only. The shared rules come from the archive (the defaults
     /// in version 9, the header's profile in version 10), never from here, and the rest decide nothing in a
@@ -895,7 +896,7 @@ impl Found {
 /// again when it is coded.
 fn stream_plan(raw: &[u8], opt: &PackOptions) -> Option<Found> {
     let r = &opt.rules;
-    if let Some((params, data, tail)) = rebuild_params(raw, opt.max_stream, r) {
+    if let Some((params, data, tail)) = rebuild_params(raw, opt) {
         let lep = if opt.existing { nested_lepton(&data, raw.len(), r) } else { None };
         // What the coding decides from all of the data (see `Plan::Rebuilt`). `plainly` is left out for a JPEG
         // inside, which goes to Lepton, and a stream larger than the whole budget, which is stored as it is
@@ -1301,14 +1302,16 @@ enum Decoded {
 }
 
 impl Decoded {
-    /// The zlib stream of the decoded bytes, or None when the history doesn't hold them (a damaged file).
-    fn zlib(&self, m: &Model, p: zlibexact::Params) -> Option<Vec<u8>> {
-        let z = match *self {
-            Decoded::Hist { at, len } => zlibexact::zlib_stream(m.history(at, len)?, p),
+    /// The zlib stream of the decoded bytes, or None when the history doesn't hold them (a damaged file) or the
+    /// deadline passes first.
+    fn zlib(&self, m: &Model, p: zlibexact::Params, deadline: Deadline) -> Option<Vec<u8>> {
+        let z = |data: &[u8]| zlibexact::zlib_stream_by(data, p, deadline);
+        match *self {
+            Decoded::Hist { at, len } => z(m.history(at, len)?),
             Decoded::Png { at, rows, row, bpp } => {
                 let types = m.history(at, rows)?;
                 let px = m.history(at.checked_add(rows)?, rows.checked_mul(row)?)?;
-                zlibexact::zlib_stream(&refilter(types, px, row, bpp), p)
+                z(&refilter(types, px, row, bpp))
             }
             Decoded::Tiff { at, len, row, bpp } => {
                 let mut px = m.history(at, len)?.to_vec();
@@ -1317,11 +1320,10 @@ impl Decoded {
                         r[i] = r[i].wrapping_sub(r[i - bpp]);
                     }
                 }
-                zlibexact::zlib_stream(&px, p)
+                z(&px)
             }
-            Decoded::Bytes(ref v) => zlibexact::zlib_stream(v, p),
-        };
-        Some(z)
+            Decoded::Bytes(ref v) => z(v),
+        }
     }
 }
 
@@ -1487,7 +1489,8 @@ fn run<'d, C: Coder>(
                         given = Cow::Borrowed(f.raw);
                     }
                     None => {
-                        let Some(z) = decoded.zlib(io.m, params) else {
+                        let Some(z) = decoded.zlib(io.m, params, io.deadline) else {
+                            io.out_of_time();
                             io.damaged = true;
                             break;
                         };
@@ -1934,14 +1937,15 @@ fn fax_budget(mut plans: Vec<Plan>) -> Vec<Plan> {
 
 /// For a Flate payload that zlib made: (parameters, decoded data, bytes after the zlib stream). The rules
 /// `zlib_levels`, `zlib_mem_levels` and `zlib_filtered` say which of zlib's settings are tried (all by default).
-fn rebuild_params(raw: &[u8], max_stream: usize, r: &ArchiveRules) -> Option<(zlibexact::Params, Vec<u8>, Vec<u8>)> {
+fn rebuild_params(raw: &[u8], opt: &PackOptions) -> Option<(zlibexact::Params, Vec<u8>, Vec<u8>)> {
+    let r = &opt.rules;
     if !zlib_header(raw) || r.zlib_levels() == 0 || r.zlib_mem_levels() == 0 {
         return None;
     }
-    let u = zlib::unwrap(raw, max_stream).ok()?;
+    let u = zlib::unwrap(raw, opt.max_stream).ok()?;
     let used = raw.len() - u.trailing;
     let (levels, mems) = (r.zlib_levels() as u16, r.zlib_mem_levels() as u16);
-    let p = zlibexact::find_params_among(&u.data, &raw[..used], levels, mems, r.zlib_filtered() != 0)?;
+    let p = zlibexact::find_params_among(&u.data, &raw[..used], levels, mems, r.zlib_filtered() != 0, opt.deadline)?;
     Some((p, u.data, raw[used..].to_vec()))
 }
 

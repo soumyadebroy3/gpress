@@ -43,7 +43,9 @@ pub(super) fn crypt_plans(d: &[u8], plans: Vec<Plan>, opt: &PackOptions) -> Vec<
     let objects = ObjIndex::new();
     for p in plans {
         if let Plan::Raw(a, b) = p {
-            if let Some((s, dict, plain)) = decrypt(c, d, a, b) {
+            // Out of time: the pass is given up anyway.
+            let sealed = if opt.deadline.passed() { None } else { decrypt(c, d, a, b) };
+            if let Some((s, dict, plain)) = sealed {
                 if !key_sent {
                     out.push(Plan::CryptKey(c.key.clone()));
                     key_sent = true;

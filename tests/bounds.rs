@@ -141,6 +141,41 @@ fn packs_and_restores(input: &[u8]) {
 #[cfg(not(feature = "archive"))]
 fn packs_and_restores(_input: &[u8]) {}
 
+/// `run` tells whether it ran out of time. It does with one `part`th of the time it takes, and ends less than a fifth
+/// of that time after it (in one of three tries, for a busy machine).
+#[cfg(feature = "archive")]
+fn stops_in_time(what: &str, part: u32, run: impl Fn(Deadline) -> bool) {
+    let timed = |deadline| {
+        let t = Instant::now();
+        (run(deadline), t.elapsed())
+    };
+    let (late, whole) = timed(Deadline::NONE);
+    assert!(!late, "{what}");
+    let stopped = (0..3).any(|_| {
+        let (late, took) = timed(Deadline::after(whole / part));
+        eprintln!("{what}: {whole:?}, and {took:?} with 1/{part} of that as its time budget");
+        assert!(late, "{what}: finished in {took:?}");
+        took < whole / part + whole / 5
+    });
+    assert!(stopped, "{what}: ran on after its time budget, {whole:?} without one");
+}
+
+/// The same for packing `input`, and for restoring its archive with half the time: a zlib stream is then being written
+/// again, after the model has read it.
+#[cfg(feature = "archive")]
+fn archive_stops_in_time(what: &str, input: &[u8]) {
+    let packed = std::cell::OnceCell::new();
+    stops_in_time(what, 10, |deadline| {
+        let (out, stats) = pack_with(input, &PackOptions { threads: 1, deadline, ..PackOptions::default() });
+        packed.get_or_init(|| out);
+        stats.timed_out
+    });
+    stops_in_time(what, 2, |deadline| {
+        let opt = UnpackOptions { deadline, ..UnpackOptions::default() };
+        unpack_with(packed.get().unwrap(), &opt) == Err(UnpackError::TimedOut)
+    });
+}
+
 #[test]
 fn object_stream_headers_are_checked_before_anything_is_sized_by_them() {
     // The honest object stream is read, and the file made smaller.
@@ -782,6 +817,22 @@ fn nothing_is_read_after_the_deadline() {
     // The rewrite says that the time ran out, whatever it was doing then.
     let r = optimize(&pdf, &Options { deadline: gone, ..Options::effort(0) });
     assert!(matches!(r.outcome, Outcome::TimedOut) && r.data == pdf);
+}
+
+#[test]
+#[cfg(feature = "archive")]
+fn the_time_budget_holds_inside_one_stream_of_an_archive() {
+    // 33,000 letters a and b, over and over: zlib follows its longest chains at every byte, while the model codes the
+    // repeats at next to no cost. At level 8 most of a restore is writing the stream again.
+    let mut x = 1u32;
+    let mut letter = || {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        b'a' + (x >> 31) as u8
+    };
+    let text: Vec<u8> = (0..33_000).map(|_| letter()).collect();
+    let mut objs = page_objects();
+    objs[3].1 = stream("/Filter /FlateDecode", &flate::zlib(&text.repeat(8), 8));
+    archive_stops_in_time("zlib", &classic(&objs, "5"));
 }
 
 #[test]
