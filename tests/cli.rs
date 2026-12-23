@@ -1,7 +1,7 @@
 //! The command-line tool's Flate flags: `--fast N`, the engine's level and the effort, the strong encoder's
 //! tuning flags and the thread count, each checked against the library's own output for the same settings;
 //! `--store-budget`; `--target-size`; and the earlier saves it drops. What it refuses: flags it doesn't know, numbers
-//! out of range, inputs over the limit; and how it writes its output.
+//! out of range, inputs over the limit; and how it writes its output, to a file and to standard output.
 
 use gpress::flate::{self, zlib, Options};
 use std::path::{Path, PathBuf};
@@ -262,6 +262,13 @@ fn the_tool_drops_earlier_saves_as_the_library_does() {
     assert!(said.contains(" revisions_dropped=1"), "{said}");
     let line = format!("dropped revision 0 of 2: bytes 0-{first}, 1 object versions the output doesn't hold");
     assert!(listed.contains(&line), "{listed}");
+    // The list is no part of the work: a standard error that takes nothing is no failure.
+    #[cfg(target_os = "linux")]
+    {
+        let full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_gpress")).arg("optimize").args([&i, &o]).stderr(full).output();
+        assert_eq!(r.unwrap().status.code(), Some(0));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -457,6 +464,73 @@ fn an_input_over_the_limit_is_never_held() {
             assert_eq!(said, format!("gpress: input is {size} bytes, over the limit of 1000\n"));
             assert!(!dir.join("out").exists());
         }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With /dev/stdout as OUT, standard output holds the file alone, whether it is a pipe, a log that is appended to or a
+/// socket (what Node gives a program it starts); and a summary that can't be written is no failure.
+#[cfg(target_os = "linux")]
+#[test]
+fn standard_output_takes_the_file_alone() {
+    let (dir, pdf) = folder("stdout");
+    let small = gpress::optimize(&pdf, &gpress::Options::new().effort(0)).unwrap().data;
+    let run = |out: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_gpress"));
+        c.current_dir(&dir).args(["optimize", "in.pdf", out, "--effort", "0"]);
+        c
+    };
+    let r = run("/dev/stdout").output().unwrap();
+    assert!(r.status.success() && r.stdout == small && r.stderr.starts_with(b"in.pdf\tSMALLER"));
+    std::fs::write(dir.join("log"), "kept").unwrap();
+    let log = std::fs::File::options().append(true).open(dir.join("log")).unwrap();
+    assert!(run("/dev/stdout").stdout(log).output().unwrap().status.success());
+    assert!(std::fs::read(dir.join("log")).unwrap() == [b"kept", &small[..]].concat());
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    assert!(run("/dev/stdout").stdout(std::os::fd::OwnedFd::from(theirs)).output().unwrap().status.success());
+    let mut got = Vec::new();
+    std::io::Read::read_to_end(&mut ours, &mut got).unwrap();
+    assert!(got == small);
+    let full = || std::fs::File::options().write(true).open("/dev/full").unwrap();
+    assert!(run("out.pdf").stdout(full()).output().unwrap().status.success());
+    assert!(std::fs::read(dir.join("out.pdf")).unwrap() == small);
+    // The file itself, though, has to arrive.
+    assert_eq!(run("/dev/stdout").stdout(full()).output().unwrap().status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// IN and OUT of optimize, pack and unpack may have names that are not UTF-8. Every other command refuses such a name:
+/// as text it can be the name of another file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_need_not_be_text() {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, pdf) = folder("names");
+    let name = |bytes| dir.join(std::ffi::OsStr::from_bytes(bytes));
+    let (one, two, three) = (name(b"caf\xe9.pdf"), name(b"\xff"), name(b"\xfe"));
+    std::fs::write(&one, &pdf).unwrap();
+    let run = |op: &str, i: &Path, o: &Path| {
+        let r =
+            Command::new(env!("CARGO_BIN_EXE_gpress")).arg(op).args([i, o]).args(["--effort", "0"]).output().unwrap();
+        assert_eq!(r.status.code(), Some(0), "{op}: {}", String::from_utf8_lossy(&r.stderr));
+    };
+    run("optimize", &one, &two);
+    let small = gpress::optimize(&pdf, &gpress::Options::new().effort(0)).unwrap().data;
+    assert!(std::fs::read(&two).unwrap() == small);
+    if cfg!(feature = "archive") {
+        run("pack", &one, &two);
+        run("unpack", &two, &three);
+        assert!(std::fs::read(&three).unwrap() == pdf);
+    }
+    let other = dir.join("\u{fffd}");
+    std::fs::write(&other, "kept").unwrap();
+    for op in
+        ["deflate", "inflate", "expand", "jpeg", "fax-decode", "fax-encode", "jbig2-encode", "claim-archive", "cm-test"]
+    {
+        let r = Command::new(env!("CARGO_BIN_EXE_gpress")).arg(op).args([&dir.join("in.pdf"), &two]).output().unwrap();
+        let said = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.code() == Some(2) && said.contains("UTF-8"), "{op}: {:?}, {said}", r.status);
+        assert!(std::fs::read(&other).unwrap() == b"kept", "{op}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
