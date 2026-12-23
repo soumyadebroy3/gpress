@@ -310,6 +310,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_profiles_components_are_among_its_first_keys() {
+        let icc = |before: usize, n: i64| {
+            let mut dict = Dict((0..before).map(|i| (format!("K{i}").into_bytes(), Obj::Null)).collect());
+            dict.set(b"N", Obj::Int(n));
+            let space = [
+                Obj::Name(b"ICCBased".to_vec()),
+                Obj::Stream(Box::new(crate::pdf::object::Stream { dict, data: vec![] })),
+            ];
+            components(&Obj::Array(space.to_vec()), &|_| None)
+        };
+        assert_eq!((icc(63, 4), icc(64, 4), icc(0, -1)), (Some(4), None, None));
+    }
+
+    #[test]
     fn filters_round_trip() {
         let mut s = 3u64;
         let (row, bpp) = (30usize, 3usize);

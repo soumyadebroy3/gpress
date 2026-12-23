@@ -1019,6 +1019,24 @@ fn saves_that_are_too_long_together_or_do_not_read_leave_the_file_untouched() {
     untouched_for(&heavy(14), xref::TOO_MANY, &opt);
     assert!(matches!(optimize(&heavy(2), &opt).outcome, Outcome::Smaller(_)));
 
+    // Rows whose headers all go on after the end of one long comment: it is passed over again for each row.
+    let commented = |k: u32| {
+        let mut p = Pdf::new();
+        page(&mut p, "ORIGINAL SECRET TEXT");
+        for n in 6..6 + k {
+            p.at.insert(n, p.d.len());
+            p.d.extend_from_slice(format!("{n}%").as_bytes());
+        }
+        p.d.extend_from_slice(b"\n0 obj 0 endobj\n");
+        let size = 6 + k;
+        let x = p.table(0, size, &format!("/Size {size} /Root 1 0 R"), None);
+        p.obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>");
+        p.table(5, 1, &format!("/Size {size} /Root 1 0 R /Prev {x}"), None);
+        p.d
+    };
+    untouched_for(&commented(8000), xref::TOO_MANY, &opt);
+    assert!(matches!(optimize(&commented(100), &opt).outcome, Outcome::Smaller(_)));
+
     // A first whole file without a /Root, then a second whole file after it: the first doesn't open on its own.
     let mut p = Pdf::new();
     page(&mut p, "ORIGINAL SECRET TEXT");
