@@ -15,10 +15,11 @@ pub type PResult<T> = Result<T, ParseError>;
 pub struct Lexer<'a> {
     pub d: &'a [u8],
     pub pos: usize,
-    /// A literal string held an unescaped carriage return. Readers disagree on its value (qpdf reads a line
-    /// feed, as the standard says; pdf.js, PDFium and Poppler keep the carriage return), so callers that
-    /// rewrite objects refuse it.
-    pub raw_cr: bool,
+    /// Something readers disagree on: a literal string with an unescaped carriage return (qpdf reads a line feed,
+    /// as the standard says; pdf.js, PDFium and Poppler keep the carriage return), or a name with an unescaped
+    /// byte 80 or FF (PDFium ends the name there). Callers that rewrite objects refuse it. (Not an error: the
+    /// archive's decoder parses dictionaries too, and has to read what the encoder read.)
+    pub differs: Option<&'static str>,
     /// What the objects read may still take, `ITEM_COST` for each array element, dictionary key and dictionary
     /// value (None: no limit). Past it, reading is an error.
     pub room: Option<&'a Cell<u64>>,
@@ -76,7 +77,7 @@ pub fn number_kind(t: &[u8]) -> Option<bool> {
 
 impl<'a> Lexer<'a> {
     pub fn new(d: &'a [u8], pos: usize) -> Self {
-        Lexer { d, pos, raw_cr: false, room: None }
+        Lexer { d, pos, differs: None, room: None }
     }
 
     fn err<T>(&self, msg: &'static str) -> PResult<T> {
@@ -239,6 +240,9 @@ impl<'a> Lexer<'a> {
                     _ => return self.err("bad # escape in name"),
                 }
             } else {
+                if matches!(c, 0x80 | 0xff) {
+                    self.differs = Some(RAW_NAME);
+                }
                 out.push(c);
                 self.pos += 1;
             }
@@ -305,7 +309,7 @@ impl<'a> Lexer<'a> {
                     out.push(c);
                 }
                 b'\r' => {
-                    self.raw_cr = true;
+                    self.differs = Some(RAW_CR);
                     if self.peek() == Some(b'\n') {
                         self.pos += 1;
                     }
@@ -386,11 +390,13 @@ impl<'a> Lexer<'a> {
 
 /// Why an object with an unescaped carriage return in a literal string is refused.
 pub const RAW_CR: &str = "a literal string holds a raw carriage return (readers disagree on its value)";
+/// Why an object with an unescaped byte 80 or FF in a name is refused.
+pub const RAW_NAME: &str = "a name holds a raw byte 80 or FF (PDFium ends the name there)";
 
 /// Parses "n g obj ... endobj" at `pos`. For streams, `length` resolves the /Length value (which may be an
-/// indirect reference). Returns (number, generation, object, end position). An object whose literal strings
-/// hold an unescaped carriage return is an error (see `Lexer::raw_cr`). The object's items and the bytes it spans are
-/// taken from `room`: objects of a crafted file can lie in each other's bytes, so that each is the rest of the file.
+/// indirect reference). Returns (number, generation, object, end position). An object that holds something readers
+/// disagree on is an error (see `Lexer::differs`). The object's items and the bytes it spans are taken from `room`:
+/// objects of a crafted file can lie in each other's bytes, so that each is the rest of the file.
 pub fn parse_indirect(
     d: &[u8],
     pos: usize,
@@ -410,8 +416,8 @@ pub fn parse_indirect(
         return Err(ParseError { pos: lx.pos, msg: "missing obj" });
     }
     let o = lx.parse_obj()?;
-    if lx.raw_cr {
-        return Err(ParseError { pos, msg: RAW_CR });
+    if let Some(msg) = lx.differs {
+        return Err(ParseError { pos, msg });
     }
     let after = lx.pos;
     if lx.expect_keyword(b"stream") {
@@ -491,7 +497,15 @@ mod tests {
     }
 
     #[test]
-    fn raw_carriage_returns_are_flagged() {
+    fn raw_carriage_returns_and_odd_name_bytes_are_flagged() {
+        // An unescaped byte 80 or FF in a name is; escaped, or in a string, it is not.
+        for (s, flagged) in
+            [(&b"/A\x80"[..], true), (b"<</A\xff 1>>", true), (b"/A\x81", false), (b"/A#80", false), (b"(\x80)", false)]
+        {
+            let mut lx = Lexer::new(s, 0);
+            lx.parse_obj().unwrap();
+            assert_eq!(lx.differs.is_some(), flagged, "{s:?}");
+        }
         // An unescaped CR (alone or before LF) is flagged; escaped line ends and a raw LF are not.
         for (s, flagged) in [
             ("(a\rb)", true),
@@ -505,7 +519,7 @@ mod tests {
         ] {
             let mut lx = Lexer::new(s.as_bytes(), 0);
             lx.parse_obj().unwrap();
-            assert_eq!(lx.raw_cr, flagged, "{s:?}");
+            assert_eq!(lx.differs.is_some(), flagged, "{s:?}");
         }
         let obj = |body: &str| format!("3 0 obj\n{body}\nendobj\n");
         let (len, room) = (|_: &Obj| None, Cell::new(u64::MAX));

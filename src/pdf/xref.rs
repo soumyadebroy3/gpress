@@ -748,8 +748,8 @@ fn read_table(d: &[u8], start: usize, left: &mut Left, mut rare: Option<&mut Rar
                 .parse_obj()
                 .map_err(|e| LoadError::BadXref(if e.msg == NO_ROOM { NO_ROOM } else { "bad trailer" }))?;
             spend(&left.room, (lx.pos - start) as u64).map_err(LoadError::BadXref)?;
-            if lx.raw_cr {
-                return Err(LoadError::BadXref(super::parse::RAW_CR));
+            if let Some(why) = lx.differs {
+                return Err(LoadError::BadXref(why));
             }
             return match t {
                 Obj::Dict(t) => Ok((out, t, lx.pos)),
@@ -1156,8 +1156,8 @@ impl<'a> Doc<'a> {
                 let mut lx = Lexer { room: Some(&self.room), ..Lexer::new(&h.raw[..end], at) };
                 let o = lx.parse_obj().map_err(|e| LoadError::BadObject(n, e.msg))?;
                 spend(&self.room, (lx.pos - at) as u64).map_err(|why| LoadError::BadObject(n, why))?;
-                if lx.raw_cr {
-                    return Err(LoadError::BadObject(n, super::parse::RAW_CR));
+                if let Some(why) = lx.differs {
+                    return Err(LoadError::BadObject(n, why));
                 }
                 if runs_on(&h.raw, at, end, lx.pos, &o) {
                     return Err(LoadError::BadObject(n, RUNS_ON));

@@ -402,6 +402,19 @@ fn a_file_without_its_catalog_is_left_untouched() {
     assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), "no document catalog");
 }
 
+#[test]
+fn a_name_with_a_raw_byte_80_or_ff_leaves_the_file_untouched() {
+    // PDFium ends the name there, and no longer when it is written escaped. (The letter is C3 80 in UTF-8.)
+    let mut objs = page_objects();
+    let in_trailer = classic(&objs, "5 /\u{c0} 1");
+    objs[2].1.splice(2..2, "/\u{c0} 1 ".bytes());
+    for pdf in [in_trailer, classic(&objs, "5")] {
+        let why = untouched(&optimize(&pdf, &Options::effort(0)), &pdf);
+        assert!(why.contains("a name holds a raw byte 80 or FF"), "{why}");
+        packs_and_restores(&pdf);
+    }
+}
+
 /// The page with its content stream numbered `n` and the trailer /Size just above it.
 fn page_with_content_at(n: u64) -> Vec<u8> {
     let mut objs = page_objects();
