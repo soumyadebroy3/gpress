@@ -893,10 +893,11 @@ fn an_ascii85_stage_decodes_no_further_than_max_stream() {
 }
 
 #[test]
-fn metadata_too_large_to_check_for_pdf_a_leaves_the_file_untouched() {
+fn metadata_that_cannot_be_checked_for_pdf_a_leaves_the_file_untouched() {
     // A PDF/A marker in [/FlateDecode /ASCII85Decode] metadata, followed by a run of "z" (four zero bytes
     // each). The check reads metadata to at most 16 MiB a stage: past that it can't tell, so the file is left
     // as it is rather than rewritten as if it weren't PDF/A; within it, the marker is found.
+    // The same for a marker under parameters readers disagree on, beside a /DP, and in data cut short.
     let a85 = |d: &[u8]| -> Vec<u8> {
         let mut out = Vec::new();
         for c in d.chunks(4) {
@@ -914,16 +915,28 @@ fn metadata_too_large_to_check_for_pdf_a_leaves_the_file_untouched() {
     };
     let marker = b"<x:xmpmeta><pdfaid:part>1</pdfaid:part></x:xmpmeta> ";
     assert_eq!(marker.len() % 4, 0);
-    for (zs, why) in [(4_300_000usize, "metadata too large to check for PDF/A"), (1000, "PDF/A")] {
+    let run = |zs: usize| {
         let mut text = a85(marker);
         text.resize(text.len() + zs, b'z');
         text.extend_from_slice(b"~>");
+        z(&text)
+    };
+    let (packed, unknown) = (z(marker), "metadata that can't be checked for PDF/A");
+    for (entries, data, why) in [
+        ("/Filter [/FlateDecode /ASCII85Decode]", run(4_300_000), unknown),
+        ("/Filter [/FlateDecode /ASCII85Decode]", run(1000), "PDF/A"),
+        ("/Filter /FlateDecode", packed.clone(), "PDF/A"),
+        ("/Filter [/FlateDecode] /DecodeParms << >>", packed.clone(), unknown),
+        ("/Filter /FlateDecode /DecodeParms [<< /Predictor 1 >>]", packed.clone(), unknown),
+        ("/DP null", marker.to_vec(), unknown),
+        ("/Filter /FlateDecode", packed[..packed.len() - 5].to_vec(), unknown),
+    ] {
         let mut objs = page_objects();
         objs[0].1 = b"<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>".to_vec();
-        objs.push((5, stream("/Type /Metadata /Subtype /XML /Filter [/FlateDecode /ASCII85Decode]", &z(&text))));
+        objs.push((5, stream(&format!("/Type /Metadata /Subtype /XML {entries}"), &data)));
         let pdf = classic(&objs, "6");
         let r = optimize(&pdf, &Options { threads: 2, ..Options::effort(0) });
-        assert_eq!(untouched(&r, &pdf), why);
+        assert_eq!(untouched(&r, &pdf), why, "{entries}");
     }
 }
 

@@ -345,7 +345,7 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
                     }
                     Some(_) => {}
                     None => {
-                        why.get_or_insert("metadata too large to check for PDF/A".into());
+                        why.get_or_insert("metadata that can't be checked for PDF/A".into());
                     }
                 }
             }
@@ -357,20 +357,15 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     }
 }
 
-/// A metadata stream's text for the PDF/A check, each stage decoded to at most 16 MiB: None when a stage would
-/// decode further (the check can't be made, so the file is left as it is), empty when it doesn't decode.
+/// A metadata stream's text for the PDF/A check, each stage decoded to at most 16 MiB. None when it can't be read (a
+/// stage would decode further, the data is damaged, readers differ on its parameters): the claim may be there, so the
+/// file is left as it is.
 fn metadata_text(s: &Stream) -> Option<Vec<u8>> {
-    let Some(stages) = chain(&s.dict) else { return Some(Vec::new()) };
     let mut data = s.data.clone();
-    for st in &stages {
-        data = match decode_stage(st, &data, 16 << 20) {
-            Ok(d) => d,
-            Err(super::filters::FilterError::TooLarge) => return None,
-            Err(_) => return Some(Vec::new()),
-        };
+    for st in &chain(&s.dict)? {
+        data = decode_stage(st, &data, 16 << 20).ok()?;
         if st.name == b"FlateDecode" || st.name == b"LZWDecode" {
-            let Ok(d) = super::filters::unpredict(st, &data) else { return Some(Vec::new()) };
-            data = d;
+            data = filters::unpredict(st, &data).ok()?;
         }
     }
     Some(data)
@@ -752,17 +747,16 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
 /// Indexed), whose filters are general ones only. A form drops /Filter and /DecodeParms and holds the pixels as
 /// we read them through those, so nothing may hang on the two entries and every reader must read them our way:
 /// no reference in them (the object it names could become unreachable, and a /Predictor that is one is not
-/// followed here), no /DP (Poppler 24.02 reads it as /DecodeParms, PDFium 7999 does not), and a predictor only
-/// as the predictor search takes one (`samples`): a number, with the image's own geometry, a TIFF one at 8 bits
-/// only. PDFium 7999 undoes a TIFF predictor with the image's own components, whatever its /Colors and
-/// /BitsPerComponent say.
+/// followed here), a chain readers agree on (`chain`), and a predictor only as the predictor search takes one
+/// (`samples`): a number, with the image's own geometry, a TIFF one at 8 bits only. PDFium 7999 undoes a TIFF
+/// predictor with the image's own components, whatever its /Colors and /BitsPerComponent say.
 fn plain_encoding(d: &Dict) -> bool {
     let (colors, bpc) = match indexed::plain_image(d) {
         Some((m, ..)) => (m as i64, 8),
         None if crate::fax::pdf::one_bit(d).is_ok() => (1, 1),
         None => return false,
     };
-    let mut direct = !d.has(b"DP");
+    let mut direct = true;
     for k in [&b"Filter"[..], b"DecodeParms"] {
         if let Some(v) = d.get(k) {
             walk(v, &mut |x| direct &= !matches!(x, Obj::Ref(..)));
