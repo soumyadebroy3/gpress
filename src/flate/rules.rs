@@ -206,13 +206,15 @@ impl FlateRules {
         ("exact_try3_missing", 1, 0, 16),
         // Block splitting: the fewest symbols of a segment that is split at all (at least 2), the distance
         // between candidate boundaries (the segment's symbols divided by this, and at least so many: at least
-        // 1), the most candidates one block may span, the bits an uncompressed block is priced at over 8 a
-        // byte, how far each chosen boundary is fine-tuned (in candidate distances either side; 0: not at
-        // all) and in what steps (the candidate distance divided by this).
+        // 1), the most candidates one block may span, how many bits a block's lowest estimate may be too high
+        // before it is passed over (the highest value: every block that could still win is priced), the bits an
+        // uncompressed block is priced at over 8 a byte, how far each chosen boundary is fine-tuned (in candidate
+        // distances either side; 0: not at all) and in what steps (the candidate distance divided by this).
         ("split_min_symbols", 64, 2, 1 << 20),
         ("split_step_div", 160, 1, 640),
         ("split_step_min", 32, 1, 1 << 16),
         ("split_span", 96, 1, 192),
+        ("split_skip_margin", 128, 0, 1 << 30),
         ("split_stored_extra_bits", 40, 0, 4096),
         ("split_tune_reach", 1, 0, 2),
         ("split_tune_div", 8, 1, 16),
@@ -429,6 +431,22 @@ mod tests {
         out
     }
 
+    /// Stretches of 50 bytes of a few values each, where a block's lowest estimate is sometimes too high.
+    fn stretches() -> Vec<u8> {
+        let mut s = 1050u32.wrapping_mul(0x9E37_79B1) | 1;
+        let mut values = 1;
+        (0..6000)
+            .map(|k| {
+                let x = xorshift(&mut s);
+                if k % 50 == 0 {
+                    values = [1, 2, 3, 5, 9, 30, 90, 250][(x >> 7) as usize % 8];
+                }
+                let x = xorshift(&mut s);
+                ((x % values) * (x >> 16) % values + values) as u8
+            })
+            .collect()
+    }
+
     /// Whether a rule belongs to the fast encoder alone.
     fn of_fast(name: &str) -> bool {
         name.starts_with("fast_") || name.starts_with("level")
@@ -461,6 +479,7 @@ mod tests {
             // 30 literals of 9 bits: as large stored as under the fixed codes.
             "block_tie" => ((0..30).map(|k| 144 + 3 * k).collect(), vec![]),
             "first_long_length_bits" => (overlap(), vec![]),
+            "split_skip_margin" => (stretches(), vec![]),
             _ if of_fast(name) => (sample(150_000), vec![]),
             _ => (sample(24_000), vec![]),
         }

@@ -368,6 +368,7 @@ budget. The engine's levels 0 to 19 (effort 0) are the fast encoder:
 | `flate_split_step_div` | 160 | 1 | 640 | The distance between candidate boundaries: the segment's symbols divided by this ... |
 | `flate_split_step_min` | 32 | 1 | 65,536 | ... and at least this many. |
 | `flate_split_span` | 96 | 1 | 192 | The most candidates one block may span. |
+| `flate_split_skip_margin` | 128 | 0 | 1,073,741,824 | How many bits too high the lowest estimate of a block may be: a block that can't win by it is not priced (the highest value: every block that could still win is priced). |
 | `flate_split_stored_extra_bits` | 40 | 0 | 4,096 | The bits an uncompressed block is priced at over 8 a byte. |
 | `flate_split_tune_reach` | 1 | 0 | 2 | How far each chosen boundary is fine-tuned, in candidate distances either side (0: not at all). |
 | `flate_split_tune_div` | 8 | 1 | 16 | The steps of that tuning: the candidate distance divided by this. |

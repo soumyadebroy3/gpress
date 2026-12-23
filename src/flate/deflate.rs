@@ -404,7 +404,7 @@ fn price(h: &Hist, nbytes: usize, r: &FlateRules) -> u64 {
     if nbytes < rule!(r, "exact_price_below") {
         3 + good_dynamic(h, r).bits.min(fixed_bits(h))
     } else {
-        3 + estimate_dynamic_bits(h).min(fixed_bits(h))
+        3 + estimate_dynamic_bits(h).0.min(fixed_bits(h))
     }
 }
 
@@ -443,7 +443,7 @@ fn optimize_segment(data: &[u8], a: usize, b: usize, m: &Matches, opt: &Options)
     }
     let t1 = clock::since(t);
     // 2. Split into blocks.
-    let mut plans = if opt.split { split(data, a, b, syms, r) } else { vec![Plan { a, b, syms }] };
+    let mut plans = if opt.split { split(a, b, syms, r) } else { vec![Plan { a, b, syms }] };
     let t2 = clock::since(t);
     // 3. Each block under its own codes.
     for p in plans.iter_mut() {
@@ -473,7 +473,6 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
     let mut next_id = plans.len();
     let mut no_merge: HashSet<(usize, usize)> = HashSet::new();
     let mut no_split: HashSet<usize> = HashSet::new();
-    let (mut el, mut er) = (Estimator::new(), Estimator::new());
     let r = &opt.rules;
     let (merge_percent, merge_bits) = (rule!(r, "polish_merge_percent") as u64, rule!(r, "polish_merge_bits") as u64);
     let (min_block, min_gain) = (rule!(r, "polish_min_block"), rule!(r, "polish_min_gain") as u64);
@@ -531,7 +530,8 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
                 }
                 c += step;
                 let right = Hist::diff(&total, &left);
-                let v = el.bits(&left).min(fixed_bits(&left)) + er.bits(&right).min(fixed_bits(&right));
+                let v = estimate_dynamic_bits(&left).0.min(fixed_bits(&left))
+                    + estimate_dynamic_bits(&right).0.min(fixed_bits(&right));
                 if v < best.0 {
                     best = (v, c);
                 }
@@ -689,7 +689,7 @@ fn same_costs(x: &Costs, y: &Costs) -> bool {
 }
 
 /// Chooses block boundaries by dynamic programming over candidate split points.
-fn split(data: &[u8], a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
+fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
     let n = syms.len();
     if n < rule!(rules, "split_min_symbols") {
         return vec![Plan { a, b, syms }];
@@ -717,31 +717,51 @@ fn split(data: &[u8], a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) ->
     }
     let span_limit = rule!(rules, "split_span");
     let stored_extra = rule!(rules, "split_stored_extra_bits") as u64;
-    // One estimator for all pairs: for a given j, the histograms of i and i + 1 differ by one block. The fixed
-    // code's size is a sum over the counts, so that of a pair is the difference of the prefixes' (which have no
-    // end-of-block) plus the end-of-block's.
-    let mut es = Estimator::new();
+    // The fixed code's size is a sum over the counts, so that of a pair is the difference of the prefixes' (which
+    // have no end-of-block) plus the end-of-block's.
     let fixed: Vec<u64> = pref.iter().map(fixed_bits).collect();
     let end_of_block = fixed_bits(&Hist::empty());
-    let mut est = |i: usize, j: usize| -> u64 {
-        let hh = Hist::diff(&pref[j], &pref[i]);
-        let nbytes = pos[j] - pos[i];
-        3 + es.bits(&hh).min(fixed[j] - fixed[i] + end_of_block).min(8 * nbytes as u64 + stored_extra)
+    let other = |i: usize, j: usize| -> u64 {
+        (fixed[j] - fixed[i] + end_of_block).min(8 * (pos[j] - pos[i]) as u64 + stored_extra)
     };
+    // Few blocks are priced. A block needs at least the bits of a part of it plus the data bits of the rest (a
+    // code for the whole codes the rest too), so the prices known give every block a lower estimate, and one
+    // that can't win even so is passed over. The estimate can only be too high by an end-of-block counted twice
+    // and by the part's header, which may have come out longer than the whole's: `margin` allows for that. For the
+    // block from candidate i to j: `data[i * k + j]` its data bits, or fewer; `low[i]`, for the current j, its
+    // bits, or fewer when it was not priced (`priced[i]` is the last j it was priced for).
+    let margin = rule!(rules, "split_skip_margin") as u64;
+    let (mut data, mut low, mut priced) = (vec![0u32; k * k], vec![0u64; k], vec![0usize; k]);
     let mut best = vec![u64::MAX; k];
     let mut from = vec![0usize; k];
     best[0] = 0;
     for j in 1..k {
         let lo = j.saturating_sub(span_limit);
+        let mut near = j - 1;
+        let mut h = Hist::diff(&pref[j], &pref[near]);
+        let (bits, d) = estimate_dynamic_bits(&h);
+        // A longer block has one end-of-block, which is counted already.
+        h.ll[END_OF_BLOCK] = 0;
+        let last = estimate_dynamic_bits(&h).1;
         for i in lo..j {
-            if best[i] == u64::MAX {
-                continue;
+            low[i] += last;
+            data[i * k + j] = data[i * k + j - 1] + last as u32;
+        }
+        (low[near], data[near * k + j], priced[near]) = (bits, d as u32, j);
+        (best[j], from[j]) = (best[near] + 3 + bits.min(other(near, j)), near);
+        // The start that won for the last candidate often wins again; then from the nearest on.
+        for i in std::iter::once(from[near].max(lo)).chain((lo..j).rev()) {
+            if priced[i] != j {
+                let least = low[i].max(low[near] + data[i * k + near] as u64).saturating_sub(margin);
+                // Of equal prices the earliest start wins.
+                if (best[i] + 3 + least.min(other(i, j)), i) >= (best[j], from[j]) {
+                    continue;
+                }
+                let (bits, d) = estimate_dynamic_bits(&Hist::diff(&pref[j], &pref[i]));
+                (low[i], data[i * k + j], priced[i]) = (bits, d as u32, j);
+                (best[j], from[j]) = (best[j], from[j]).min((best[i] + 3 + bits.min(other(i, j)), i));
             }
-            let c = best[i] + est(i, j);
-            if c < best[j] {
-                best[j] = c;
-                from[j] = i;
-            }
+            near = i;
         }
     }
     let mut cuts = vec![k - 1];
@@ -753,8 +773,6 @@ fn split(data: &[u8], a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) ->
     cuts.reverse();
     // Fine-tune each inner boundary in symbol steps around its candidate (histograms kept incrementally).
     let mut idx: Vec<usize> = cuts.iter().map(|&c| cand[c]).collect();
-    // The search's estimator serves the left side (it gives the same estimates whatever it priced before).
-    let (mut el, mut er) = (es, Estimator::new());
     let reach = g * rule!(rules, "split_tune_reach");
     let step = (g / rule!(rules, "split_tune_div")).max(1);
     for t in 1..idx.len() - 1 {
@@ -768,7 +786,8 @@ fn split(data: &[u8], a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) ->
         let mut bestv = u64::MAX;
         while c <= hi {
             let right = Hist::diff(&total, &left);
-            let v = el.bits(&left).min(fixed_bits(&left)) + er.bits(&right).min(fixed_bits(&right));
+            let v = estimate_dynamic_bits(&left).0.min(fixed_bits(&left))
+                + estimate_dynamic_bits(&right).0.min(fixed_bits(&right));
             if v < bestv {
                 bestv = v;
                 bestc = c;
@@ -791,7 +810,6 @@ fn split(data: &[u8], a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) ->
         byte += len;
     }
     debug_assert_eq!(byte, b);
-    let _ = data;
     plans
 }
 
@@ -965,6 +983,48 @@ mod tests {
             }
         }
         vec![b"abcabcabd".to_vec(), text, mixed, rows]
+    }
+
+    #[test]
+    fn the_split_search_passes_over_only_blocks_that_can_not_win() {
+        // With the largest margin nothing is passed over but what another block already beats without any bits.
+        let mut every = FlateRules::default();
+        assert!(every.set("split_skip_margin", 1 << 30));
+        let r = FlateRules::default();
+        let mut split_up = 0;
+        let mut data = samples();
+        data.push(data.concat());
+        for data in data {
+            let m = find_matches(&data, 0, data.len(), 64, false, &r);
+            for a in [0, data.len() / 3] {
+                let mut syms = Vec::new();
+                greedy(&data, a, data.len(), &m, &mut syms);
+                let plans =
+                    |r| -> Vec<_> { split(a, data.len(), syms.clone(), r).iter().map(|p| (p.a, p.b)).collect() };
+                assert_eq!(plans(&r), plans(&every));
+                split_up += plans(&r).len() - 1;
+            }
+        }
+        assert!(split_up > 5, "{split_up}");
+    }
+
+    #[test]
+    fn the_split_search_counts_the_end_of_block_once() {
+        // Stretches alike count for count: a code of its own saves a stretch nothing, so an end-of-block counted
+        // for each of them would soon hide a block that wins.
+        let stretch = |set: &[(usize, usize)], letters: std::ops::Range<usize>, each: usize| -> Vec<Sym> {
+            let count = |c: usize| set.iter().find(|s| s.0 == c).map_or(each, |s| s.1);
+            letters.flat_map(|c| std::iter::repeat_n(Sym::lit(c as u8), count(c))).collect()
+        };
+        let other = stretch(&[], 0..64, 32);
+        let flat = stretch(&[], 64..192, 16);
+        let uneven = stretch(&[(80, 29), (110, 10), (150, 10), (170, 15)], 64..192, 16);
+        let syms = [vec![other; 64].concat(), vec![flat; 40].concat(), vec![uneven; 56].concat()].concat();
+        assert_eq!(syms.len(), 160 * 2048);
+        let mut every = FlateRules::default();
+        assert!(every.set("split_skip_margin", 1 << 30));
+        let cuts = |r| -> Vec<_> { split(0, syms.len(), syms.clone(), r).iter().map(|p| p.b).collect() };
+        assert_eq!(cuts(&FlateRules::default()), cuts(&every));
     }
 
     #[test]
