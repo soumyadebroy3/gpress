@@ -595,7 +595,7 @@ fn our_own_object_streams_are_read_back_whatever_max_stream() {
     let pdf = build(&plain, &[], &[]);
     let r = optimize(&pdf, &opt(64));
     smaller(&r, &pdf);
-    assert!(matches!(&r.outcome, Outcome::Smaller(s) if s.objstms == 2), "{:?}", r.outcome);
+    assert!(matches!(&r.outcome, Outcome::Smaller(s) if s.object_streams == 2), "{:?}", r.outcome);
     let why = untouched(&optimize(&r.data, &opt(64)), &r.data);
     assert!(why.contains("object stream past the stream limit"), "{why}");
     assert_eq!(untouched(&optimize(&r.data, &opt(1 << 20)), &r.data), "no saving possible");

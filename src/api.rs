@@ -43,7 +43,7 @@ use crate::pack;
 use crate::off::pack;
 pub use crate::pdf::lossy::{Lossy, LossyRules};
 use crate::pdf::rewrite;
-pub use crate::pdf::rewrite::Dropped;
+pub use crate::pdf::rewrite::{Dropped, Report};
 use crate::pdf::rules::RewriteRules;
 use crate::Feature;
 
@@ -580,37 +580,6 @@ pub enum Outcome {
     Untouched(String),
 }
 
-/// What changed in a normal-PDF optimisation.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Report {
-    pub objects: usize,
-    pub streams: usize,
-    pub streams_reencoded: usize,
-    pub streams_kept: usize,
-    pub object_streams: usize,
-    pub unreachable_objects_dropped: usize,
-    /// JPEG images written again with optimal Huffman tables (the same coefficients).
-    pub jpegs_retabled: usize,
-    /// CCITT fax images written as JBIG2 (the same pixels).
-    pub fax_to_jbig2: usize,
-    /// 1-bit images stored without an image codec written as JBIG2 (the same pixels).
-    pub bilevel_to_jbig2: usize,
-    /// Images of few colours written as Indexed images (the same colours).
-    pub images_indexed: usize,
-    /// Images the lossy step resampled to a lower resolution (see [`Lossy`]).
-    pub images_resampled: usize,
-    /// Photos stored without JPEG that the lossy step wrote as a JPEG.
-    pub images_to_jpeg: usize,
-    /// JPEG photos the lossy step wrote again at a lower quality (not resampled).
-    pub jpegs_rewritten: usize,
-    /// How the file is encrypted, kept exactly as it was (e.g. "R4/AESV2"); empty when it isn't.
-    pub encryption: String,
-    /// Earlier saves dropped, oldest first. A file that keeps earlier saves (incremental updates) is written as its
-    /// newest save alone, and the earlier ones are gone for good. A file where any save is signed, certified,
-    /// PDF/A or PDF/X or has usage rights is left untouched instead.
-    pub history_dropped: Vec<Dropped>,
-}
-
 /// A normal-PDF result.
 #[derive(Clone, Debug)]
 pub struct Optimized {
@@ -696,23 +665,7 @@ fn optimize_until(input: &[u8], opt: &Options, engine: rewrite::Options) -> Resu
     guard("optimize", || {
         let r = rewrite::optimize(input, &engine);
         let outcome = match r.outcome {
-            rewrite::Outcome::Smaller(s) => Outcome::Smaller(Report {
-                objects: s.objects,
-                streams: s.streams,
-                streams_reencoded: s.streams_reencoded,
-                streams_kept: s.streams_kept,
-                object_streams: s.objstms,
-                unreachable_objects_dropped: s.dropped_unreachable,
-                jpegs_retabled: s.jpegs_retabled,
-                fax_to_jbig2: s.fax_to_jbig2,
-                bilevel_to_jbig2: s.bilevel_to_jbig2,
-                images_indexed: s.images_indexed,
-                images_resampled: s.images_resampled,
-                images_to_jpeg: s.images_to_jpeg,
-                jpegs_rewritten: s.jpegs_rewritten,
-                encryption: s.encryption,
-                history_dropped: s.history_dropped,
-            }),
+            rewrite::Outcome::Smaller(report) => Outcome::Smaller(report),
             rewrite::Outcome::Untouched(why) => Outcome::Untouched(why),
             rewrite::Outcome::TimedOut => return Err(Error::TimeBudget(opt.time_budget.unwrap_or_default())),
         };

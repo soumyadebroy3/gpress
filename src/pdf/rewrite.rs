@@ -132,14 +132,15 @@ const TIMED_OUT: &str = "out of time";
 /// lossless output, each longer than the one before. Never a reason a caller sees.
 const LOSSY_TOO_SHORT: &str = "object numbers far apart for the lossy output";
 
-#[derive(Debug, Default, Clone)]
-pub struct Stats {
+/// What changed in a normal-PDF optimisation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
     pub objects: usize,
     pub streams: usize,
     pub streams_reencoded: usize,
     pub streams_kept: usize,
-    pub objstms: usize,
-    pub dropped_unreachable: usize,
+    pub object_streams: usize,
+    pub unreachable_objects_dropped: usize,
     /// JPEG images written again with optimal Huffman tables (the same coefficients).
     pub jpegs_retabled: usize,
     /// CCITT fax images written as JBIG2 (the same pixels).
@@ -148,22 +149,23 @@ pub struct Stats {
     pub bilevel_to_jbig2: usize,
     /// Images of few colours written as Indexed images (the same colours).
     pub images_indexed: usize,
-    /// Images the lossy step resampled to a lower resolution (see `crate::pdf::lossy`).
+    /// Images the lossy step resampled to a lower resolution (see [`Lossy`](crate::Lossy)).
     pub images_resampled: usize,
     /// Photos stored without JPEG that the lossy step wrote as a JPEG.
     pub images_to_jpeg: usize,
     /// JPEG photos the lossy step wrote again at a lower quality (not resampled).
     pub jpegs_rewritten: usize,
-    /// How the file is encrypted (kept exactly as it was), e.g. "R4/AESV2"; empty when it isn't.
+    /// How the file is encrypted, kept exactly as it was (e.g. "R4/AESV2"); empty when it isn't.
     pub encryption: String,
-    /// Earlier saves dropped, oldest first: a file that keeps earlier saves (incremental updates) is written as its
-    /// newest save alone (see `history`), and what the earlier saves held and the newest doesn't is gone.
+    /// Earlier saves dropped, oldest first. A file that keeps earlier saves (incremental updates) is written as its
+    /// newest save alone, and the earlier ones are gone for good. A file where any save is signed, certified,
+    /// PDF/A or PDF/X or has usage rights is left untouched instead.
     pub history_dropped: Vec<Dropped>,
 }
 
 #[derive(Debug)]
 pub enum Outcome {
-    Smaller(Stats),
+    Smaller(Report),
     /// Returned unchanged, with the reason.
     Untouched(String),
     /// The deadline passed before the work was done; the input is returned unchanged.
@@ -1607,7 +1609,7 @@ fn limits(opt: &Options) -> xref::Limits {
     xref::Limits::once(opt.max_stream).by(opt.deadline)
 }
 
-fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
+fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     let doc = xref::open_with(input, limits(opt)).map_err(|e| format!("unreadable: {e:?}"))?;
     // An encrypted file the empty password doesn't open stays as it is. One it opens is read decrypted and
     // written with the same encryption: same dictionary, /ID, file key and permissions.
@@ -1634,10 +1636,10 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
         Err(why) if why == xref::KEEPS => history::dropped(input, opt, &objs)?,
         gated => gated.map(|()| Vec::new())?,
     };
-    let mut stats = Stats {
+    let mut stats = Report {
         history_dropped,
         objects: objs.len(),
-        dropped_unreachable: doc
+        unreachable_objects_dropped: doc
             .entries
             .values()
             .filter(|e| !matches!(e, Entry::Free))
@@ -1842,7 +1844,7 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
         let sn = next_num;
         next_num += 1;
         direct.insert(sn, (0, objstm_body(crypt, sn, (chunk.len(), *first), z, hex)?));
-        stats.objstms += 1;
+        stats.object_streams += 1;
     }
     // The encryption dictionary and its objects as they were: never encrypted, never in an object stream.
     if let Some(c) = crypt {
@@ -2895,7 +2897,7 @@ mod effort_tests {
         }
         input.extend_from_slice(format!("trailer\n<< /Size 54 /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n").as_bytes());
         let out = optimize(&input, &Options::effort(0));
-        assert!(matches!(&out.outcome, Outcome::Smaller(s) if s.objstms > 0), "{:?}", out.outcome);
+        assert!(matches!(&out.outcome, Outcome::Smaller(s) if s.object_streams > 0), "{:?}", out.outcome);
         let doc = xref::open(&out.data).unwrap();
         assert_eq!(load_reachable(&doc).unwrap().len(), 53);
         let s = doc.objstm_stats();
