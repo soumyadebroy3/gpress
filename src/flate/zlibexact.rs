@@ -601,8 +601,6 @@ fn build_tree(
     Tree { len, code: codes, max_code }
 }
 
-const BL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-
 /// zlib's run-length scan of a tree's lengths (counts for the bit-length tree, or the codes to send).
 fn scan_tree(len: &[u16], max_code: isize, mut emit: impl FnMut(u16, u16)) {
     // emit(symbol, repeat count for 16/17/18 or 0)
@@ -669,7 +667,7 @@ fn flush_block(w: &mut BitWriter, t: &Tally, block: &[u8], stored_len: usize, la
     let mut dummy = 0u64;
     let blt = build_tree(&bl_freq, &bl_extra, None, 7, &mut opt, &mut dummy);
     let mut max_blindex = 18;
-    while max_blindex >= 3 && blt.len[BL_ORDER[max_blindex]] == 0 {
+    while max_blindex >= 3 && blt.len[CL_ORDER[max_blindex]] == 0 {
         max_blindex -= 1;
     }
     opt = opt.wrapping_add(3 * (max_blindex as u64 + 1) + 5 + 5 + 4);
@@ -688,11 +686,10 @@ fn flush_block(w: &mut BitWriter, t: &Tally, block: &[u8], stored_len: usize, la
         w.put_bytes(block);
     } else if static_lenb == opt_lenb {
         w.put((1 << 1) | last as u32, 3);
-        let fl = fixed_litlen_lengths();
-        let fcodes = super::huffman::canonical_codes(&fl);
+        let fcodes = super::huffman::canonical_codes(&fixed_ll);
         let fd = fixed_dist_lengths();
         let dcodes = super::huffman::canonical_codes(&fd);
-        let fl16: Vec<u16> = fl.iter().map(|&x| x as u16).collect();
+        let fl16: Vec<u16> = fixed_ll.iter().map(|&x| x as u16).collect();
         let fd16: Vec<u16> = fd.iter().map(|&x| x as u16).collect();
         compress_block(w, t, &fcodes, &fl16, &dcodes, &fd16);
     } else {
@@ -703,7 +700,7 @@ fn flush_block(w: &mut BitWriter, t: &Tally, block: &[u8], stored_len: usize, la
         w.put((dcodes - 1) as u32, 5);
         w.put((max_blindex + 1 - 4) as u32, 4);
         for rank in 0..=max_blindex {
-            w.put(blt.len[BL_ORDER[rank]] as u32, 3);
+            w.put(blt.len[CL_ORDER[rank]] as u32, 3);
         }
         for tree in [&lt, &dt] {
             scan_tree(&tree.len, tree.max_code, |s, c| {
