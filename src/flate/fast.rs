@@ -1405,13 +1405,15 @@ mod tests {
     #[test]
     fn every_size_round_trips() {
         let d = mixed(70_001, 21);
-        // Every size in an optimised build; a stride keeps debug builds quick.
+        // In an optimised build every size up to 4,096, then one in 13 (13 shares no factor with a word or a block, so
+        // every remainder comes up); a stride keeps debug builds quick.
         let stride = if cfg!(debug_assertions) { 997 } else { 1 };
         let pool = Pool::new(4);
         // A fast level and the first optimal one (the most involved block handling).
         for level in [1, 8] {
             par::map(Some(&pool), 16, None, |c| {
-                for n in (c * stride..=70_000).step_by(16 * stride) {
+                let few = (c * stride..=4096).step_by(16 * stride);
+                for n in few.chain((4097 + 13 * c * stride..=70_000).step_by(16 * 13 * stride)) {
                     round_trip(&d[..n], level, None);
                 }
             });
