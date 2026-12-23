@@ -24,6 +24,7 @@
 
 use super::bits::BitWriter;
 use super::inflate::first_block_symbols;
+use super::matcher::common;
 use super::tables::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +61,8 @@ fn config(level: u8) -> Config {
 
 const MIN_LOOKAHEAD: usize = MAX_MATCH + MIN_MATCH + 1;
 const TOO_FAR: usize = 4096;
-const NIL: usize = usize::MAX;
+/// No position: window index 0 doubles as this in zlib.
+const NIL: usize = 0;
 
 /// Symbols of one block: (dist, len_or_lit). dist 0 = literal.
 struct Tally {
@@ -103,7 +105,6 @@ struct State<'a> {
     cfg: Config,
     w_size: usize,
     max_dist: usize,
-    hash_bits: u32,
     hash_mask: usize,
     hash_shift: u32,
     head: Vec<usize>,
@@ -140,18 +141,13 @@ impl<'a> State<'a> {
     fn update_hash(&mut self, c: u8) {
         self.ins_h = ((self.ins_h << self.hash_shift) ^ c as usize) & self.hash_mask;
     }
-    #[inline]
-    fn valid(&self, pos: usize) -> bool {
-        // Window index 0 doubles as "no position" in zlib.
-        pos != NIL && pos > self.base
-    }
     /// INSERT_STRING: returns the previous head.
     #[inline]
     fn insert(&mut self, s: usize) -> usize {
         let c = self.byte(s + MIN_MATCH - 1);
         self.update_hash(c);
         let h = self.head[self.ins_h];
-        let h = if self.valid(h) { h } else { NIL };
+        let h = if h > self.base { h } else { NIL };
         self.prev[s & (self.w_size - 1)] = h;
         self.head[self.ins_h] = s;
         h
@@ -200,8 +196,12 @@ impl<'a> State<'a> {
             {
                 // Bytes 0, 1 match; byte 2 matches by the hash; compare from 3 up to 258.
                 let mut len = 3;
-                while len < MAX_MATCH && self.byte(scan + len) == self.byte(m + len) {
-                    len += 1;
+                if scan + MAX_MATCH <= self.d.len() {
+                    len = common(self.d, m, scan, len, MAX_MATCH);
+                } else {
+                    while len < MAX_MATCH && self.byte(scan + len) == self.byte(m + len) {
+                        len += 1;
+                    }
                 }
                 if len > best {
                     self.match_start = cur;
@@ -214,11 +214,9 @@ impl<'a> State<'a> {
                 }
             }
             cur = self.prev[cur & (self.w_size - 1)];
-            if cur == NIL || !(cur > limit) || !self.valid(cur) {
-                break;
-            }
             chain -= 1;
-            if chain == 0 {
+            // `limit` is never below `base`, so this stops at `NIL` too.
+            if cur <= limit || chain == 0 {
                 break;
             }
         }
@@ -265,7 +263,6 @@ fn run_zlib(d: &[u8], p: Params, target: Option<&[u8]>) -> Option<Vec<u8>> {
         cfg: config(p.level),
         w_size,
         max_dist: w_size - MIN_LOOKAHEAD,
-        hash_bits,
         hash_mask: (1 << hash_bits) - 1,
         hash_shift: hash_bits.div_ceil(MIN_MATCH as u32),
         head: vec![NIL; 1 << hash_bits],
@@ -285,7 +282,6 @@ fn run_zlib(d: &[u8], p: Params, target: Option<&[u8]>) -> Option<Vec<u8>> {
         checked: 0,
         differs: false,
     };
-    let _ = s.hash_bits;
     let mut t = Tally::new((1usize << (p.mem_level + 6)) - 1);
     if s.cfg.fast {
         run_fast(&mut s, &mut t);
@@ -425,9 +421,7 @@ fn run_slow(s: &mut State, t: &mut Tally) {
 // ---------------------------------------------------------------- zlib's trees
 
 struct Tree {
-    freq: Vec<u32>,
     len: Vec<u16>,
-    dad: Vec<u16>,
     code: Vec<u16>,
     max_code: isize,
 }
@@ -589,10 +583,7 @@ fn build_tree(
         next[bits] = code;
     }
     let mut codes = vec![0u16; elems];
-    for n in 0..=max_code.max(-1) as usize {
-        if max_code < 0 {
-            break;
-        }
+    for n in 0..=max_code as usize {
         let l = len[n];
         if l == 0 {
             continue;
@@ -600,8 +591,8 @@ fn build_tree(
         codes[n] = super::huffman::reverse_bits(next[l as usize], l as u32);
         next[l as usize] += 1;
     }
-    let lens: Vec<u16> = len[..elems].to_vec();
-    Tree { freq: freq[..elems].to_vec(), len: lens, dad: Vec::new(), code: codes, max_code }
+    len.truncate(elems);
+    Tree { len, code: codes, max_code }
 }
 
 const BL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
@@ -722,7 +713,6 @@ fn flush_block(w: &mut BitWriter, t: &Tally, block: &[u8], stored_len: usize, la
         }
         compress_block(w, t, &lt.code, &lt.len, &dt.code, &dt.len);
     }
-    let _ = (&lt.freq, &dt.freq, &lt.dad);
 }
 
 fn compress_block(w: &mut BitWriter, t: &Tally, lc: &[u16], ll: &[u16], dc: &[u16], dl: &[u16]) {
