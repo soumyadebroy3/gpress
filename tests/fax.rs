@@ -210,7 +210,7 @@ fn anything_uncertain_stays_ccitt() {
 
 /// What normal-PDF output does with the image of a PDF made by `pdf` (object 4), in words.
 fn explain(d: &[u8]) -> String {
-    let id = |o: &Obj| Some(o.clone());
+    let id = |_| None;
     gpress::fax::pdf::explain(&image_stream(d), &id)
 }
 
@@ -441,7 +441,7 @@ fn archive_reads_eols_that_end_on_a_byte_boundary() {
 #[test]
 fn self_check_compares_fax_and_jbig2_by_pixels() {
     let img = page(600, 400);
-    let id = |o: &Obj| Some(o.clone());
+    let id = |_| None;
     for black_is_1 in [false, true] {
         let parms = if black_is_1 { "/BlackIs1 true" } else { "" };
         let a = image_stream(&fax_pdf(&img, Scheme::G4, "/ColorSpace /DeviceGray", parms));

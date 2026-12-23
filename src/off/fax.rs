@@ -2,18 +2,15 @@
 //! `Options::jbig2` off), and the archive stores fax streams as they are.
 
 pub mod pdf {
-    use crate::pdf::object::{Dict, Obj, Stream};
-
-    /// Follows a reference with the document's objects.
-    pub type Resolve<'a> = &'a dyn Fn(&Obj) -> Option<Obj>;
+    use crate::pdf::object::{Dict, Lookup, Stream};
 
     /// Never a JBIG2 stream.
-    pub fn jbig2_candidate(_s: &Stream, _resolve: Resolve, _min_saving: u64) -> Option<(Dict, Vec<u8>)> {
+    pub fn jbig2_candidate(_s: &Stream, _resolve: Lookup, _min_saving: u64) -> Option<(Dict, Vec<u8>)> {
         None
     }
 
     /// For the self-check: no image is ever written as JBIG2, so none is taken for the same as another.
-    pub fn same_image(_a: &Stream, _b: &Stream, _resolve: Resolve) -> bool {
+    pub fn same_image(_a: &Stream, _b: &Stream, _resolve: Lookup) -> bool {
         false
     }
 

@@ -19,6 +19,9 @@ pub enum Obj {
     Stream(Box<Stream>),
 }
 
+/// Finds a document's object by its number (None: there is no such object).
+pub type Lookup<'a> = &'a dyn Fn(u32) -> Option<&'a Obj>;
+
 /// A dictionary, keys in their original order.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Dict(pub Vec<(Vec<u8>, Obj)>);
@@ -60,6 +63,14 @@ impl Dict {
 }
 
 impl Obj {
+    /// The object a reference names, followed once; any other object is itself. Nothing is copied: thousands of
+    /// images may share one large colour space.
+    pub fn follow<'r, 'o: 'r>(&'r self, look: Lookup<'o>) -> Option<&'r Obj> {
+        match self {
+            Obj::Ref(n, _) => look(*n),
+            o => Some(o),
+        }
+    }
     pub fn as_dict(&self) -> Option<&Dict> {
         match self {
             Obj::Dict(d) => Some(d),

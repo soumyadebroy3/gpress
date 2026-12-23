@@ -88,6 +88,12 @@ DEFAULTS = {
         'objstm_held_pad_mib': 6,  # a file this large has a budget past what may be held: the held cap is what stops it
         'objstm_many_streams': 160, 'objstm_many_mib': 60, 'objstm_alias_entries': 100, 'objstm_alias_mib': 8,
         'objstm_nested_streams': 128_000,
+        # What reading takes: one-number arrays in an object stream; streams each holding the next one; one
+        # cross-reference stream named by every section; saves nothing links, each with a chain of such streams; one
+        # object that every image, or every fax stream, refers to.
+        'items_mib': 60, 'nested_streams': 8000, 'xref_sections': 1000, 'xref_mib': 26,
+        'unlinked_saves': 62, 'unlinked_sections': 15,
+        'sharing_images': 3000, 'shared_names': 300_000, 'sharing_faxes': 2000, 'shared_keys': 200_000,
     },
     'fuzz': {
         'seconds': 600, 'mem_mib': 512, 'seeds': 40, 'max_seed_bytes': 1_500_000, 'archive_seeds': 12,
@@ -574,6 +580,28 @@ def hostile_pdfs(cfg, dst):
         f'{k} object stream entries taking turns between two offsets, half of them at an array of {mib} MiB')
     k = p['objstm_nested_streams']
     add('objstm_nested.pdf', objstm_nested(k), f'{k:,} object streams, each holding the next one whole in its stored bytes')
+    data, n, first = objstm_data([(1000, 0, b'[')], p['items_mib'], fill=b'[0]', tail=b']')
+    add('small_arrays.pdf', objstm_pdf([(5, data, n, first)], [(1000, 5, 0)], [1000]),
+        f"object stream of {p['items_mib']} MiB: one array of [0] arrays")
+    k = p['nested_streams']
+    add('nested_streams.pdf', nested_streams(k), f'{k:,} streams, each holding the next one whole in its bytes')
+    k, mib = p['xref_sections'], p['xref_mib']
+    add('xrefstm_shared.pdf', xrefstm_shared(k, mib),
+        f'{k:,} cross-reference sections naming the white space before one stream that decodes to {mib} MiB')
+    k, n = p['unlinked_saves'], p['unlinked_sections']
+    add('unlinked_saves.pdf', unlinked_saves(k, n, mib),
+        f'{k} saves nothing links, each with {n} cross-reference streams decoding to {mib} MiB')
+    k, n = p['sharing_images'], p['shared_names']
+    names = b"[/DeviceN [" + b"".join(b"/N%d" % i for i in range(n)) + b"] /DeviceRGB 6 0 R]"
+    add('shared_colour_space.pdf', sharing(k, names, b"/Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace 5 0 R",
+                                           b"/FlateDecode", lambda i: zlib.compress((b"%05d" % i) * 13)),
+        f'{k:,} images over one colour space of {n:,} names')
+    k, n = p['sharing_faxes'], p['shared_keys']
+    parms = b"<< /K -1 /Columns 1728 " + b"".join(b"/K%x 0" % i for i in range(n)) + b" >>"
+    rnd = random.Random(5)
+    add('shared_fax_parms.pdf', sharing(k, parms, b"/Width 1728 /Height 4 /BitsPerComponent 1 /DecodeParms 5 0 R",
+                                        b"/CCITTFaxDecode", lambda i: rnd.randbytes(80)),
+        f'{k:,} fax streams with one dictionary of {n:,} parameters')
     return cases
 
 
@@ -778,6 +806,89 @@ def objstm_nested(k):
         data, n, first = objstm_data([(10 + k + i, 0, b"<< >>")], 0)
         stms.append((10 + i, data, n, first))
     return objstm_pdf(stms, [(10 + k + i, 10 + i, 0) for i in range(k)], range(10 + k, 10 + 2 * k), nested=True)
+
+
+def nested_streams(k):
+    """A page and `k` streams the catalog refers to, each holding the next one, header included, in its bytes."""
+    head, tail = b"%d 0 obj\n<< /Length %d >>\nstream\n", b"\nendstream\nendobj\n"
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R /C [" + b" ".join(b"%d 0 R" % (4 + i) for i in range(k)) + b"] >>",
+            2: PAGES, 3: PAGE}
+    heads, inside = [], 0
+    for i in range(k - 1, -1, -1):
+        heads.append(head % (4 + i, inside))
+        inside += len(heads[-1]) + len(tail)
+    out, at = bytearray(b'%PDF-1.7\n'), [0]
+    for n, b in objs.items():
+        at.append(len(out))
+        out += b"%d 0 obj\n" % n + b + b"\nendobj\n"
+    for h in reversed(heads):
+        at.append(len(out))
+        out += h
+    out += tail * k
+    xa = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % len(at) + b"".join(b"%010d 00000 n \n" % a for a in at[1:])
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(at), xa)
+    return bytes(out)
+
+
+def page_only():
+    """The start of a file with a catalog, the pages and a page, and where the three are."""
+    out, at = bytearray(b'%PDF-1.7\n'), []
+    for n, b in enumerate((b"<< /Type /Catalog /Pages 2 0 R >>", PAGES, PAGE), 1):
+        at.append(len(out))
+        out += b"%d 0 obj\n" % n + b + b"\nendobj\n"
+    return out, at
+
+
+def xref_bomb(data, extra=b""):
+    """A cross-reference stream of one row over `data`, zeros behind two Flate stages."""
+    return stream_obj(data, filters=b"[/FlateDecode /FlateDecode]",
+                      extra=b"/Type /XRef /Size 5 /Index [0 1] /W [8 8 8] /Root 1 0 R " + extra)
+
+
+def xrefstm_shared(k, mib):
+    """A chain of `k` empty cross-reference tables whose /XRefStm entries name one stream, each at another byte of the
+    white space before it."""
+    out, at = page_only()
+    out += b" " * k
+    stm = len(out)
+    out += b"4 0 obj\n" + xref_bomb(zlib.compress(zeros_deflated(mib * MIB), 9)) + b"\nendobj\n"
+    prev = len(out)
+    out += b"xref\n0 4\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % a for a in at)
+    out += b"trailer\n<< /Size 5 /Root 1 0 R >>\n"
+    for i in range(k - 1):
+        here = len(out)
+        out += b"xref\n0 0\ntrailer\n<< /Size 5 /Root 1 0 R /XRefStm %d /Prev %d >>\n" % (stm - i, prev)
+        prev = here
+    out += b"startxref\n%d\n%%%%EOF\n" % prev
+    return bytes(out)
+
+
+def unlinked_saves(k, n, mib):
+    """`k` saves that no other save names, each a chain of `n` cross-reference streams decoding to `mib` MiB, then one
+    of a plain cross-reference stream alone."""
+    out, at = page_only()
+    data = zlib.compress(zeros_deflated(mib * MIB), 9)
+    rows = b"".join(b"\1" + a.to_bytes(8, 'big') + b"\0" for a in at)
+    for bombs in [n] * k + [0]:
+        x = len(out)
+        out += b"4 0 obj\n" + stream_obj(rows, extra=b"/Type /XRef /Size 5 /Index [1 3] /W [1 8 1] /Root 1 0 R ") + b"\nendobj\n"
+        for _ in range(bombs):
+            prev, x = x, len(out)
+            out += b"4 0 obj\n" + xref_bomb(data, b"/Prev %d " % prev) + b"\nendobj\n"
+        out += b"startxref\n%d\n%%%%EOF\n" % x
+    return bytes(out)
+
+
+def sharing(k, shared, entries, filters, data):
+    """A page of `k` images with `entries` that refer to object 5, `shared`; image i's bytes are `data(i)`."""
+    names = b" ".join(b"/I%d %d 0 R" % (i, 10 + i) for i in range(k))
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: PAGES, 5: shared,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << " + names + b" >> >> >>",
+            6: b"<< /FunctionType 2 /Domain [0 1] /N 1 >>"}
+    for i in range(k):
+        objs[10 + i] = stream_obj(data(i), filters=filters, extra=b"/Type /XObject /Subtype /Image " + entries)
+    return make_pdf(objs)
 
 
 def million_objects(n):

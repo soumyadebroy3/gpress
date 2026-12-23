@@ -624,16 +624,14 @@ fn main() {
             let data =
                 std::fs::read(pos.get(1).unwrap_or_else(|| die("need FILE"))).unwrap_or_else(|e| die(&e.to_string()));
             let doc = gpress::pdf::xref::open(&data).unwrap_or_else(|e| die(&format!("unreadable: {e:?}")));
-            for &n in doc.entries.keys() {
-                if let Ok((_, gpress::pdf::object::Obj::Stream(s))) = doc.load(n) {
+            let load = |&n: &u32| doc.load(n).ok().map(|x| (n, x.1));
+            let objs: std::collections::BTreeMap<u32, _> = doc.entries.keys().filter_map(load).collect();
+            for (n, o) in &objs {
+                if let gpress::pdf::object::Obj::Stream(s) = o {
                     let fax = gpress::pdf::filters::chain(&s.dict)
                         .is_some_and(|c| c.iter().any(|st| st.name == b"CCITTFaxDecode"));
                     if fax {
-                        let resolve = |o: &gpress::pdf::object::Obj| match o {
-                            gpress::pdf::object::Obj::Ref(r, _) => doc.load(*r).ok().map(|x| x.1),
-                            x => Some(x.clone()),
-                        };
-                        println!("{n}\t{}", gpress::fax::pdf::explain(&s, &resolve));
+                        println!("{n}\t{}", gpress::fax::pdf::explain(s, &|r| objs.get(&r)));
                     }
                 }
             }

@@ -57,7 +57,9 @@ fn stream_data(d: &[u8], num: u32) -> (usize, usize) {
         Some(&xref::Entry::Offset(off, _)) => off,
         e => panic!("{e:?}"),
     };
-    let (_, _, o, _) = gpress::pdf::parse::parse_indirect(d, off, &|l| l.as_int().map(|i| i as usize)).unwrap();
+    let room = std::cell::Cell::new(u64::MAX);
+    let len = |l: &Obj| l.as_int().map(|i| i as usize);
+    let (_, _, o, _) = gpress::pdf::parse::parse_indirect(d, off, &len, &room).unwrap();
     let len = match o {
         Obj::Stream(s) => s.data.len(),
         _ => panic!("object {num} is not a stream"),

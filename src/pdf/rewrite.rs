@@ -200,7 +200,8 @@ pub fn optimize(input: &[u8], opt: &Options) -> Optimized {
                 Optimized { data: input.to_vec(), outcome: Outcome::Untouched("no saving possible".into()) }
             }
         }
-        Err(reason) if reason == TIMED_OUT => Optimized { data: input.to_vec(), outcome: Outcome::TimedOut },
+        // Whatever the reason: what could not be read once the time was up may be fine.
+        Err(_) if opt.deadline.passed() => Optimized { data: input.to_vec(), outcome: Outcome::TimedOut },
         Err(reason) => Optimized { data: input.to_vec(), outcome: Outcome::Untouched(reason) },
     }
 }
@@ -517,12 +518,7 @@ fn set_chain(dict: &mut Dict, stages: &[Stage]) {
 /// The best encoding of one stream: (new dict, new data, what changed), or None to keep it exactly as it is.
 /// With a new encoding, `content` gets the stream's content (see `content_of`) when it can be had from the
 /// decoding done here, so the stream is not decoded again to check the new data or its size.
-fn reencode(
-    s: &Stream,
-    opt: &Options,
-    resolve: &dyn Fn(&Obj) -> Option<Obj>,
-    content: &mut Option<Content>,
-) -> Option<Reencoded> {
+fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Content>) -> Option<Reencoded> {
     if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.has(b"F") {
         return None; // XMP stays readable by other tools; external file streams are left alone
     }
@@ -797,7 +793,7 @@ fn exact_form(
     s: &Stream,
     px: &[u8],
     opt: &Options,
-    resolve: &dyn Fn(&Obj) -> Option<Obj>,
+    resolve: Lookup,
     other: (usize, &Dict),
     cut: usize,
 ) -> Option<Reencoded> {
@@ -856,7 +852,7 @@ fn samples<'a>(
     s: &Stream,
     data: &'a [u8],
     carried: Option<&Dict>,
-    resolve: &dyn Fn(&Obj) -> Option<Obj>,
+    resolve: Lookup,
     rules: &RewriteRules,
 ) -> Option<(images::Geometry, Cow<'a, [u8]>)> {
     let g = images::geometry(&s.dict, resolve)?;
@@ -906,7 +902,7 @@ fn repredict_fast(
     data: &[u8],
     carried: Option<&Dict>,
     opt: &Options,
-    resolve: &dyn Fn(&Obj) -> Option<Obj>,
+    resolve: Lookup,
     plain: usize,
 ) -> Option<(Dict, Vec<u8>)> {
     let rules = &*opt.rewrite_rules;
@@ -961,13 +957,7 @@ struct Ranked {
 
 /// Ranks the image's samples with each PNG predictor candidate (or none) by their size with the quick settings,
 /// before anything is encoded in full. None: not an image the search takes, or out of time.
-fn rank(
-    s: &Stream,
-    data: &[u8],
-    carried: Option<&Dict>,
-    opt: &Options,
-    resolve: &dyn Fn(&Obj) -> Option<Obj>,
-) -> Option<Ranked> {
+fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve: Lookup) -> Option<Ranked> {
     let rules = &*opt.rewrite_rules;
     let (g, px) = samples(s, data, carried, resolve, rules)?;
     let (row, bpp) = (g.row(), g.bpp());
@@ -1062,7 +1052,7 @@ fn repredict(
     flate_len: Option<usize>,
     carried: Option<&Dict>,
     opt: &Options,
-    resolve: &dyn Fn(&Obj) -> Option<Obj>,
+    resolve: Lookup,
 ) -> Option<(Dict, Vec<u8>)> {
     let (g, px) = samples(s, data, carried, resolve, &opt.rewrite_rules)?;
     let parms = winner.map(|_| png_parms(&g));
@@ -1148,7 +1138,7 @@ pub(super) fn sample_bands(
 /// colours need. Readers differ on such images (one pads them, another leaves them out), and other filters
 /// can change what a reader does, so they are kept exactly as they are. Unknown: not known to be short.
 /// `content`: the stream's content (see `content_of`) when it is known already.
-fn short_image(s: &Stream, resolve: &dyn Fn(&Obj) -> Option<Obj>, content: Option<&Content>) -> bool {
+fn short_image(s: &Stream, resolve: Lookup, content: Option<&Content>) -> bool {
     let Some(g) = images::geometry(&s.dict, resolve) else { return false };
     let Some(h) = s.dict.get(b"Height").and_then(|x| x.as_int()) else { return false };
     let decoded;
@@ -1495,25 +1485,14 @@ struct Job<'a> {
     /// while planning.
     palette: bool,
     /// The only objects it may look up (see `job_refs`).
-    refs: Vec<(u32, Looked<'a>)>,
+    refs: Vec<(u32, &'a Obj)>,
 }
 
-/// An object a job may look up; of a stream, only its dictionary.
-enum Looked<'a> {
-    Obj(&'a Obj),
-    Dict(&'a Dict),
-}
-
-impl Job<'_> {
-    /// What the object table gives for `o`: a reference followed once, anything else as it is. Only the
-    /// objects in `refs` are there, as if every other were missing; a stream comes with its dictionary and no
-    /// data.
-    fn resolve(&self, o: &Obj) -> Option<Obj> {
-        let Obj::Ref(n, _) = o else { return Some(o.clone()) };
-        self.refs.iter().find(|r| r.0 == *n).map(|(_, l)| match l {
-            Looked::Obj(o) => (*o).clone(),
-            Looked::Dict(d) => Obj::Stream(Box::new(Stream { dict: (*d).clone(), data: Vec::new() })),
-        })
+impl<'a> Job<'a> {
+    /// What the object table has under number `n`. Only the objects in `refs` are there, as if every other were
+    /// missing.
+    fn look(&self, n: u32) -> Option<&'a Obj> {
+        self.refs.iter().find(|r| r.0 == n).map(|r| r.1)
     }
 }
 
@@ -1521,13 +1500,13 @@ impl Job<'_> {
 /// Width and Height through them, `images::components` the colour space), and when the colour space, direct
 /// or looked up, is an array, what its element 1 refers to (an ICC profile, whose /N it reads). A reference
 /// to a missing object is left out, so the job finds it missing too.
-fn job_refs<'a>(d: &'a Dict, objs: &'a BTreeMap<u32, (u16, Obj)>) -> Vec<(u32, Looked<'a>)> {
-    let mut refs: Vec<(u32, Looked<'a>)> = Vec::new();
+fn job_refs<'a>(d: &'a Dict, objs: &'a BTreeMap<u32, (u16, Obj)>) -> Vec<(u32, &'a Obj)> {
+    let mut refs: Vec<(u32, &'a Obj)> = Vec::new();
     let mut look = |o: &'a Obj| -> Option<&'a Obj> {
         let Obj::Ref(n, _) = o else { return Some(o) };
         let (_, t) = objs.get(n)?;
         if !refs.iter().any(|r| r.0 == *n) {
-            refs.push((*n, if let Obj::Stream(s) = t { Looked::Dict(&s.dict) } else { Looked::Obj(t) }));
+            refs.push((*n, t));
         }
         Some(t)
     };
@@ -1599,7 +1578,7 @@ fn run_job(
         return (None, None);
     }
     let (n, s) = (job.n, job.s);
-    let resolve = |o: &Obj| job.resolve(o);
+    let resolve = |n: u32| job.look(n);
     let t = clock::now();
     let mut content = None;
     let r = job.settings.as_ref().and_then(|o| {
@@ -1640,9 +1619,13 @@ fn run_job(
     (r, proof)
 }
 
+/// How the input is read: each object once, within max_stream (see `xref::Limits::once`) and the deadline.
+fn limits(opt: &Options) -> xref::Limits {
+    xref::Limits::once(opt.max_stream).by(opt.deadline)
+}
+
 fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
-    // Object streams are read once each, within max_stream (see `xref::Limits::once`).
-    let doc = xref::open_with(input, xref::Limits::once(opt.max_stream)).map_err(|e| format!("unreadable: {e:?}"))?;
+    let doc = xref::open_with(input, limits(opt)).map_err(|e| format!("unreadable: {e:?}"))?;
     // An encrypted file the empty password doesn't open stays as it is. One it opens is read decrypted and
     // written with the same encryption: same dictionary, /ID, file key and permissions.
     if let Some(Err(why)) = &doc.crypt {
@@ -2259,13 +2242,9 @@ fn self_check(
                 // Different bytes are fine for a JPEG with other Huffman tables (the same coded symbols), for
                 // a CCITT image written as JBIG2 and for a 1-bit image under general filters written as JBIG2
                 // (the same pixels).
-                let resolve = |o: &Obj| match o {
-                    Obj::Ref(r, _) => objs.get(r).map(|x| x.1.clone()),
-                    x => Some(x.clone()),
-                };
                 if c1 != c2
                     && !same_jpeg(&c1, &c2)
-                    && !crate::fax::pdf::same_image(s1, s2, &resolve)
+                    && !crate::fax::pdf::same_image(s1, s2, &|r| objs.get(&r).map(|x| &x.1))
                     && !(c1.1.is_empty() && plain_encoding(&s1.dict) && crate::fax::pdf::same_bits(s1, &c1.0, s2))
                 {
                     return Some(Err(format!("self-check: content of stream {n} differs")));
@@ -2469,7 +2448,7 @@ mod effort_tests {
 
     #[test]
     fn below_20_a_stream_that_will_not_shrink_is_kept_as_it_is() {
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let text: Vec<u8> = (0..40_000u32).map(|i| format!("{} {} l ", i % 97, i % 13).into_bytes()[0]).collect();
         let mut d = Dict::default();
         d.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
@@ -2604,7 +2583,7 @@ mod effort_tests {
         // budget (4 MiB here) as it did when it was decoded only to fail: at effort 50, 1.5 MB of text after it
         // no longer fits, 0.9 MB does. Below 20 (the fast path) a stream that does not decode takes nothing
         // from the budget, and at 100 there is none.
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let mut r = 9u64;
         let noise: Vec<u8> = (0..3 << 20)
             .map(|_| {
@@ -2651,7 +2630,7 @@ mod effort_tests {
         // The ranking filters and encodes the whole image once for each candidate at effort 100. Once the deadline
         // has passed it does neither, for plain samples and for samples stored with a predictor; the rewrite is
         // given up afterwards. The size to beat is one that a stored stream beats, so None says nothing was ranked.
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let px: Vec<u8> = (0..256 * 256).map(|i| ((i % 256) * 3 + (i / 256) * 5) as u8).collect();
         let mut s = flate_stream(&px, &[]);
         for (k, v) in [(&b"Width"[..], 256), (b"Height", 256), (b"BitsPerComponent", 8)] {
@@ -2672,7 +2651,7 @@ mod effort_tests {
 
     #[test]
     fn a_predictor_is_kept_only_when_it_saves_more_than_its_parameters() {
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let image = |w: usize, h: usize, cs: &[u8], px: Vec<u8>| {
             let mut d = Dict::default();
             d.set(b"Subtype", Obj::Name(b"Image".to_vec()));
@@ -2884,7 +2863,7 @@ mod effort_tests {
         flate_len: usize,
         carried: Option<&Dict>,
         opt: &Options,
-        resolve: &dyn Fn(&Obj) -> Option<Obj>,
+        resolve: Lookup,
     ) -> Option<(Dict, Vec<u8>)> {
         let r = rank(s, data, carried, opt, resolve)?;
         repredict(s, data, r.winner, Some(flate_len), carried, opt, resolve)
@@ -2898,7 +2877,7 @@ mod effort_tests {
         flate_len: usize,
         carried: Option<&Dict>,
         opt: &Options,
-        resolve: &dyn Fn(&Obj) -> Option<Obj>,
+        resolve: Lookup,
     ) -> Option<(Dict, Vec<u8>)> {
         let rules = RewriteRules::default();
         let (g, px) = samples(s, data, carried, resolve, &rules)?;
@@ -2978,7 +2957,7 @@ mod effort_tests {
     #[test]
     fn repredict_matches_the_one_by_one_loop() {
         let rules = RewriteRules::default();
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let mut r = 0x2545_F491_4F6C_DD1Du64;
         let mut next = move || {
             r ^= r << 13;
@@ -3076,7 +3055,7 @@ mod effort_tests {
     fn ranking_keeps_nothing_in_the_store() {
         // The candidates are ranked on the file's pool without its store: only the winner's encode goes
         // through the store. (Kept, a ranking encode with the same settings would answer the winner's.)
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let mut d = Dict::default();
         d.set(b"Subtype", Obj::Name(b"Image".to_vec()));
         d.set(b"Width", Obj::Int(128));
@@ -3102,7 +3081,7 @@ mod effort_tests {
         // A smooth grey image stored without a predictor: Up beats it by far in the ranking. From `full_from` on
         // only Up's bytes get the full encode, unless `stored_rank_margin` is 101; the stream comes out the same.
         // Below `full_from` both get it whatever the rule says.
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let px: Vec<u8> = (0..128 * 128).map(|i| (i % 128 + i / 128 * 2) as u8).collect();
         let mut s = flate_stream(&px, &[]);
         for (k, v) in [(&b"Width"[..], 128), (b"Height", 128), (b"BitsPerComponent", 8)] {
@@ -3150,7 +3129,7 @@ mod effort_tests {
     fn the_stored_form_loses_only_by_more_than_the_margin_and_never_as_the_winner() {
         // A noisy gradient stored plainly loses the ranking to a predictor by less than double: it loses at
         // margin 0, not at 100, and not at any margin above one where it does not lose.
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let mut x = 1u32;
         let px: Vec<u8> = (0..128 * 128u32)
             .map(|i| {
@@ -3614,7 +3593,7 @@ pub(super) mod check_tests {
             ),
             (image.into(), px.clone(), false),
         ];
-        let resolve = |o: &Obj| Some(o.clone());
+        let resolve = |_: u32| None;
         let mut decoded = 0;
         for (dict, data, kept) in cases {
             let dict = match super::super::parse::Lexer::new(format!("<< {dict} >>").as_bytes(), 0).parse_obj() {
@@ -3964,11 +3943,8 @@ pub(super) mod job_tests {
         out
     }
 
-    fn table_resolve(objs: &BTreeMap<u32, (u16, Obj)>, o: &Obj) -> Option<Obj> {
-        match o {
-            Obj::Ref(n, _) => objs.get(n).map(|x| x.1.clone()),
-            x => Some(x.clone()),
-        }
+    fn table_look(objs: &BTreeMap<u32, (u16, Obj)>, n: u32) -> Option<&Obj> {
+        objs.get(&n).map(|x| &x.1)
     }
 
     #[test]
@@ -3979,11 +3955,9 @@ pub(super) mod job_tests {
                 let Obj::Stream(s) = o else { continue };
                 let refs: BTreeSet<u32> = job_refs(&s.dict, &objs).iter().map(|r| r.0).collect();
                 let asked = RefCell::new(BTreeSet::new());
-                let recording = |o: &Obj| {
-                    if let Obj::Ref(r, _) = o {
-                        asked.borrow_mut().insert(*r);
-                    }
-                    table_resolve(&objs, o)
+                let recording = |n: u32| {
+                    asked.borrow_mut().insert(n);
+                    table_look(&objs, n)
                 };
                 // The quick settings (at 15 as the bridge gives them), and the fast encoder at 0 and 15.
                 let quick = |e: u8| Options { flate: flate::Options::quick(), ..Options::effort(e) };
@@ -4006,7 +3980,7 @@ pub(super) mod job_tests {
     }
 
     #[test]
-    fn job_resolve_equals_the_table() {
+    fn job_look_equals_the_table() {
         #[cfg_attr(not(feature = "fax"), allow(unused_mut))]
         let (mut compared, mut faxes) = (0, 0);
         for objs in tables() {
@@ -4014,8 +3988,8 @@ pub(super) mod job_tests {
                 let Obj::Stream(s) = o else { continue };
                 let refs = job_refs(&s.dict, &objs);
                 let job = Job { n, s, settings: None, xmp: false, shares: false, palette: true, refs };
-                let mine = |o: &Obj| job.resolve(o);
-                let table = |o: &Obj| table_resolve(&objs, o);
+                let mine = |n: u32| job.look(n);
+                let table = |n: u32| table_look(&objs, n);
                 assert_eq!(images::geometry(&s.dict, &mine), images::geometry(&s.dict, &table), "stream {n}");
                 if let Some(cs) = s.dict.get(b"ColorSpace") {
                     assert_eq!(images::components(cs, &mine), images::components(cs, &table), "stream {n}");

@@ -2,6 +2,7 @@
 //! so the engine leaves such files untouched instead of choosing one reader's interpretation.
 
 use super::object::*;
+use std::cell::Cell;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
@@ -18,6 +19,22 @@ pub struct Lexer<'a> {
     /// feed, as the standard says; pdf.js, PDFium and Poppler keep the carriage return), so callers that
     /// rewrite objects refuse it.
     pub raw_cr: bool,
+    /// What the objects read may still take, `ITEM_COST` for each array element, dictionary key and dictionary
+    /// value (None: no limit). Past it, reading is an error.
+    pub room: Option<&'a Cell<u64>>,
+}
+
+/// What an array element, a dictionary key or a dictionary value counts for against `Lexer::room`: about the memory
+/// one takes (the same on every platform). `[0]` is two, 3 bytes in the file.
+pub const ITEM_COST: u64 = 64;
+
+/// Why an object is refused that takes more than `Lexer::room`.
+pub const NO_ROOM: &str = "objects past what a file of this size may take to read";
+
+/// Takes `n` from `room`; an error when it doesn't hold that much.
+pub fn spend(room: &Cell<u64>, n: u64) -> Result<(), &'static str> {
+    room.set(room.get().checked_sub(n).ok_or(NO_ROOM)?);
+    Ok(())
 }
 
 fn hexval(c: u8) -> Option<u8> {
@@ -59,11 +76,16 @@ pub fn number_kind(t: &[u8]) -> Option<bool> {
 
 impl<'a> Lexer<'a> {
     pub fn new(d: &'a [u8], pos: usize) -> Self {
-        Lexer { d, pos, raw_cr: false }
+        Lexer { d, pos, raw_cr: false, room: None }
     }
 
     fn err<T>(&self, msg: &'static str) -> PResult<T> {
         Err(ParseError { pos: self.pos, msg })
+    }
+
+    /// Counts `n` items against `room`.
+    fn items(&self, n: u64) -> PResult<()> {
+        self.room.map_or(Ok(()), |room| spend(room, n * ITEM_COST)).or_else(|why| self.err(why))
     }
 
     pub fn skip_ws(&mut self) {
@@ -140,7 +162,14 @@ impl<'a> Lexer<'a> {
                             self.pos += 1;
                             break;
                         }
-                        Some(_) => a.push(self.parse_obj_depth(depth + 1)?),
+                        Some(_) => {
+                            self.items(1)?;
+                            // Room for one first: a Vec makes room for four, 48 bytes for each byte of `[0]`.
+                            if a.is_empty() {
+                                a.reserve_exact(1);
+                            }
+                            a.push(self.parse_obj_depth(depth + 1)?);
+                        }
                         None => return self.err("unterminated array"),
                     }
                 }
@@ -340,6 +369,10 @@ impl<'a> Lexer<'a> {
                     return self.err("bad dictionary end");
                 }
                 Some(b'/') => {
+                    self.items(2)?;
+                    if d.0.is_empty() {
+                        d.0.reserve_exact(1);
+                    }
                     let k = self.parse_name()?;
                     let v = self.parse_obj_depth(depth + 1)?;
                     d.0.push((k, v));
@@ -356,9 +389,15 @@ pub const RAW_CR: &str = "a literal string holds a raw carriage return (readers 
 
 /// Parses "n g obj ... endobj" at `pos`. For streams, `length` resolves the /Length value (which may be an
 /// indirect reference). Returns (number, generation, object, end position). An object whose literal strings
-/// hold an unescaped carriage return is an error (see `Lexer::raw_cr`).
-pub fn parse_indirect(d: &[u8], pos: usize, length: &dyn Fn(&Obj) -> Option<usize>) -> PResult<(u32, u16, Obj, usize)> {
-    let mut lx = Lexer::new(d, pos);
+/// hold an unescaped carriage return is an error (see `Lexer::raw_cr`). The object's items and the bytes it spans are
+/// taken from `room`: objects of a crafted file can lie in each other's bytes, so that each is the rest of the file.
+pub fn parse_indirect(
+    d: &[u8],
+    pos: usize,
+    length: &dyn Fn(&Obj) -> Option<usize>,
+    room: &Cell<u64>,
+) -> PResult<(u32, u16, Obj, usize)> {
+    let mut lx = Lexer { room: Some(room), ..Lexer::new(d, pos) };
     lx.skip_ws();
     let n = lx.regular_token();
     let n: u32 =
@@ -395,6 +434,7 @@ pub fn parse_indirect(d: &[u8], pos: usize, length: &dyn Fn(&Obj) -> Option<usiz
             .checked_add(len)
             .filter(|&e| e <= d.len())
             .ok_or(ParseError { pos: p, msg: "stream runs past the end" })?;
+        spend(room, (end - pos) as u64).map_err(|msg| ParseError { pos, msg })?;
         let data = d[p..end].to_vec();
         let mut lx2 = Lexer::new(d, end);
         if !lx2.expect_keyword(b"endstream") {
@@ -403,11 +443,13 @@ pub fn parse_indirect(d: &[u8], pos: usize, length: &dyn Fn(&Obj) -> Option<usiz
         if !lx2.expect_keyword(b"endobj") {
             return Err(ParseError { pos: lx2.pos, msg: "missing endobj" });
         }
+        spend(room, (lx2.pos - end) as u64).map_err(|msg| ParseError { pos, msg })?;
         return Ok((n, g, Obj::Stream(Box::new(Stream { dict, data })), lx2.pos));
     }
     if !lx.expect_keyword(b"endobj") {
         return Err(ParseError { pos: lx.pos, msg: "missing endobj" });
     }
+    spend(room, (lx.pos - pos) as u64).map_err(|msg| ParseError { pos, msg })?;
     Ok((n, g, o, lx.pos))
 }
 
@@ -466,9 +508,33 @@ mod tests {
             assert_eq!(lx.raw_cr, flagged, "{s:?}");
         }
         let obj = |body: &str| format!("3 0 obj\n{body}\nendobj\n");
-        let len = |_: &Obj| None;
-        assert_eq!(parse_indirect(obj("<< /T (a\rb) >>").as_bytes(), 0, &len).unwrap_err().msg, RAW_CR);
-        assert!(parse_indirect(obj("<< /T (a\\\r\nb) >>").as_bytes(), 0, &len).is_ok());
+        let (len, room) = (|_: &Obj| None, Cell::new(u64::MAX));
+        assert_eq!(parse_indirect(obj("<< /T (a\rb) >>").as_bytes(), 0, &len, &room).unwrap_err().msg, RAW_CR);
+        assert!(parse_indirect(obj("<< /T (a\\\r\nb) >>").as_bytes(), 0, &len, &room).is_ok());
+    }
+
+    #[test]
+    fn items_and_spans_are_taken_from_the_room() {
+        // Two items (the inner array and its number), then an entry's key and value.
+        for (s, items) in [("[[0]]", 2), ("<</A 0>>", 2), ("[<</A 0/B[]>>()]", 6), ("[]", 0), ("(text)", 0)] {
+            for (left, enough) in [(0, true), (1, false)] {
+                let room = Cell::new((items * ITEM_COST).wrapping_sub(left));
+                if items == 0 && !enough {
+                    continue;
+                }
+                let r = Lexer { room: Some(&room), ..Lexer::new(s.as_bytes(), 0) }.parse_obj();
+                assert_eq!(r.map_err(|e| e.msg).err(), (!enough).then_some(NO_ROOM), "{s}");
+                assert!(!enough || room.get() == 0, "{s}: {} left", room.get());
+            }
+        }
+        // An indirect object counts for the bytes it spans too: a stream's data, a comment before or after them.
+        for s in ["7 0 obj\n<</Length 3>>\nstream\nabc%long\nendstream %long\nendobj", "7 0 obj %long\n[0 (x)] endobj"]
+        {
+            let need = s.len() as u64 + 2 * ITEM_COST;
+            let read = |n| parse_indirect(s.as_bytes(), 0, &|l| l.as_int().map(|i| i as usize), &Cell::new(n));
+            assert_eq!(read(need).unwrap().3, s.len());
+            assert_eq!(read(need - 1).unwrap_err().msg, NO_ROOM, "{s}");
+        }
     }
 
     #[test]

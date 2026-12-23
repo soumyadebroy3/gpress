@@ -1851,13 +1851,14 @@ fn fax_budget(plans: Vec<Plan>) -> Vec<Plan> {
 }
 
 /// Follows a reference to an object of the file by its bytes ("n g obj"), for guesses that are checked
-/// afterwards. The index is built once per file, when first needed.
+/// afterwards. The index is built once per file, when first needed. An object is read within its first 16 KiB: many
+/// streams may refer to one, and parameters are short.
 #[cfg(any(feature = "fax", feature = "encryption"))]
 fn file_resolver<'a>(d: &'a [u8], objects: &'a ObjIndex) -> impl Fn(&Obj) -> Option<Obj> + 'a {
     move |o: &Obj| match o {
         Obj::Ref(n, g) => {
             let at = *objects.get_or_init(|| object_index(d)).get(&(*n, *g))?;
-            Lexer::new(d, at).parse_obj().ok()
+            Lexer::new(&d[..d.len().min(at + (16 << 10))], at).parse_obj().ok()
         }
         x => Some(x.clone()),
     }

@@ -7,7 +7,7 @@
 //! saves; `rewrite` then goes on with the newest as a file of one save.
 
 use super::*;
-use crate::pdf::xref::{Limits, Save};
+use crate::pdf::xref::Save;
 
 const OPENS: &str = "keeps earlier revisions: a save that doesn't open on its own";
 const GENERATION: &str = "keeps earlier revisions: a reference to another generation";
@@ -55,11 +55,12 @@ fn marker(input: &[u8]) -> Option<&'static str> {
 
 /// The file's saves, oldest first, when it has more than one and they may be read. An earlier save the newest doesn't
 /// link is allowed: it is dropped.
-fn find(input: &[u8], rules: &RewriteRules) -> Result<Vec<Save>, String> {
+fn find(input: &[u8], opt: &Options) -> Result<Vec<Save>, String> {
+    let rules = &opt.rewrite_rules;
     if let Some(why) = marker(input) {
         return Err(why.into());
     }
-    let saves = xref::saves_at_most(input, rules.size(R::most_saves))?;
+    let saves = xref::saves_at_most(input, rules.size(R::most_saves), limits(opt))?;
     // One save in a layout `open_with` doesn't take for one (a hybrid file, say): left as it is, as before.
     if saves.len() < 2 {
         return Err(xref::KEEPS.into());
@@ -79,7 +80,7 @@ fn find(input: &[u8], rules: &RewriteRules) -> Result<Vec<Save>, String> {
 }
 
 /// What reading a file's saves one after another may take in all: the cross-reference rows and the object-stream
-/// bytes that one read of the whole file may take (each save is also held to its own limits, see `xref::Limits`).
+/// bytes, with what the sections took, that one read of the whole file may take (each save is also held to its own limits, see `xref::Limits`).
 /// Counted after each save, so the reads go past it by at most what the last one may take itself.
 struct Budget {
     rows: usize,
@@ -88,16 +89,13 @@ struct Budget {
 
 impl Budget {
     fn new(input: &[u8], opt: &Options) -> Budget {
-        let held = Limits::once(opt.max_stream).held.unwrap_or(0);
-        Budget {
-            rows: xref::row_limit(input.len()),
-            decoded: held.max((input.len() as u64).saturating_mul(xref::OBJSTM_PER_BYTE)),
-        }
+        let decoded = limits(opt).for_file(input.len(), xref::OBJSTM_PER_BYTE);
+        Budget { rows: xref::row_limit(input.len()), decoded }
     }
 
     fn take(&mut self, doc: &Doc) -> Result<(), String> {
         let s = doc.objstm_stats();
-        let decoded = s.decoded_bytes.saturating_add(s.stored_bytes);
+        let decoded = s.decoded_bytes.saturating_add(s.stored_bytes).saturating_add(doc.opening);
         if doc.rows > self.rows || decoded > self.decoded {
             return Err(xref::TOO_MANY.into());
         }
@@ -129,7 +127,7 @@ fn read(
     if opt.deadline.passed() {
         return Err(TIMED_OUT.into());
     }
-    let mut doc = xref::open_with(&input[..end], Limits::once(opt.max_stream)).map_err(|_| OPENS.to_string())?;
+    let mut doc = xref::open_with(&input[..end], limits(opt)).map_err(|_| OPENS.to_string())?;
     if let Some(Err(why)) = &doc.crypt {
         return Err(format!("encrypted: revision {k} of {of}: {why}"));
     }
@@ -189,7 +187,7 @@ fn read(
 /// Every save of a file that keeps earlier ones, read and checked on its own, and the list of the earlier saves, which
 /// are dropped. `newest` is what the whole file's trailer reaches.
 pub(super) fn dropped(input: &[u8], opt: &Options, newest: &Reached) -> Result<Vec<Dropped>, String> {
-    let saves = find(input, &opt.rewrite_rules)?;
+    let saves = find(input, opt)?;
     let mut budget = Budget::new(input, opt);
     let mut out = Vec::new();
     let mut start = 0;
