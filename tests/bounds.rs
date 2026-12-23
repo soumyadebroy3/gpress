@@ -818,6 +818,19 @@ fn an_object_many_streams_refer_to_is_not_read_for_each() {
 }
 
 #[test]
+fn a_long_operand_before_a_run_of_white_space_is_looked_at_once() {
+    // 400,000 letters in one name, then 400,000 spaces: at each of them the archive expects the name again.
+    let mut content = b"BT /F1 12 Tf 10 10 Td (hi) Tj ET\n".repeat(50);
+    content.push(b'/');
+    content.resize(content.len() + 400_000, b'A');
+    content.extend_from_slice(b" x");
+    content.resize(content.len() + 400_000, b' ');
+    let mut objs = page_objects();
+    objs[3].1 = stream("/Filter /FlateDecode", &z(&content));
+    packs_and_restores(&classic(&objs, "5"));
+}
+
+#[test]
 fn an_image_width_that_wraps_around_is_refused() {
     // 8-bit gray with /Width 2^61: colours x bits x width wraps to 0 in 64 bits (the review's file divided by
     // it), with and without a TIFF predictor naming the same /Columns. No predictor is tried for such an

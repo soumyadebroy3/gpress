@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::pack::rules::ArchiveRules;
+use crate::pdf::object::{is_delim, is_white};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -129,11 +130,14 @@ struct Tok {
     name_hash: u32,
     since_name: u32,
     in_string: u32,
-    // content streams
-    operands: Vec<Vec<u8>>,
-    prev_operands: Vec<Vec<u8>>,
-    /// Hash of each of `prev_operands`, worked out once.
-    prev_hashes: Vec<u32>,
+    // Content streams: where in the segment each operand of this instruction starts, and each of the one before
+    // (`operand` reads one back from the history, so that a long list costs 4 bytes for each).
+    operands: Vec<u32>,
+    prev_operands: Vec<u32>,
+    /// Hash of the operand of the instruction before at the place of the next one here (0: none).
+    prev_hash: u32,
+    /// Which of `prev_operands` the expected text is.
+    expected: Option<usize>,
     prev_op: u32,
     prev_op2: u32,
     // syntax: object numbering
@@ -217,6 +221,14 @@ fn int_token(t: &[u8]) -> Option<i64> {
     }
     let v = d.iter().fold(0i64, |v, &c| v * 10 + (c - b'0') as i64);
     Some(if neg { -v } else { v })
+}
+
+/// The operand of a content stream (`h`, from the segment's start) that starts at `at`: a token up to the next
+/// white space or delimiter, or the "(" that stands for a string.
+fn operand(h: &[u8], at: u32) -> &[u8] {
+    let t = &h[at as usize..];
+    let n = if t[0] == b'(' { 1 } else { 1 + t[1..].iter().take_while(|&&c| !is_white(c) && !is_delim(c)).count() };
+    &t[..n]
 }
 
 /// Kind of charstring command: curve, line, move, hint, other (and none).
@@ -897,8 +909,7 @@ impl Model {
                 self.exp_i += 1;
                 self.exp_hits += 1;
             } else {
-                self.exp.clear();
-                self.exp_i = 0;
+                self.exp_i = self.exp.len();
                 self.exp_hits = 0;
             }
         }
@@ -1266,8 +1277,6 @@ impl Model {
 
     #[inline(never)]
     fn content_byte(&mut self, b: u8) {
-        let is_ws = matches!(b, 0 | 9 | 10 | 12 | 13 | 32);
-        let is_delim = matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
         if self.tok.in_string > 0 {
             if b == b')' {
                 self.tok.in_string -= 1;
@@ -1276,38 +1285,47 @@ impl Model {
             }
             return;
         }
-        if is_ws || is_delim {
-            if let Some(t) = self.token_end() {
-                let is_operand = t[0] == b'/' || t[0].is_ascii_digit() || t[0] == b'-' || t[0] == b'.' || t[0] == b'+';
-                if is_operand {
-                    self.tok.operands.push(t);
-                } else {
-                    let h = t.iter().fold(0x811C_9DC5, |h, &x| hb(h, x));
-                    self.tok.prev_op2 = self.tok.prev_op;
-                    self.tok.prev_op = h;
-                    self.tok.prev_operands = std::mem::take(&mut self.tok.operands);
-                    self.tok.prev_hashes =
-                        self.tok.prev_operands.iter().map(|v| v.iter().fold(7u32, |h, &x| hb(h, x))).collect();
-                }
-            }
-            if b == b'/' {
-                self.tok.in_tok = true;
-                self.tok_push(b);
-            } else if b == b'(' {
-                self.tok.in_string = 1;
-                self.tok.operands.push(b"(".to_vec());
-            }
-            // A new token may start next: expect the operand at the same place in the previous group.
-            if is_ws {
-                let k = self.tok.operands.len();
-                if let Some(prev) = self.tok.prev_operands.get(k) {
-                    self.exp = prev.clone();
-                    self.exp_i = 0;
-                }
-            }
-        } else {
+        if !is_white(b) && !is_delim(b) {
             self.tok.in_tok = true;
             self.tok_push(b);
+            return;
+        }
+        // Where `b` is in the segment (a part holds at most 2 GiB).
+        let at = self.hist.len() - 1 - self.seg_start;
+        let ended = self.token_end();
+        if let Some(t) = &ended {
+            if matches!(t[0], b'/' | b'0'..=b'9' | b'-' | b'.' | b'+') {
+                self.tok.operands.push((at - t.len()) as u32);
+            } else {
+                self.tok.prev_op2 = self.tok.prev_op;
+                self.tok.prev_op = t.iter().fold(0x811C_9DC5, |h, &x| hb(h, x));
+                std::mem::swap(&mut self.tok.prev_operands, &mut self.tok.operands);
+                self.tok.operands.clear();
+                self.tok.expected = None;
+            }
+        }
+        if b == b'/' {
+            self.tok.in_tok = true;
+            self.tok_push(b);
+        } else if b == b'(' {
+            self.tok.in_string = 1;
+            self.tok.operands.push(at as u32);
+        }
+        let k = self.tok.operands.len();
+        let prev = self.tok.prev_operands.get(k).copied();
+        let seg = self.seg_start;
+        if ended.is_some() || b == b'(' {
+            self.tok.prev_hash = prev.map_or(0, |at| operand(&self.hist[seg..], at).iter().fold(7, |h, &x| hb(h, x)));
+        }
+        // A new token may start next: expect the operand at the same place in the previous group. It is copied
+        // once, not at every byte of a run of white space.
+        if let (true, Some(at)) = (is_white(b), prev) {
+            if self.tok.expected != Some(k) {
+                self.tok.expected = Some(k);
+                self.exp.clear();
+                self.exp.extend_from_slice(operand(&self.hist[seg..], at));
+            }
+            self.exp_i = 0;
         }
     }
 
@@ -1437,10 +1455,9 @@ impl Model {
                     ],
                     Kind::Content => {
                         let idx = self.tok.operands.len() as u32;
-                        let col = self.tok.prev_hashes.get(idx as usize).copied().unwrap_or(0);
                         [
                             h2(21, h2(self.tok.prev_op, idx << 16 | tokh & 0xffff) ^ tl),
-                            h2(22, h2(col, tl << 8 | c1)),
+                            h2(22, h2(self.tok.prev_hash, tl << 8 | c1)),
                             h2(23, h2(self.tok.prev_op ^ self.tok.prev_op2.rotate_left(7), idx << 8 | c1)),
                             h2(24, h2(self.word, c1)),
                         ]
@@ -1542,7 +1559,8 @@ mod tests {
             for &b in data.iter() {
                 m.code_byte(&mut n, Some(b));
                 assert_eq!(m.tok.tok_hash, fold0(&m.tok.tok));
-                assert_eq!(m.tok.prev_hashes, m.tok.prev_operands.iter().map(|v| fold7(v)).collect::<Vec<u32>>());
+                let next = m.tok.prev_operands.get(m.tok.operands.len());
+                assert_eq!(m.tok.prev_hash, next.map_or(0, |&at| fold7(operand(&m.hist[m.seg_start..], at))));
             }
         }
     }
