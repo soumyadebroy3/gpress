@@ -960,7 +960,8 @@ fn metadata_that_cannot_be_checked_for_pdf_a_leaves_the_file_untouched() {
     // A PDF/A marker in [/FlateDecode /ASCII85Decode] metadata, followed by a run of "z" (four zero bytes
     // each). The check reads metadata to at most 16 MiB a stage: past that it can't tell, so the file is left
     // as it is rather than rewritten as if it weren't PDF/A; within it, the marker is found.
-    // The same for a marker under parameters readers disagree on, beside a /DP, and in data cut short.
+    // The same for a marker under parameters readers disagree on, beside a /DP, under a filter or parameters given by
+    // reference, and in data cut short; and for a filter we don't know.
     let a85 = |d: &[u8]| -> Vec<u8> {
         let mut out = Vec::new();
         for c in d.chunks(4) {
@@ -997,6 +998,9 @@ fn metadata_that_cannot_be_checked_for_pdf_a_leaves_the_file_untouched() {
         ("/Filter [/FlateDecode] /DecodeParms << >>", packed.clone(), unknown),
         ("/Filter /FlateDecode /DecodeParms [<< /Predictor 1 >>]", packed.clone(), unknown),
         ("/DP null", marker.to_vec(), unknown),
+        ("/Filter 4 0 R", packed.clone(), unknown),
+        ("/Filter /FlateDecode /DecodeParms 4 0 R", packed.clone(), unknown),
+        ("/Filter /Unknown", marker.to_vec(), unknown),
         ("/Filter /FlateDecode", packed[..packed.len() - 5].to_vec(), unknown),
     ] {
         let mut objs = page_objects();
