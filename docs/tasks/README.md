@@ -89,12 +89,12 @@ avoided." In practice:
 
 4. Measure the baseline before changing anything: the 120-file sample (`bench/sets/sample120.txt`: the 20
    slowest files and the 20 largest, 34 files with 6 in both lists, then 86 at random; 60% of the set's
-   bytes) at efforts 0, 50 and 100 with one thread, normal PDF and archive. `time` calibrates the machine
+   bytes) at engine levels 0, 20 and 100 with one thread, normal PDF and archive. `time` calibrates the machine
    first (a fixed xz job, stored in `meta.json`) so a later `compare` can tell a slower build from a slower
    machine.
 
        export GPRESS=$PWD/target/release/gpress
-       python3 -I bench/benchmark.py time base --set sample120 --who ours --efforts 0,50,100 --threads 1
+       python3 -I bench/benchmark.py time base --set sample120 --who ours --efforts 0,20,100 --threads 1
 
    This takes about an hour on two CPUs (effort 100 on the slowest files is most of it). While working,
    `--limit 20` or `--efforts 0` give a quick look; the acceptance run is the full sample. The two parts of

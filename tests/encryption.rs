@@ -181,7 +181,7 @@ fn every_standard_mode_is_rewritten_with_the_same_encryption() {
 }
 
 /// An object outside an object stream (all of them by this rule; otherwise those of a generation above 0) has its
-/// strings encrypted with a key of its own.
+/// strings encrypted for the object it is in.
 #[test]
 fn strings_outside_object_streams_are_encrypted_again() {
     for name in ["r3_rc4_128", "r4_aes_128", "r6_aes_256"] {

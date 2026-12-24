@@ -1042,6 +1042,10 @@ fn saves_that_are_too_long_together_or_do_not_read_leave_the_file_untouched() {
     let why = "keeps earlier revisions: revision 0 of 2: unreadable object 4: stream runs past the end";
     assert!(matches!(&r.outcome, Outcome::Untouched(w) if w == why), "{:?}", r.outcome);
     assert_eq!(r.data, p.d);
+
+    // What no save can be read from.
+    untouched_for(b"%!PS-Adobe-3.0", "unreadable: no %PDF- header", &Options::effort(0));
+    untouched_for(b"%PDF-1.4 cut short", "unreadable: no startxref and %%EOF at the end", &Options::effort(0));
 }
 
 #[test]
