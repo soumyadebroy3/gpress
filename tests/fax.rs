@@ -291,23 +291,6 @@ fn stays_ccitt(d: &[u8]) -> bool {
     names.contains(&b"CCITTFaxDecode".to_vec()) && !names.contains(&b"JBIG2Decode".to_vec())
 }
 
-/// The height (the width too) may be a reference, followed once: behind a second one it is not known, and the image
-/// stays CCITT.
-#[test]
-fn a_height_is_looked_up_once() {
-    let d = fax_pdf(&page(600, 400), Scheme::G4, "/ColorSpace /DeviceGray", "");
-    let at = |d: &[u8], pat: &[u8]| d.windows(pat.len()).position(|w| w == pat).unwrap();
-    let with = |objects: &str| {
-        let (h, x) = (at(&d, b"/Height 400"), at(&d, b"xref\n0 6"));
-        fix_xref(&[&d[..h], b"/Height 6 0 R", &d[h + 11..x], objects.as_bytes(), &d[x..]].concat())
-    };
-    let once = with("6 0 obj\n400\nendobj\n");
-    assert_eq!(image_stream(&optimized(&once)).dict.name(b"Filter"), Some(&b"JBIG2Decode"[..]));
-    let twice = with("6 0 obj\n7 0 R\nendobj\n7 0 obj\n400\nendobj\n");
-    optimized(&twice);
-    assert!(stays_ccitt(&twice));
-}
-
 /// Rows of a "bomb": alternately white and with one black pixel, so that no row repeats the row above, at a few
 /// bits per row.
 #[cfg(feature = "archive")]
@@ -377,7 +360,8 @@ fn fax_work_is_bounded_by_the_data() {
     assert_eq!(unpack(&packed).unwrap(), big);
 }
 
-/// A PDF made by `pdf` or `pdf_images` with its xref table rebuilt (after bytes were inserted or objects added).
+/// A PDF made by `pdf_images` with its xref table rebuilt (after bytes were inserted before the objects).
+#[cfg(feature = "archive")]
 fn fix_xref(d: &[u8]) -> Vec<u8> {
     let at = |pat: &[u8], from: usize| d[from..].windows(pat.len()).position(|w| w == pat).map(|i| i + from);
     let xref = at(b"\nxref\n", 0).unwrap() + 1;

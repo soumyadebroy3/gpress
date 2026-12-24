@@ -1455,8 +1455,8 @@ fn kind_key(o: &Obj) -> (u8, Vec<u8>, Vec<u8>) {
     }
 }
 
-/// What a stream job is given: its stream (borrowed, never copied), its settings and the object table its
-/// encoders look things up in. Never the encryption.
+/// What a stream job is given: its stream (borrowed, never copied), its settings and the few objects its
+/// encoders look up. Never the object table, the encryption or another job's stream.
 struct Job<'a> {
     n: u32,
     s: &'a Stream,
@@ -1469,7 +1469,43 @@ struct Job<'a> {
     /// The image may be written as an Indexed one as far as the object table says (see `may_index`), decided
     /// while planning.
     palette: bool,
-    objs: &'a BTreeMap<u32, (u16, Obj)>,
+    /// The only objects it may look up (see `job_refs`).
+    refs: Vec<(u32, &'a Obj)>,
+}
+
+impl<'a> Job<'a> {
+    /// What the object table has under number `n`. Only the objects in `refs` are there, as if every other were
+    /// missing.
+    fn look(&self, n: u32) -> Option<&'a Obj> {
+        self.refs.iter().find(|r| r.0 == n).map(|r| r.1)
+    }
+}
+
+/// The objects a stream's encoders may look up: what Width, Height and ColorSpace refer to (a fax image reads
+/// Width and Height through them, `images::components` the colour space), and when the colour space, direct
+/// or looked up, is an array, what its element 1 refers to (an ICC profile, whose /N it reads). A reference
+/// to a missing object is left out, so the job finds it missing too.
+fn job_refs<'a>(d: &'a Dict, objs: &'a BTreeMap<u32, (u16, Obj)>) -> Vec<(u32, &'a Obj)> {
+    let mut refs: Vec<(u32, &'a Obj)> = Vec::new();
+    let mut look = |o: &'a Obj| -> Option<&'a Obj> {
+        let Obj::Ref(n, _) = o else { return Some(o) };
+        let (_, t) = objs.get(n)?;
+        if !refs.iter().any(|r| r.0 == *n) {
+            refs.push((*n, t));
+        }
+        Some(t)
+    };
+    for k in [&b"Width"[..], b"Height"] {
+        if let Some(v) = d.get(k) {
+            look(v);
+        }
+    }
+    if let Some(Obj::Array(a)) = d.get(b"ColorSpace").and_then(&mut look) {
+        if let Some(e) = a.get(1) {
+            look(e);
+        }
+    }
+    refs
 }
 
 /// What the object table says about images that may become Indexed ones (see `indexed::Table`), from one walk
@@ -1513,9 +1549,9 @@ fn may_index(streams: &[(u32, &Stream)], same: &[usize], objs: &BTreeMap<u32, (u
 }
 
 /// One stream job: the stream's new encoding (None: it is kept as it is) and the job's check of it (see
-/// `prove`). It is given its `Job` only, so it can't reach the encryption or what another job makes. Its encodes
-/// run on the pool of `store`, the file's store of outputs (see `Options::store_budget`). With `dbg` it prints a
-/// line.
+/// `prove`). It is given its `Job` only, so it can't reach the object table, the encryption or another job.
+/// Its encodes run on the pool of `store`, the file's store of outputs (see `Options::store_budget`). With
+/// `dbg` it prints a line.
 fn run_job(
     job: &Job,
     store: &Arc<flate::deflate::Shared>,
@@ -1527,7 +1563,7 @@ fn run_job(
         return (None, None);
     }
     let (n, s) = (job.n, job.s);
-    let resolve = |n: u32| job.objs.get(&n).map(|(_, o)| o);
+    let resolve = |n: u32| job.look(n);
     let t = clock::now();
     let mut content = None;
     let r = job.settings.as_ref().and_then(|o| {
@@ -1646,6 +1682,8 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     // file: its colour table is sealed after the sizes are compared (under AES that adds an IV and padding).
     let palette =
         if opt.palette && crypt.is_none() { may_index(&streams, &same, &objs) } else { vec![false; streams.len()] };
+    // Each job is given its stream, its settings and the few objects its encoders look up: nothing else of
+    // the file.
     let jobs: Vec<Job> = unique
         .iter()
         .zip(settings)
@@ -1659,7 +1697,7 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
             let palette = palette[i];
             #[cfg(test)]
             let palette = check_tests::planner_fault(n, palette);
-            Job { n, s, settings, xmp, shares, palette, objs: &objs }
+            Job { n, s, settings, xmp, shares, palette, refs: job_refs(&s.dict, &objs) }
         })
         .collect();
     let order = largest_first(&jobs);
@@ -3804,11 +3842,13 @@ pub(super) mod check_tests {
     }
 }
 
-/// Stream jobs: how many run at once.
+/// Stream jobs: what each is given, and how many run at once.
 #[cfg(test)]
 pub(super) mod job_tests {
     use super::*;
-    use std::cell::Cell;
+    #[cfg(feature = "fax")]
+    use crate::fax::ccitt;
+    use std::cell::{Cell, RefCell};
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     /// Stream jobs running at once in one rewrite, counted around `run_job`.
@@ -3854,6 +3894,192 @@ pub(super) mod job_tests {
             Obj::Dict(d) => d,
             x => panic!("{text}: {x:?}"),
         }
+    }
+
+    /// An image of `w` x `h` samples with `colors` components, its dictionary entries in `entries`.
+    fn image(entries: &str, w: usize, h: usize, colors: usize) -> Obj {
+        let px: Vec<u8> = (0..w * h * colors).map(|i| (i % 97 + i / (w * colors) * 3) as u8).collect();
+        let d = dict(&format!("<< /Subtype /Image /BitsPerComponent 8 /Filter /FlateDecode {entries} >>"));
+        Obj::Stream(Box::new(Stream { dict: d, data: flate::deflate_zlib(&px, &flate::Options::quick()) }))
+    }
+
+    /// A Group 4 fax image of `w` x `h`: rows of letter-sized blobs on white, like a scan.
+    #[cfg(feature = "fax")]
+    fn fax(entries: &str, w: usize, h: usize) -> Obj {
+        let mut r = 0x1234_5678u64;
+        let mut next = move |k: u64| {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            (r % k) as usize
+        };
+        let mut px = vec![vec![0u8; w]; h];
+        for y in (10..h.saturating_sub(14)).step_by(18) {
+            for x in (8..w.saturating_sub(9)).step_by(9) {
+                let (bw, bh) = (3 + next(5), 6 + next(6));
+                for row in px.iter_mut().skip(y).take(bh) {
+                    for p in row.iter_mut().skip(x).take(bw) {
+                        *p = (next(9) != 0) as u8;
+                    }
+                }
+            }
+        }
+        let mut img = ccitt::Image::new(w);
+        let mut ch = Vec::new();
+        for row in &px {
+            ccitt::row_changes(row, &mut ch);
+            img.push_row(&ch);
+        }
+        let gaps = vec![ccitt::Gap { fill: 0, eol: false, tag: false }; h];
+        let end = vec![ccitt::Gap { fill: 0, eol: true, tag: false }; 2];
+        let layout = ccitt::Layout {
+            scheme: ccitt::Scheme::G4,
+            rule: ccitt::Rule::Standard,
+            gaps,
+            end,
+            pad: 0,
+            trailing: Vec::new(),
+        };
+        let d = dict(&format!(
+            "<< /Subtype /Image /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode \
+             /DecodeParms << /K -1 /Columns {w} >> {entries} >>"
+        ));
+        Obj::Stream(Box::new(Stream { dict: d, data: ccitt::encode(&img, &layout) }))
+    }
+
+    /// Object tables to look things up in: images that look up their Width, Height and colour space in every
+    /// way the encoders allow (references to names, arrays, ICC profiles, a non-stream profile, missing
+    /// objects, chains of references), and every PDF among the test files.
+    fn tables() -> Vec<BTreeMap<u32, (u16, Obj)>> {
+        let mut made: Vec<(u32, Obj)> = vec![
+            (1, Obj::Int(32)),
+            (2, Obj::Int(24)),
+            (3, parse("/DeviceRGB")),
+            (4, parse("[/ICCBased 5 0 R]")),
+            (5, Obj::Stream(Box::new(Stream { dict: dict("<< /N 3 >>"), data: vec![7; 300] }))),
+            (6, parse("<< /N 3 >>")),
+            (7, Obj::Ref(3, 0)),
+            (8, Obj::Ref(2, 0)),
+            (9, parse("[/ICCBased 6 0 R]")),
+            (10, Obj::Int(200)),
+            (11, Obj::Int(120)),
+            (12, Obj::Ref(11, 0)),
+            (13, parse("[/Indexed 3 0 R 255 <00>]")),
+            (14, parse("[/ICCBased 7 0 R]")),
+        ];
+        for (k, (entries, colors)) in [
+            ("/Width 32 /Height 2 0 R /ColorSpace 3 0 R", 3),
+            ("/Width 32 /Height 24 /ColorSpace 4 0 R", 3),
+            ("/Width 32 /Height 24 /ColorSpace [/ICCBased 5 0 R]", 3),
+            ("/Width 32 /Height 24 /ColorSpace [/ICCBased 6 0 R]", 3),
+            ("/Width 32 /Height 98 0 R /ColorSpace 99 0 R", 3),
+            ("/Width 32 /Height 24 /ColorSpace 7 0 R", 3),
+            ("/Width 32 /Height 8 0 R /ColorSpace /DeviceGray", 1),
+            ("/Width 1 0 R /Height 24 /ColorSpace /DeviceGray", 1),
+            ("/Width 32 /Height 24 /ColorSpace [/ICCBased 99 0 R]", 3),
+            ("/Width 32 /Height 24 /ColorSpace 13 0 R", 1),
+            ("/Width 32 /Height 24 /ColorSpace 14 0 R", 3),
+            ("/Width 32 /Height 24 /ColorSpace [/Indexed 3 0 R 255 <00>]", 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            made.push((20 + k as u32, image(entries, 32, 24, colors)));
+        }
+        // Fax images, which look up their Width and Height too (a build without fax has no encoder for them).
+        #[cfg(feature = "fax")]
+        {
+            made.push((40, fax("/Width 10 0 R /Height 11 0 R", 200, 120)));
+            made.push((41, fax("/Width 200 /Height 12 0 R", 200, 120)));
+            made.push((42, fax("/Width 10 0 R /Height 97 0 R", 200, 120)));
+            made.push((43, fax("/Width 200 /Height 120", 200, 120)));
+        }
+        let mut out = vec![made.into_iter().map(|(n, o)| (n, (0, o))).collect()];
+        for dir in ["tests/data", "tests/data/enc"] {
+            let mut files: Vec<_> = std::fs::read_dir(format!("{}/{dir}", env!("CARGO_MANIFEST_DIR")))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "pdf"))
+                .collect();
+            files.sort();
+            for f in files {
+                let data = std::fs::read(&f).unwrap();
+                if let Some(objs) = xref::open(&data).ok().and_then(|doc| load_reachable(&doc).ok()) {
+                    out.push(objs);
+                }
+            }
+        }
+        assert!(out.len() > 15, "{} tables", out.len());
+        out
+    }
+
+    fn table_look(objs: &BTreeMap<u32, (u16, Obj)>, n: u32) -> Option<&Obj> {
+        objs.get(&n).map(|x| &x.1)
+    }
+
+    #[test]
+    fn job_refs_cover_every_lookup() {
+        let (mut streams, mut looked_up) = (0, 0);
+        for objs in tables() {
+            for (&n, (_, o)) in &objs {
+                let Obj::Stream(s) = o else { continue };
+                let refs: BTreeSet<u32> = job_refs(&s.dict, &objs).iter().map(|r| r.0).collect();
+                let asked = RefCell::new(BTreeSet::new());
+                let recording = |n: u32| {
+                    asked.borrow_mut().insert(n);
+                    table_look(&objs, n)
+                };
+                // The quick settings (at 15 as the bridge gives them), and the fast encoder at 0 and 15.
+                let quick = |e: u8| Options { flate: flate::Options::quick(), ..Options::effort(e) };
+                for opt in [quick(0), quick(15), quick(50), quick(100), Options::effort(0), Options::effort(15)] {
+                    let mut content = None;
+                    reencode(s, &opt, &recording, &mut content);
+                    short_image(s, &recording, content.as_ref());
+                    short_image(s, &recording, None);
+                }
+                let asked = asked.into_inner();
+                let left: Vec<&u32> = asked.iter().filter(|r| objs.contains_key(*r) && !refs.contains(*r)).collect();
+                assert!(left.is_empty(), "stream {n} looked up {left:?}, which job_refs leaves out");
+                streams += 1;
+                looked_up += asked.len();
+            }
+        }
+        // Without fax no image is looked at as a fax or JBIG2 one, which looks up more.
+        let least = if cfg!(feature = "fax") { 16 } else { 11 };
+        assert!(streams > 40 && looked_up >= least, "{streams} streams, {looked_up} lookups");
+    }
+
+    #[test]
+    fn job_look_equals_the_table() {
+        #[cfg_attr(not(feature = "fax"), allow(unused_mut))]
+        let (mut compared, mut faxes) = (0, 0);
+        for objs in tables() {
+            for (&n, (_, o)) in &objs {
+                let Obj::Stream(s) = o else { continue };
+                let refs = job_refs(&s.dict, &objs);
+                let job = Job { n, s, settings: None, xmp: false, shares: false, palette: true, refs };
+                let mine = |n: u32| job.look(n);
+                let table = |n: u32| table_look(&objs, n);
+                assert_eq!(images::geometry(&s.dict, &mine), images::geometry(&s.dict, &table), "stream {n}");
+                if let Some(cs) = s.dict.get(b"ColorSpace") {
+                    assert_eq!(images::components(cs, &mine), images::components(cs, &table), "stream {n}");
+                }
+                // Without fax no image is written as JBIG2, whatever it looks up.
+                #[cfg(feature = "fax")]
+                {
+                    let why = crate::fax::pdf::explain(s, &table);
+                    assert_eq!(crate::fax::pdf::explain(s, &mine), why, "stream {n}");
+                    faxes += why.starts_with("JBIG2") as usize;
+                }
+                for opt in [Options { flate: flate::Options::quick(), ..Options::effort(0) }, Options::effort(0)] {
+                    let (a, b) = (reencode(s, &opt, &mine, &mut None), reencode(s, &opt, &table, &mut None));
+                    assert!(a == b, "stream {n}, effort {}", opt.flate.fast);
+                }
+                compared += 1;
+            }
+        }
+        let jbig2 = if cfg!(feature = "fax") { 2 } else { 0 };
+        assert!(compared > 40 && faxes >= jbig2, "{compared} streams, {faxes} fax images made JBIG2");
     }
 
     /// A PDF of these objects, numbered from 1 (the first is the catalog).
@@ -3904,57 +4130,6 @@ pub(super) mod job_tests {
             objs.push(stream_of(d, &data));
         }
         file_of(&objs)
-    }
-
-    /// The encoders follow a reference once. An image whose colour space, or the profile in it, is behind a second
-    /// reference or missing has no known shape: it gets no predictor, and every pixel stays (the self-check).
-    #[test]
-    fn a_stream_job_follows_a_reference_once() {
-        let spaces = [
-            ("/DeviceRGB", true),
-            ("4 0 R", true),
-            ("5 0 R", true),
-            ("[/ICCBased 6 0 R]", true),
-            ("7 0 R", false),
-            ("8 0 R", false),
-            ("[/ICCBased 9 0 R]", false),
-            ("99 0 R", false),
-        ];
-        let names: String = (0..spaces.len()).map(|k| format!("/I{k} {} 0 R ", k + 10)).collect();
-        let mut objs: Vec<Vec<u8>> = [
-            "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << /XObject << {names}>> >> >>"),
-            "/DeviceRGB",
-            "[/ICCBased 6 0 R]",
-            "<< /N 3 /Length 1 >>\nstream\n7\nendstream",
-            "4 0 R",
-            "[/ICCBased 9 0 R]",
-            "6 0 R",
-        ]
-        .map(|o| o.as_bytes().to_vec())
-        .to_vec();
-        for (k, (space, _)) in spaces.iter().enumerate() {
-            let px: Vec<u8> = (0..64 * 48 * 3).map(|i| (i % 192 / 3 * (i % 3 + 1) + i / 192 * (k + 2)) as u8).collect();
-            let d = format!(
-                "/Type /XObject /Subtype /Image /Width 64 /Height 48 /ColorSpace {space} /BitsPerComponent 8 \
-                 /Filter /FlateDecode"
-            );
-            objs.push(stream_of(&d, &flate::deflate_zlib(&px, &flate::Options { fast: 1, ..flate::Options::quick() })));
-        }
-        let pdf = file_of(&objs);
-        let one = optimize(&pdf, &Options { threads: 1, ..Options::effort(100) });
-        assert!(
-            matches!(&one.outcome, Outcome::Smaller(s) if s.streams_reencoded == spaces.len()),
-            "{:?}",
-            one.outcome
-        );
-        let doc = xref::open(&one.data).unwrap();
-        for (k, (space, known)) in spaces.iter().enumerate() {
-            let Obj::Stream(s) = doc.load(k as u32 + 10).unwrap().1 else { panic!("{space}: no stream") };
-            assert_eq!(s.dict.has(b"DecodeParms"), *known, "{space}");
-        }
-        assert!(optimize(&pdf, &Options { threads: 4, ..Options::effort(100) }).data == one.data);
     }
 
     #[test]
