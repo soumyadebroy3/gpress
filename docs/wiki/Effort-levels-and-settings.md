@@ -1,4 +1,4 @@
-_As on `main` on 2026-12-22. The README's [Effort levels](https://github.com/soumyadebroy3/gpress#effort-levels) and [Options](https://github.com/soumyadebroy3/gpress#options), and the [reference](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#options), have every detail._
+_As on `main` on 2026-12-24. The README's [Effort levels](https://github.com/soumyadebroy3/gpress#effort-levels) and [Options](https://github.com/soumyadebroy3/gpress#options), and the [reference](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#options), have every detail._
 
 ## Effort levels
 
@@ -12,12 +12,12 @@ _As on `main` on 2026-12-22. The README's [Effort levels](https://github.com/sou
 | Effort | | 907 test files | Photo set (23 files) | What it does to a normal PDF |
 | ---: | --- | ---: | ---: | --- |
 | the input | | 130,469,001 | 22,715,581 | |
-| 0 (`--quick`) | lossless | 107,844,127 (82.7%) | 20,900,345 (92.0%) | The fast path: gpress's fast Flate encoder and the cheap steps. |
-| 20 | lossless | 106,584,006 (81.7%) | 20,585,352 (90.6%) | The strong encoder's first step. |
-| 40 (default) | lossless | 106,271,812 (81.5%) | 20,439,269 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
-| 60 | lossy | 104,700,129 (80.2%) | 16,405,242 (72.2%) | As 40, then an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85. Line art never becomes a JPEG: it stays samples behind Flate (still resampled down to 300 when shown at 375 or more). |
-| 80 | lossy | 104,182,188 (79.9%) | 15,887,301 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
-| 100 | lossy | 104,148,913 (79.8%) | 15,747,319 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
+| 0 (`--quick`) | lossless | 107,823,817 (82.6%) | 20,900,103 (92.0%) | The fast path: gpress's fast Flate encoder and the cheap steps. |
+| 20 | lossless | 106,568,239 (81.7%) | 20,585,098 (90.6%) | The strong encoder's first step. |
+| 40 (default) | lossless | 106,256,124 (81.4%) | 20,439,028 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
+| 60 | lossy | 104,684,448 (80.2%) | 16,404,997 (72.2%) | As 40, then an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85. Line art never becomes a JPEG: it stays samples behind Flate (still resampled down to 300 when shown at 375 or more). |
+| 80 | lossy | 104,166,496 (79.8%) | 15,887,045 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
+| 100 | lossy | 104,133,227 (79.8%) | 15,747,069 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
 The sizes are all outputs together in bytes and their share of the input, one thread (`bench/effort_table.py`). A file gpress leaves untouched counts with its own size: 177 of the 907 test files. The lossy efforts change 4 of the 907. The photo set is 23 files that `bench/photo_set.py` puts together to show the lossy step; [#52](https://github.com/soumyadebroy3/gpress/pull/52) let its sharp photographs become JPEGs (its lossy rows were 18,255,139, 17,737,195 and 17,703,925 before); bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the photo set.
 
@@ -77,7 +77,7 @@ The project's aim is no hard-coded tuning values: each value that decides whethe
 
 | Group | Part of the engine | Rules | State |
 | --- | --- | ---: | --- |
-| `flate_` | the Flate encoders | 181 | on `main` ([#45](https://github.com/soumyadebroy3/gpress/pull/45)) |
+| `flate_` | the Flate encoders | 182 | on `main` ([#45](https://github.com/soumyadebroy3/gpress/pull/45)), and `split_skip_margin` from [#81](https://github.com/soumyadebroy3/gpress/pull/81) |
 | `archive_` | the archive | 76 | on `main` ([#46](https://github.com/soumyadebroy3/gpress/pull/46)). A change to one of the 51 rules the model shares with `expand` writes a version-10 archive that carries the changed values. |
 | `lossy_` | the lossy image step | 29 | on `main`: 15 from [#49](https://github.com/soumyadebroy3/gpress/pull/49), and the photo test's 14 from [#52](https://github.com/soumyadebroy3/gpress/pull/52) |
 | `rewrite_` | the normal-PDF rewrite | 90 | on `main` ([#55](https://github.com/soumyadebroy3/gpress/pull/55)), and the two of the cheaper image ranking at effort 40 and up (`full_rank_level`, `stored_rank_margin`) |

@@ -396,37 +396,45 @@ share of the input on the 90 files the engine rewrites.
   the two columns compare only roughly; c8e9f1a, timed beside it (calibration 3.169 s), took 16.6, 178.9 and
   512.0 s. The outputs total the first run's bytes exactly at each effort (71,470,799, 70,493,915 and
   70,408,873), and the 120 outputs are byte-identical to c8e9f1a's.
+- The six pull requests of December (#77 to #82) together, on all 907 files at the public efforts: `main` at 9aeca04
+  against `main` at dfa5302, one thread, two runs of each, the two builds side by side on two of four cores and then with
+  the cores swapped. CPU time went from 23.9 and 24.1 to 20.7 and 19.4 s at effort 0 (-17% over both runs), from 213 and
+  248 to 165 and 189 s at effort 20 (-23%), and from 390 and 419 to 347 and 370 s at effort 40 (-11%). The highest peak
+  of a file went from 51.8 to 53.2 MiB, from 67.4 to 69.2 and from 95.3 to 85.5.
 - Calibration is the CPU time of `xz -9e` on 4 MiB of fixed text, the smallest of three, taken at the start of
   each run (section 6).
 
 ## Sizes at the six efforts
 
 The README's effort table. `python3 -I bench/effort_table.py NAME --set SET` runs `gpress optimize --effort E
---threads 1` on every file of a set at each effort and adds up the outputs; a file gpress leaves untouched
-counts with its own size. Measured on 2026-12-22, on a cloud machine, with the engine that no longer writes images
-of few colours as Indexed ones by default (`palette`) and that ranks an image's predictors with the fast encoder
-from effort 40 on (`rewrite_full_rank_level`). Sizes only: nothing here was timed. On `main` at 2d3bf64, with
-that step, the 907 files came to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at
-60, 104,077,694 at 80 and 104,044,424 at 100: 12 files are larger without it. On `main` at 5f4227c, before the
-cheaper ranking, they came to 106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and 104,148,804 at 100, and
-the photo set to 20,510,831, 16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of the 907 files at
-effort 40 (6 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller).
+--threads 1` on every file of a set at each effort and adds up the outputs; a file gpress leaves untouched counts with
+its own size. Measured on 2026-12-24, on a cloud machine, with `main` at dfa5302: the engine no longer writes images
+of few colours as Indexed ones by default (`palette`), ranks an image's predictors with the fast encoder from effort
+40 on (`rewrite_full_rank_level`), and gives a short stream a Flate filter only when that also pays for its dictionary
+entry (#78). Sizes only: nothing here was timed. On `main` at 2d3bf64, with that step, the 907 files came to
+107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at 60, 104,077,694 at 80 and
+104,044,424 at 100: 12 files are larger without it. On `main` at 5f4227c, before the cheaper ranking, they came to
+106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and 104,148,804 at 100, and the photo set to 20,510,831,
+16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of the 907 files at effort 40 (6 larger, by 4 to 181
+bytes) and 4 of the photo set (all smaller). Before #78 the 907 files came to 107,844,127, 106,584,006, 106,271,812,
+104,700,129, 104,182,188 and 104,148,913 bytes at the six efforts, and the photo set to 20,900,345, 20,585,352,
+20,439,269, 16,405,242, 15,887,301 and 15,747,319.
 
 | Effort | | 907 test files | Photo set, 23 files |
 | ---: | --- | ---: | ---: |
 | the input | | 130,469,001 | 22,715,581 |
-| 0 | lossless | 107,844,127 (82.66%) | 20,900,345 (92.01%) |
-| 20 | lossless | 106,584,006 (81.69%) | 20,585,352 (90.62%) |
-| 40 | lossless | 106,271,812 (81.45%) | 20,439,269 (89.98%) |
-| 60 | lossy | 104,700,129 (80.25%) | 16,405,242 (72.22%) |
-| 80 | lossy | 104,182,188 (79.85%) | 15,887,301 (69.94%) |
-| 100 | lossy | 104,148,913 (79.83%) | 15,747,319 (69.32%) |
+| 0 | lossless | 107,823,817 (82.64%) | 20,900,103 (92.01%) |
+| 20 | lossless | 106,568,239 (81.68%) | 20,585,098 (90.62%) |
+| 40 | lossless | 106,256,124 (81.44%) | 20,439,028 (89.98%) |
+| 60 | lossy | 104,684,448 (80.24%) | 16,404,997 (72.22%) |
+| 80 | lossy | 104,166,496 (79.84%) | 15,887,045 (69.94%) |
+| 100 | lossy | 104,133,227 (79.81%) | 15,747,069 (69.32%) |
 
 - The 907 files are `bench/sets/all.txt`; `bench/results/effort-levels/files.tsv` has a row per file. 177 are
   untouched at every effort and no run failed. The lossy efforts change 4 files:
-  ocrmypdf/tests__resources__2400dpi.pdf (119,591 bytes at effort 40, 25,086 at 60, 80 and 100),
-  pdfjs/bug1815476.pdf (103,311, then 75,033), pdfjs/issue19971.pdf (1,641,141, then 1,272,721, 754,780 and
-  721,505) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,195,089, then 3,114,609). No output at 60, 80
+  ocrmypdf/tests__resources__2400dpi.pdf (119,580 bytes at effort 40, 25,075 at 60, 80 and 100),
+  pdfjs/bug1815476.pdf (103,305, then 75,024), pdfjs/issue19971.pdf (1,641,019, then 1,272,596, 754,644 and
+  721,375) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,191,193, then 3,110,726). No output at 60, 80
   or 100 is larger than the same file's at the effort below.
 - The photo set is `bench/sets/photos.txt`: `python3 -I bench/photo_set.py` makes its pages under
   `bench/corpus/photos/`, and nothing of it is in the repository. It is two files of the corpus as they are
@@ -448,7 +456,7 @@ per inch pages.
 
 | File | Input | 0 | 20 | 40 | 60 | 80 | 100 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| pdfjs/issue19971.pdf | 1,729,186 | 1,670,424 | 1,647,774 | 1,641,141 | 1,272,721 (48.5) | 754,780 (40.2) | 721,505 (40.2) |
+| pdfjs/issue19971.pdf | 1,729,186 | 1,670,301 | 1,647,639 | 1,641,019 | 1,272,596 (48.5) | 754,644 (40.2) | 721,375 (40.2) |
 | pdfjs/issue14200.pdf | 679,384 | 430,425 | 410,605 | 409,688 | 409,688 (same) | 409,688 (same) | 409,688 (same) |
 | photos/astronaut-150-flate.pdf | 628,726 | 446,170 | 433,482 | 423,852 | 53,559 (47.1) | 53,559 (47.1) | 40,277 (45.5) |
 | photos/astronaut-150-jpeg.pdf | 68,853 | 67,167 | 67,164 | 67,164 | 67,164 (same) | 67,164 (same) | 38,786 (47.6) |
@@ -456,12 +464,12 @@ per inch pages.
 | photos/astronaut-300-jpeg.pdf | 68,853 | 67,167 | 67,164 | 67,164 | 67,164 (same) | 67,164 (same) | 38,786 (55.7) |
 | photos/astronaut-600-flate.pdf | 628,724 | 446,167 | 433,480 | 423,851 | 18,651 (57.2) | 18,651 (57.2) | 14,530 (55.9) |
 | photos/astronaut-600-jpeg.pdf | 68,851 | 67,165 | 67,162 | 67,162 | 18,712 (58.2) | 18,712 (58.2) | 14,558 (56.7) |
-| photos/coffee-150-flate.pdf | 614,597 | 456,803 | 447,558 | 441,778 | 56,853 (46.0) | 56,853 (46.0) | 56,853 (46.0) |
-| photos/coffee-150-jpeg.pdf | 73,122 | 72,000 | 71,998 | 71,998 | 71,998 (same) | 71,998 (same) | 64,442 (51.1) |
-| photos/coffee-300-flate.pdf | 614,597 | 456,801 | 447,556 | 441,776 | 56,851 (54.9) | 56,851 (54.9) | 56,851 (54.9) |
-| photos/coffee-300-jpeg.pdf | 73,122 | 72,000 | 71,998 | 71,998 | 71,998 (same) | 71,998 (same) | 64,442 (60.3) |
-| photos/coffee-600-flate.pdf | 614,597 | 456,801 | 447,556 | 441,776 | 17,642 (58.3) | 17,642 (58.3) | 17,642 (58.3) |
-| photos/coffee-600-jpeg.pdf | 73,122 | 72,000 | 71,998 | 71,998 | 17,709 (59.3) | 17,709 (59.3) | 17,709 (59.3) |
+| photos/coffee-150-flate.pdf | 614,597 | 456,788 | 447,543 | 441,763 | 56,838 (46.0) | 56,838 (46.0) | 56,838 (46.0) |
+| photos/coffee-150-jpeg.pdf | 73,122 | 71,986 | 71,984 | 71,984 | 71,984 (same) | 71,984 (same) | 64,428 (51.1) |
+| photos/coffee-300-flate.pdf | 614,597 | 456,785 | 447,540 | 441,760 | 56,835 (54.9) | 56,835 (54.9) | 56,835 (54.9) |
+| photos/coffee-300-jpeg.pdf | 73,122 | 71,985 | 71,983 | 71,983 | 71,983 (same) | 71,983 (same) | 64,427 (60.3) |
+| photos/coffee-600-flate.pdf | 614,597 | 456,784 | 447,539 | 441,759 | 17,625 (58.3) | 17,625 (58.3) | 17,625 (58.3) |
+| photos/coffee-600-jpeg.pdf | 73,122 | 71,984 | 71,982 | 71,982 | 17,692 (59.3) | 17,692 (59.3) | 17,692 (59.3) |
 | photos/hubble-150-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 1,620,791 (same) | 1,620,791 (same) | 1,620,791 (same) |
 | photos/hubble-150-jpeg.pdf | 528,746 | 517,549 | 517,302 | 517,197 | 517,197 (same) | 517,197 (same) | 517,197 (same) |
 | photos/hubble-300-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 1,620,791 (same) | 1,620,791 (same) | 1,620,791 (same) |
@@ -469,8 +477,8 @@ per inch pages.
 | photos/hubble-600-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 397,693 (60.0) | 397,693 (60.0) | 397,693 (60.0) |
 | photos/hubble-600-jpeg.pdf | 528,746 | 517,549 | 517,302 | 517,197 | 517,197 (same) | 517,197 (same) | 517,197 (same) |
 | photos/room-754-jpeg.pdf | 5,852,227 | 5,852,132 | 5,852,131 | 5,852,131 | 5,852,131 (same) | 5,852,131 (same) | 5,852,131 (same) |
-| photos/scan-300-jpeg.pdf | 694,517 | 641,655 | 641,064 | 641,033 | 641,033 (same) | 641,033 (same) | 641,033 (same) |
-| photos/scan-300-flate.pdf | 2,952,387 | 2,582,538 | 2,485,158 | 2,466,943 | 2,466,943 (same) | 2,466,943 (same) | 2,466,943 (same) |
+| photos/scan-300-jpeg.pdf | 694,517 | 641,642 | 641,051 | 641,020 | 641,020 (same) | 641,020 (same) | 641,020 (same) |
+| photos/scan-300-flate.pdf | 2,952,387 | 2,582,525 | 2,485,145 | 2,466,930 | 2,466,930 (same) | 2,466,930 (same) | 2,466,930 (same) |
 
 What the lossy efforts did with this set's pictures (`PDFE_DEBUG=1` prints the step's reason for each image):
 
@@ -562,12 +570,12 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
 - That build still wrote images of few colours as Indexed ones by default. Without that step (`palette`, off by
   default now) its share of the 907 files is 0.04 points higher at effort 0, 0.10 at 20 and 0.09 at 40 ("Sizes at the
   six efforts").
-- Of the four other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20,
-  40 and 100, #61 at 0, 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it
-  changes 12 files, 98 bytes larger in all). At 20, #61 changes one file,
-  pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an
-  image Poppler 24.02 misread. Its output is now 7,966 bytes (7,964 before), and Poppler draws it as it draws the
-  original.
+- Of the other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20, 40
+  and 100, #61 at 0, 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it changes
+  12 files, 98 bytes larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 at 20 and 15,688
+  at 40; #74, #77 and #79 to #82 give the same bytes at those three. At 20, #61 changes one file,
+  pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an image
+  Poppler 24.02 misread. Its output is now 7,966 bytes (7,964 before), and Poppler draws it as it draws the original.
 
 ## Archive format version 9
 
