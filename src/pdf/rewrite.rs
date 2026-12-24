@@ -298,8 +298,8 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
         return Err("a trailer value nested too deeply".into());
     }
     // The trailer's entries go into the dictionary of the cross-reference stream, where some readers take these two for
-    // the stream's own: with an /F MuPDF then finds no page and pdf.js doesn't open the file, nor do Poppler and pdf.js
-    // with a /DP.
+    // the stream's own: with an /F MuPDF can then find no page and pdf.js doesn't open the file, and with a /DP pdf.js and
+    // Poppler can fail.
     if doc.trailer.has(b"F") || doc.trailer.has(b"DP") {
         return Err("a trailer entry that means something else in a stream".into());
     }
@@ -573,13 +573,14 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
     for st in &stages[..k] {
         data = Cow::Owned(decode_stage(st, &data, opt.max_stream).ok()?);
     }
-    // PDFium can show a predictor we don't undo one way behind LZW and another behind Flate. And it can read the stored
-    // bytes themselves where a parameter is no whole number or out of range (/Columns 0), or a row has more than
-    // i32::MAX - 7 bits. Such a stream is kept, and one with an unknown predictor too.
+    // PDFium can show a predictor we don't undo one way behind LZW and another behind Flate. And at any place in the
+    // chain it can read the stored bytes themselves where a parameter is no whole number or out of range (/Columns 0),
+    // or a row has more than i32::MAX - 7 bits. (A 0 counts as 1: the other two can be too large already.) Such a stream
+    // is kept, and one with an unknown predictor too.
     let odd = |st: &Stage| {
         let refused = |(_, colors, bits, columns): (i64, i64, i64, i64)| {
             colors.min(bits).min(columns) < 0
-                || colors.saturating_mul(bits).saturating_mul(columns) > i64::from(i32::MAX - 7)
+                || colors.max(1).saturating_mul(bits.max(1)).saturating_mul(columns.max(1)) > i64::from(i32::MAX - 7)
         };
         let unknown = match st.name.as_slice() {
             b"LZWDecode" => filters::unpredict(st, &data).is_err(),
@@ -588,7 +589,7 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         };
         unknown || filters::predictor(st).is_some_and(refused)
     };
-    if stages[..k].last().is_some_and(odd) {
+    if stages[..k].iter().any(odd) {
         return None;
     }
     // Only Flate and LZW have predictors: another filter's /Predictor means nothing and is not carried over, where

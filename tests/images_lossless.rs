@@ -642,16 +642,14 @@ fn one_and_four_threads_give_the_same_bytes() {
 #[test]
 fn a_predictor_we_do_not_undo_is_kept_and_the_file_still_shrinks() {
     // A TIFF predictor on 4-bit samples (legal) and PNG rows whose type byte is none of the five get our Flate. Under
-    // an unknown number, a /Columns out of range (without a predictor too) or a row of 2^31 bits, PDFium can read the
-    // stored bytes themselves: they stay. An /EarlyChange, which is LZW's, goes and is no difference.
+    // an unknown number, or a /Columns out of range, PDFium can read the stored bytes themselves: they stay. An
+    // /EarlyChange, which is LZW's, goes and is no difference.
     for (p, bits, w, columns, kept) in [
-        (2, 4, 82, "82", false),
-        (15, 8, 40, "40", false),
-        (20, 8, 40, "40", true),
-        (12, 8, 40, "0", true),
-        (2, 8, 41, "-1", true),
-        (1, 8, 41, "-1", true),
-        (2, 16, 41, "16777216/Colors 8", true),
+        (2, 4, 82, 82, false),
+        (15, 8, 40, 40, false),
+        (20, 8, 40, 40, true),
+        (12, 8, 40, 0, true),
+        (2, 8, 41, -1, true),
     ] {
         let rows: Vec<u8> =
             (0..41 * 40).map(|i| if i % 41 == 0 { 7 } else { (i % 41 * 3 + i / 41 * 5) as u8 }).collect();
@@ -667,6 +665,40 @@ fn a_predictor_we_do_not_undo_is_kept_and_the_file_still_shrinks() {
             let has = |t: &str| out.windows(t.len()).any(|x| x == t.as_bytes());
             let parms = format!("/Predictor {p}/BitsPerComponent {bits}/Columns {columns}");
             assert!(has(&parms) && has(&hex) == kept, "{entries} at {effort}");
+        }
+    }
+}
+
+#[test]
+fn a_flate_stream_whose_parameters_pdfium_refuses_is_kept() {
+    // Without a predictor too, and wherever the filter is in the chain: PDFium then reads the stored bytes themselves.
+    let hex = |d: &[u8]| (d.iter().map(|b| format!("{b:02x}")).collect::<String>() + ">").into_bytes();
+    let rows: Vec<u8> = (0..41 * 40).map(|i| (i % 41 * 3 + i / 41 * 5) as u8).collect();
+    let (last, first) = (hex(&zlib(&rows)), zlib(&hex(&rows)));
+    for (parms, kept) in [
+        ("/Columns 40", false),
+        ("/Columns 2147483640 /BitsPerComponent 1", false),
+        ("/Columns 2147483641 /BitsPerComponent 1", true),
+        ("/Columns 65536 /Colors 65536 /BitsPerComponent 0", true),
+        ("/Columns 4294967295 /Colors 0", true),
+        ("/Colors 4294967295 /Columns 0", true),
+        ("/Columns -1", true),
+        ("/Colors -1", true),
+        ("/BitsPerComponent -8", true),
+    ] {
+        for (stored, filters) in [
+            (&last, format!("/Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null << {parms} >>]")),
+            (&first, format!("/Filter [/FlateDecode /ASCIIHexDecode] /DecodeParms [<< {parms} >> null]")),
+        ] {
+            let entries = format!(
+                "/Type /XObject /Subtype /Image /Width 41 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8 \
+                 {filters}"
+            );
+            let pdf = page_of(&[stream_of(&entries, stored)]);
+            for effort in [0, 40] {
+                let image = stream(&smaller(&pdf, &quick().effort(effort)).0, 5);
+                assert_eq!(image.data == *stored, kept, "{filters} at {effort}");
+            }
         }
     }
 }
