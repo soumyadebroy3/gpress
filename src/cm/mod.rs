@@ -212,7 +212,8 @@ impl<I: Iterator<Item = u8>> Coder for Decoder<I> {
     #[inline]
     fn code16(&mut self, _bit: Option<u32>, p16: u32) -> u32 {
         let xmid = split(self.x1, self.x2, p16);
-        let bit = (self.x <= xmid) as u32;
+        // Not `as u32`: with that `unpack` takes 3 to 9% more CPU time.
+        let bit = if self.x <= xmid { 1 } else { 0 };
         if bit == 1 {
             self.x2 = xmid;
         } else {
