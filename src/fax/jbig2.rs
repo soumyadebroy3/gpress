@@ -6,11 +6,11 @@
 //! The bitmap convention is JBIG2's: 1 is a black pixel. (JBIG2Decode gives 1 for white, as PDF images
 //! expect, so the filter's output is the inverse of this bitmap.)
 
-use super::ccitt::{expand_row, row_changes, Image};
+use super::ccitt::{expand_row, Image};
 use crate::clock::Deadline;
 
 /// Probability estimation table (T.88 Table E.1): Qe, next index after an MPS, after an LPS, MPS switch.
-const QE: [(u32, u8, u8, bool); 47] = [
+const QE: [(u16, u8, u8, bool); 47] = [
     (0x5601, 1, 1, true),
     (0x3401, 2, 6, false),
     (0x1801, 3, 9, false),
@@ -63,6 +63,18 @@ const QE: [(u32, u8, u8, bool); 47] = [
 /// A context's state: table index (high 7 bits) and the more probable symbol (low bit).
 type Cx = u8;
 
+/// `QE` by state: Qe, the state after an MPS, after an LPS. (States past the table are never reached.)
+const STATES: [(u16, Cx, Cx); 256] = {
+    let mut t = [(0, 0, 0); 256];
+    let mut i = 0;
+    while i < 2 * QE.len() {
+        let ((qe, nmps, nlps, switch), mps) = (QE[i / 2], (i & 1) as u8);
+        t[i] = (qe, nmps << 1 | mps, nlps << 1 | (mps ^ switch as u8));
+        i += 1;
+    }
+    t
+};
+
 /// The MQ encoder (T.88 E.2), with the pending-byte carry handling of the flowcharts.
 pub struct MqEncoder {
     a: u32,
@@ -80,8 +92,8 @@ impl MqEncoder {
 
     #[inline]
     pub fn encode(&mut self, cx: &mut Cx, d: u32) {
-        let (qe, nmps, nlps, switch) = QE[(*cx >> 1) as usize];
-        let mps = (*cx & 1) as u32;
+        let (qe, after_mps, after_lps) = STATES[*cx as usize];
+        let (qe, mps) = (qe as u32, (*cx & 1) as u32);
         self.a -= qe;
         if d == mps {
             if self.a & 0x8000 != 0 {
@@ -93,15 +105,14 @@ impl MqEncoder {
             } else {
                 self.c += qe;
             }
-            *cx = nmps << 1 | mps as u8;
+            *cx = after_mps;
         } else {
             if self.a < qe {
                 self.c += qe;
             } else {
                 self.a = qe;
             }
-            let m = if switch { 1 - mps } else { mps };
-            *cx = nlps << 1 | m as u8;
+            *cx = after_lps;
         }
         loop {
             self.a <<= 1;
@@ -137,6 +148,19 @@ impl MqEncoder {
             self.c &= 0x7_FFFF;
             self.ct = 8;
         }
+    }
+
+    /// Eight 0s in context `cx`, as eight calls of `encode` would code them, when they take no renormalisation
+    /// (0 is the more probable symbol and A stays at 0x8000 or more); false, and nothing coded, when they do.
+    #[inline]
+    fn encode_blank(&mut self, cx: Cx) -> bool {
+        let qe = 8 * STATES[cx as usize].0 as u32;
+        let fits = cx & 1 == 0 && self.a >= 0x8000 + qe;
+        if fits {
+            self.a -= qe;
+            self.c += qe;
+        }
+        fits
     }
 
     /// FLUSH (E.2.9), then the 0xFF 0xAC end marker.
@@ -198,8 +222,8 @@ impl<'a> MqDecoder<'a> {
     /// DECODE: one decision in context cx, updating cx as the encoder did.
     #[inline]
     pub fn decode(&mut self, cx: &mut Cx) -> u32 {
-        let (qe, nmps, nlps, switch) = QE[(*cx >> 1) as usize];
-        let mps = (*cx & 1) as u32;
+        let (qe, after_mps, after_lps) = STATES[*cx as usize];
+        let (qe, mps) = (qe as u32, (*cx & 1) as u32);
         self.a -= qe;
         // The interval's lower Qe is the LPS's and the rest the MPS's, unless the rest is the smaller (A < Qe
         // now): then the two swap (the conditional exchange).
@@ -219,10 +243,9 @@ impl<'a> MqDecoder<'a> {
             }
         };
         if d == mps {
-            *cx = nmps << 1 | mps as u8;
+            *cx = after_mps;
         } else {
-            let m = if switch { 1 - mps } else { mps };
-            *cx = nlps << 1 | m as u8;
+            *cx = after_lps;
         }
         // RENORMD.
         loop {
@@ -237,6 +260,19 @@ impl<'a> MqDecoder<'a> {
             }
         }
         d
+    }
+
+    /// The next eight decisions in context `cx` when they are all 0 without a renormalisation (the inverse of
+    /// `MqEncoder::encode_blank`); false, and nothing decoded, when that is not certain.
+    #[inline]
+    fn decode_blank(&mut self, cx: Cx) -> bool {
+        let qe = 8 * STATES[cx as usize].0 as u32;
+        let fits = cx & 1 == 0 && self.a >= 0x8000 + qe && self.c >> 16 >= qe;
+        if fits {
+            self.a -= qe;
+            self.c -= qe << 16;
+        }
+        fits
     }
 
     /// BYTEIN: the next byte into the low half of C. After 0xFF the encoder put only 7 bits in the
@@ -291,7 +327,8 @@ impl Template {
         }
         t
     }
-    /// The context of pixel x (call for x = 0, 1, ... in order, then `push` the pixel's value).
+    /// The context of pixel x (call for x = 0, 1, ... in order, then `push` the pixel's value; eight blank pixels
+    /// under blank rows can be passed over, as everything held here is 0 then).
     #[inline]
     fn context(&mut self, r1: &[u8], r2: &[u8], x: usize) -> usize {
         self.l1 = (self.l1 << 1 | r1[M + x + 3] as usize) & 0x7F;
@@ -302,6 +339,12 @@ impl Template {
     fn push(&mut self, pixel: u8) {
         self.l0 = (self.l0 << 1 | pixel as usize) & 0xF;
     }
+}
+
+/// Whether the eight pixels of a padded row from index `at` on are there and all 0.
+#[inline]
+fn blank(row: &[u8], at: usize) -> bool {
+    row.get(at..at + 8).is_some_and(|p| p == [0; 8])
 }
 
 /// Generic region coding of `img` (inverted if asked: then black and white swap), template 0, typical
@@ -334,11 +377,24 @@ pub fn encode_generic(img: &Image, invert: bool, deadline: Deadline) -> Option<V
         }
         let (cur, r1, r2) = (&cur[0], &rest[0], &rest[1]);
         let mut t = Template::start(r1, r2);
-        for x in 0..w {
+        let mut x = 0;
+        while x < w {
             let c = t.context(r1, r2, x);
+            // Blank paper: eight 0 pixels whose contexts are all 0 are coded at once.
+            if c == 0
+                && x + 8 <= w
+                && blank(cur, M + x)
+                && blank(r1, M + x + 3)
+                && blank(r2, M + x + 2)
+                && e.encode_blank(cx[0])
+            {
+                x += 8;
+                continue;
+            }
             let p = cur[M + x];
             e.encode(&mut cx[c], p as u32);
             t.push(p);
+            x += 1;
         }
     }
     Some(e.finish())
@@ -370,8 +426,8 @@ pub fn decode_generic(
     let mut rows = [vec![0u8; w + 2 * M], vec![0u8; w + 2 * M], vec![0u8; w + 2 * M]];
     let mut img = Image::new(w);
     let mut ltp = 0u32;
-    let mut ch = Vec::new();
-    let mut flipped = vec![0u8; w];
+    // The changing elements of the row above, first of the row of 0s above the image.
+    let mut ch: Vec<u32> = if invert { vec![0] } else { Vec::new() };
     for y in 0..h {
         if y % 64 == 0 && deadline.passed() {
             return None;
@@ -381,32 +437,36 @@ pub fn decode_generic(
         let (cur, rest) = rows.split_at_mut(1);
         let (cur, r1, r2) = (&mut cur[0], &rest[0], &rest[1]);
         if ltp == 1 {
+            // The same changing elements as the row above, still in `ch`.
             cur.copy_from_slice(r1);
-            if y > 0 {
-                // The same changing elements as the row above (still in `ch`): no scan of the row.
-                if img.changes.len() + ch.len() > max_changes {
-                    return None;
-                }
-                img.push_row(&ch);
-                continue;
-            }
         } else {
             cur.fill(0);
+            ch.clear();
+            // The last pixel as the filter's bitmap has it; a row of the image starts white.
+            let mut last = invert as u8;
             let mut t = Template::start(r1, r2);
-            for x in 0..w {
+            let mut x = 0;
+            while x < w {
                 let c = t.context(r1, r2, x);
+                if c == 0
+                    && last == 0
+                    && x + 8 <= w
+                    && blank(r1, M + x + 3)
+                    && blank(r2, M + x + 2)
+                    && d.decode_blank(cx[0])
+                {
+                    x += 8;
+                    continue;
+                }
                 let p = d.decode(&mut cx[c]) as u8;
                 cur[M + x] = p;
                 t.push(p);
+                if p != last {
+                    ch.push(x as u32);
+                    last = p;
+                }
+                x += 1;
             }
-        }
-        if invert {
-            for x in 0..w {
-                flipped[x] = cur[M + x] ^ 1;
-            }
-            row_changes(&flipped, &mut ch);
-        } else {
-            row_changes(&cur[M..M + w], &mut ch);
         }
         if img.changes.len() + ch.len() > max_changes {
             return None;
@@ -502,6 +562,7 @@ pub fn read_pdf_stream_by(s: &[u8], invert: bool, max_changes: usize, deadline: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fax::ccitt::row_changes;
 
     fn rng(s: &mut u64) -> u64 {
         *s ^= *s << 13;
@@ -650,6 +711,38 @@ mod tests {
         let passed = Deadline::after(std::time::Duration::ZERO);
         assert_eq!(pdf_stream_by(&img, false, passed), None);
         assert_eq!(read_pdf_stream_by(&s, false, usize::MAX, passed), None);
+    }
+
+    #[test]
+    fn mostly_blank_pages_keep_their_bytes() {
+        // Pages where runs of blank pixels of every length come up, which are coded eight at a time: the hash is of
+        // the streams that coding each pixel by itself gives. Every fourth page starts with black rows two apart, which
+        // make black the likelier colour where all around is white.
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for w in 1..=200 {
+            for invert in [false, true] {
+                let mut s = w as u64;
+                let (mut img, mut px, mut ch) = (Image::new(w), vec![0u8; w], Vec::new());
+                let black = if w % 4 == 0 { 90 } else { 0 };
+                for y in 0..black + 40 {
+                    if y < black {
+                        px.fill((y % 3 == 0) as u8);
+                    } else if rng(&mut s).is_multiple_of(3) {
+                        px.fill(0);
+                    }
+                    let at = rng(&mut s) as usize % (4 * w);
+                    if at < w && y >= black {
+                        px[at] ^= 1;
+                    }
+                    row_changes(&px.iter().map(|p| p ^ invert as u8).collect::<Vec<_>>(), &mut ch);
+                    img.push_row(&ch);
+                }
+                let stream = pdf_stream(&img, invert);
+                assert_eq!(read_pdf_stream(&stream, invert, usize::MAX).unwrap(), img, "{w} wide, invert={invert}");
+                hash = stream.iter().fold(hash, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+            }
+        }
+        assert_eq!(hash, 0x709a_fbef_30b9_a8e1, "{hash:#x}");
     }
 
     #[test]
