@@ -1,10 +1,30 @@
 Every pull request merged into `main` (or into a branch that reached it), newest first, with its title as it stands on GitHub. Dates are UTC. What the recent ones give is on [Status and roadmap](Status-and-roadmap).
 
+## 2026-12-24
+
+| Pull request | Change |
+| --- | --- |
+| [#82](https://github.com/soumyadebroy3/gpress/pull/82) | Simpler code: one copy of each repeated step, 357 lines fewer |
+| [#80](https://github.com/soumyadebroy3/gpress/pull/80) | Fax pages and PNG-filtered images take less time, same bytes |
+| [#78](https://github.com/soumyadebroy3/gpress/pull/78) | Odd PDFs stay as they are where a rewrite changed what a reader shows |
+| [#81](https://github.com/soumyadebroy3/gpress/pull/81) | Faster Flate, same bytes: 8% less CPU at effort 0, 18% at 20, 7% at 40 |
+| [#79](https://github.com/soumyadebroy3/gpress/pull/79) | Command line and web wrapper: /dev/stdout, file names, refused options |
+| [#77](https://github.com/soumyadebroy3/gpress/pull/77) | Crafted PDFs: less memory and time, and a budget that holds in a stream |
+
+## 2026-12-23
+
+| Pull request | Change |
+| --- | --- |
+| [#76](https://github.com/soumyadebroy3/gpress/pull/76) | Update setup-node, setup-go and the CodeQL action |
+| [#74](https://github.com/soumyadebroy3/gpress/pull/74) | Reading a crafted PDF stays within a budget set by the file's size |
+| [#75](https://github.com/soumyadebroy3/gpress/pull/75) | Update sha2 to 0.11.3 and lepton_jpeg to 0.5.9, keeping old archives readable |
+
 ## 2026-12-22
 
 | Pull request | Change |
 | --- | --- |
 | [#73](https://github.com/soumyadebroy3/gpress/pull/73) | Cheaper image ranking at effort 40: 40% less CPU time for 98 bytes |
+| [#72](https://github.com/soumyadebroy3/gpress/pull/72) | Wiki: #63, #64, #69, #70 and #71 done; what --ignore-conformance does with signed files |
 | [#71](https://github.com/soumyadebroy3/gpress/pull/71) | Lossless output looks the same in MuPDF: the few-colours image step off by default |
 | [#69](https://github.com/soumyadebroy3/gpress/pull/69) | Hostile input: linear dictionaries, a time budget that holds at effort 40, /Encrypt in an /XRefStm stream |
 | [#70](https://github.com/soumyadebroy3/gpress/pull/70) | Command line: unknown flags refused, the output written whole or not at all |

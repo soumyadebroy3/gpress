@@ -716,8 +716,8 @@ mod tests {
     #[test]
     fn mostly_blank_pages_keep_their_bytes() {
         // Pages where runs of blank pixels of every length come up, which are coded eight at a time: the hash is of
-        // the streams that coding each pixel by itself gives. Every fourth page starts with black rows two apart, which
-        // make black the likelier colour where all around is white.
+        // the streams that coding each pixel by itself gives. On every fourth page every third row at the top is black,
+        // which makes black the likelier colour where all around is white.
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         for w in 1..=200 {
             for invert in [false, true] {

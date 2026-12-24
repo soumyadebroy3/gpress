@@ -42,7 +42,7 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   and up to three decoded copies of it (its content, and its new data decoded with and without its predictor;
   `self_check` says what a comparison holds), each at most `max_stream` in a job and 16 MiB in the self-check
   on the pool; for an image whose predictor is chosen again (one that decodes to at most 48 MiB, the rule
-  `rewrite_max_predictor_image`, which can only lower it), its samples, one candidate's input and two rows as well, and while the winner is encoded its filtered input, its plain encode,
+  `rewrite_max_predictor_image`, which can only lower it), its samples, one candidate's input and three rows as well, and while the winner is encoded its filtered input, its plain encode,
   and that encode's output and zlib copy. A 1-bit image tried as JBIG2 adds the changing elements of its rows
   (4 bytes each; at most 2^24, and at most 65,536 and 8 for each stored byte, so that the list follows the data
   as a fax image's does), once for the image and once for what the new stream decodes to; an image
