@@ -275,9 +275,9 @@ machine about 1.2 times slower by the benchmark's calibration, so the two time c
 Later changes moved some of these outputs: since #71 the few-colours step is off by default, and at level 100 an
 image's predictors are now ranked with the fast encoder (`rewrite_full_rank_level`), and since #78 a stream gets a
 Flate filter only when that also pays for its dictionary entry, which changes 31 of the 120 outputs at levels 0, 20
-and 100. Measured on 2026-12-22 on a 4-vCPU cloud machine, with the few-colours step off in both builds, that ranking
-took 45% less CPU time on this sample (525.8 s to 287.4 s, the mean of two runs each) and changed 4 outputs, 5 bytes
-larger in total. The JBIG2 decoder that reads fax images back (717bf45) was not timed. The other levels were not
+and 100. Measured on 2026-12-22 on a 4-vCPU cloud machine, with the few-colours step off in both builds, the cheaper
+ranking took 45% less CPU time on this sample (525.8 s to 287.4 s, the mean of two runs each) and changed 4 outputs, 5
+bytes larger in total. The JBIG2 decoder that reads fax images back (717bf45) was not timed. The other levels were not
 measured again: their times and outputs are the first run's. Both runs, with their builds and calibrations, are in
 [bench/RESULTS.md](bench/RESULTS.md#effort-levels). In the archive, data that already looks compressed is coded
 plainly below engine level 50 (efforts 0 and 20). The [reference](docs/reference.md#options) has the details.

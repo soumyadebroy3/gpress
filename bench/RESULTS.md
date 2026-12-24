@@ -400,7 +400,7 @@ share of the input on the 90 files the engine rewrites.
 - The six pull requests of 2026-12-24 (#77 to #82) together, on all 907 files at the public efforts 0, 20 and 40:
   `main` at 9aeca04 against `main` at dfa5302, one thread, two runs of each, the two builds side by side on two of
   four cores and then with the cores swapped. The figures are the user and system time of each process; the script is
-  not in this folder, no calibration was taken, and two runs of one build differ by up to 16%. CPU time went from 23.9
+  not in this folder, no calibration was taken, and two runs of one build differ by up to 17%. CPU time went from 23.9
   and 24.1 to 20.7 and 19.4 s at effort 0 (-17% over both runs), from 213 and 248 to 165 and 189 s at effort 20
   (-23%), and from 390 and 419 to 347 and 370 s at effort 40 (-11%). The highest peak of a file went from 51.8 to 53.2
   MiB, from 67.4 to 69.2 and from 95.3 to 85.5.
@@ -416,7 +416,7 @@ of few colours as Indexed ones by default (`palette`), ranks an image's predicto
 40 on (`rewrite_full_rank_level`), and gives a short stream a Flate filter only when that also pays for its dictionary
 entry (#78). Sizes only: nothing here was timed. On `main` at 2d3bf64, with the few-colours step, the 907 files came
 to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at 60, 104,077,694 at 80 and
-104,044,424 at 100: 10 files are larger without that step at effort 0, 12 at 20 and 40, and 11 above. On `main` at
+104,044,424 at 100: 10 files are larger without that step at effort 0, 11 at 20, 12 at 40, and 11 above. On `main` at
 5f4227c, before the cheaper ranking, they came to 106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and
 104,148,804 at 100, and the photo set to 20,510,831, 16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of
 the 907 files at effort 40 (6 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller). Before #78 the 907

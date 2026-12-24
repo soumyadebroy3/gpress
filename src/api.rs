@@ -226,13 +226,12 @@ pub struct Options {
     /// end, and so on (efforts 0 and 20 are its levels 0 and 20, efforts 40 and above its level 100, the rows
     /// `e100_`). Each has a name, a default and a range ([`FlateRules`]); they are the group `flate_` of
     /// [`Options::set_rule`], as in `set_rule("flate_e100_depth", 4096)` (or `flate_rules.set("e100_depth",
-    /// 4096)`). With none set the output is what it always was; any value in a
-    /// rule's range gives a correct output, only smaller or larger, sooner or later.
+    /// 4096)`). Any value in a rule's range gives a correct output, only smaller or larger, sooner or later.
     pub flate_rules: FlateRules,
     /// Normal PDF: the values the lossless rewrite decides by, each with a name, a default and a range
     /// (`RewriteRules`); they are the group `rewrite_` of [`Options::set_rule`], as in
-    /// `set_rule("rewrite_jbig2_min_saving", 10)` (or `rewrite_rules.set("jbig2_min_saving", 10)`). With none
-    /// set the output is what it always was; any value in a rule's range gives a correct output.
+    /// `set_rule("rewrite_jbig2_min_saving", 10)` (or `rewrite_rules.set("jbig2_min_saving", 10)`). Any value
+    /// in a rule's range gives a correct output.
     pub rewrite_rules: RewriteRules,
 }
 

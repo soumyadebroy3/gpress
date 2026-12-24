@@ -1,7 +1,7 @@
 //! The Flate encoders' rules: the tuning values of the two encoders (`deflate.rs` with `block.rs`, `matcher.rs`
 //! and `parse.rs`; `fast.rs`) as named settings. A rule has a default, which is the value the code had before
-//! it was a rule, and a lowest and a highest value. With no rule set the encoders give the bytes they always
-//! gave; any value in a rule's range gives a valid stream.
+//! it was a rule, and a lowest and a highest value. Any value in a rule's range gives a valid
+//! stream.
 //!
 //! What stays fixed: the facts of the format, the seed of the strong encoder's blend (the output must be the
 //! same on every run), the effort bands' edges (20, 40, 60, 80, 100: `pdf::rewrite` has tables on the same
