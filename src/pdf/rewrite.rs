@@ -569,7 +569,8 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
                 || colors.max(1).saturating_mul(bits.max(1)).saturating_mul(columns.max(1)) > i64::from(i32::MAX - 7)
         };
         let unknown = match st.name.as_slice() {
-            b"LZWDecode" => filters::unpredict(st, &data).is_err(),
+            // (Without a predictor the data is not copied to be checked: a file can chain many of these filters.)
+            b"LZWDecode" => filters::predictor(st).is_none_or(|p| p.0 != 1 && filters::unpredict(st, &data).is_err()),
             b"FlateDecode" => matches!(filters::unpredict(st, &[]), Err(filters::FilterError::Bad(_))),
             _ => return false,
         };
