@@ -450,11 +450,11 @@ fn a_hybrid_save_whose_stream_says_more_than_the_trailer_is_untouched() {
     for same in [file("", "", ""), file("", info, ""), file(info, info, "")] {
         assert!(matches!(optimize(&same, &opt).outcome, Outcome::Smaller(_)));
     }
-    let why = "unreadable: BadXref(\"/XRefStm stream with an entry other than the trailer's\")";
+    let why = "unreadable: /XRefStm stream with an entry other than the trailer's";
     untouched_for(&file(" /Encrypt 6 0 R", "", ""), why, &opt);
     untouched_for(&file(info, "", ""), why, &opt);
     // PDFium, pdf.js and MuPDF follow a real number too, qpdf a reference.
-    untouched_for(&file("", "", ".0"), "unreadable: BadXref(\"bad /XRefStm\")", &opt);
+    untouched_for(&file("", "", ".0"), "unreadable: bad /XRefStm", &opt);
 }
 
 #[test]
@@ -1039,9 +1039,13 @@ fn saves_that_are_too_long_together_or_do_not_read_leave_the_file_untouched() {
     p.obj(4, &text("NEW VERSION"));
     p.table(4, 1, &format!("/Size 6 /Root 1 0 R /Prev {x}"), None);
     let r = optimize(&p.d, &Options::effort(0));
-    let why = "keeps earlier revisions: revision 0 of 2: unreadable object 4";
-    assert!(matches!(&r.outcome, Outcome::Untouched(w) if w.starts_with(why)), "{:?}", r.outcome);
+    let why = "keeps earlier revisions: revision 0 of 2: unreadable object 4: stream runs past the end";
+    assert!(matches!(&r.outcome, Outcome::Untouched(w) if w == why), "{:?}", r.outcome);
     assert_eq!(r.data, p.d);
+
+    // What no save can be read from.
+    untouched_for(b"%!PS-Adobe-3.0", "unreadable: no %PDF- header", &Options::effort(0));
+    untouched_for(b"%PDF-1.4 cut short", "unreadable: no startxref and %%EOF at the end", &Options::effort(0));
 }
 
 #[test]

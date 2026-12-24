@@ -38,7 +38,7 @@ pub fn spend(room: &Cell<u64>, n: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn hexval(c: u8) -> Option<u8> {
+pub(super) fn hexval(c: u8) -> Option<u8> {
     match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),

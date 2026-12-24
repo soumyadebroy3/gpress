@@ -50,7 +50,7 @@ const PRIME_CONTENT: &[u8] = include_bytes!("prime_content.txt");
 
 struct Null;
 impl Coder for Null {
-    fn code(&mut self, bit: Option<u32>, _p: i32) -> u32 {
+    fn code16(&mut self, bit: Option<u32>, _p: u32) -> u32 {
         bit.unwrap_or(0)
     }
 }
@@ -1952,7 +1952,7 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
         std::thread::scope(|s| {
             let check = par::spawn(s, move || {
                 let mut st = PackStats::default();
-                let (restored, _) = run(pipe::StreamDecoder::new(rx), None, None, input.len(), &back, &mut st, claimed);
+                let (restored, _) = run(pipe::stream_decoder(rx), None, None, input.len(), &back, &mut st, claimed);
                 !st.damaged && restored.view() == input
             })?;
             let (copy, enc) =
@@ -2151,7 +2151,7 @@ fn fallback_decode(body: &[u8], len: usize, deadline: Deadline) -> Result<Vec<u8
     let mut out = Vec::with_capacity(reserve(len));
     for i in 0..len {
         if i & 0xfff == 0 {
-            if dcd.overrun() {
+            if dcd.exhausted() {
                 return Err(UnpackError::Damaged("the data ran out"));
             }
             if deadline.passed() {

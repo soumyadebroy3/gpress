@@ -861,19 +861,19 @@ crates.io. A default build depends on `aes`, `md-5` and `sha2` (RustCrypto, MIT 
   corpus from `CORPUS` (default `bench/corpus`, where `fetch_corpus.sh` puts it).
 - `deep_check.py`: what a change does to the outputs, on two builds of the tool side by side (base, the build a
   change starts from, and head, the build with it). `pdf` runs both over all 907 files as normal PDFs at engine
-  levels 0, 50 and 100 (lossless: `benchmark.py` passes `--engine-effort`, so the lossy image step of efforts 60
+  levels 0, 20 and 100 (lossless: `benchmark.py` passes `--engine-effort`, so the lossy image step of efforts 60
   to 100 is not measured), head again with 4 threads, and puts head's rewritten outputs whose bytes are not
   base's before every reader (`verify_pdf.py`, `verify_render.py`), one per file and output bytes, at most 200;
-  `archive` runs both over the 120-file sample as archives; `hostile` runs `security.py`'s damaged archives,
-  hostile PDFs and self-check on head, and the hostile PDFs on base for their cost. A part ends with a finding
-  (exit 1) for what a script can decide on any machine: an output larger than base's, a file one build rewrites
-  and the other leaves untouched, lost exactness, a file failing on head only or failing another way, a file not
-  measured on head, a setting in which no file works on both builds, other bytes with other thread counts, a
-  reader that shows a changed output differently from its original, a failing hostile case, a checking tool that
-  is missing or does not work on the control file, a step that failed; a part that could not start (no build, no
-  corpus, a bad argument) exits 2. Other bytes than base's are listed, not findings; CPU time and peak memory
-  are printed as `benchmark.py compare` gives them, as an indication. `selftest` plants each finding in made-up
-  results (CI runs it). The "Deep check" workflow (`.github/workflows/deep-check.yml`) builds the tool from
+  `archive` runs both over the 120-file sample as archives, at levels 0 and 100; `hostile` runs `security.py`'s
+  damaged archives, hostile PDFs and self-check on head, and the hostile PDFs on base for their cost. A part
+  ends with a finding (exit 1) for what a script can decide on any machine: an output larger than base's, a file
+  one build rewrites and the other leaves untouched, lost exactness, a file failing on head only or failing
+  another way, a file not measured on head, a setting in which no file works on both builds, other bytes with other
+  thread counts, a reader that shows a changed output differently from its original, a failing hostile case, a
+  checking tool that is missing or does not work on the control file, a step that failed; a part that could not
+  start (no build, no corpus, a bad argument) exits 2. Other bytes than base's are listed, not findings; CPU time
+  and peak memory are printed as `benchmark.py compare` gives them, as an indication. `selftest` plants each finding
+  in made-up results (CI runs it). The "Deep check" workflow (`.github/workflows/deep-check.yml`) builds the tool from
   every pull request into main and from main; when the two files differ, it runs the three parts and posts their
   reports as one comment (for a pull request from a fork, on the run's page), and when they are the same, the
   parts do not run and the comment says there is nothing to measure, also when only `bench/` changed.

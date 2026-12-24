@@ -12,15 +12,16 @@ nothing here needs GitHub, so the same commands work on any machine with both bi
     python3 -I bench/deep_check.py all      --base BIN --head BIN --out DIR   the three, then DIR/report.md
     python3 -I bench/deep_check.py selftest                                   plant each finding; it must be caught
 
-pdf      Both builds over every corpus file as a normal PDF: `benchmark.py time` at engine levels 0, 50 and 100
+pdf      Both builds over every corpus file as a normal PDF: `benchmark.py time` at engine levels 0, 20 and 100
          (lossless: benchmark.py passes --engine-effort, which leaves the lossy image step off) with one
-         thread, the two builds at the same time. Then head once more with 4 threads (levels 0 and 50):
+         thread, the two builds at the same time. Then head once more with 4 threads (levels 0 and 20):
          the bytes must be the same. Then every reader (qpdf --check, the object graph by value and PDFium in
          verify_pdf.py; Poppler, pdf.js and MuPDF in verify_render.py) on head's rewritten outputs whose bytes are not
          base's, one per file and output bytes, at most 200 (--verify-cap): the output is made again, must have
          the measured sha256, and is compared with its original.
-archive  Both builds over the 120-file sample as archives, engine levels 0, 50 and 100, one thread: each archive is
-         unpacked and compared with its input byte for byte (benchmark.py does that for every row).
+archive  Both builds over the 120-file sample as archives, engine levels 0 and 100 (20 gives the archives of 0), one
+         thread: each archive is unpacked and compared with its input byte for byte (benchmark.py does that for every
+         row).
 hostile  bench/security.py on head: the damaged archives, the hostile PDFs (one thread, then the default
          thread count) and the suite's check of itself. The hostile PDFs also on base, for the cost of each
          file on both builds.
@@ -61,8 +62,9 @@ import benchmark as bm  # noqa: E402
 import verify_render as vr  # noqa: E402
 
 BENCH, SECURITY, VERIFY_PDF = (os.path.join(HERE, n) for n in ('benchmark.py', 'security.py', 'verify_pdf.py'))
-EFFORTS = [0, 50, 100]
-THREADS_AGAIN, THREAD_EFFORTS = 4, [0, 50]  # head once more with this many threads, at these efforts
+EFFORTS = [0, 20, 100]  # the engine levels the public efforts mean (api.rs, engine_level)
+ARCHIVE_EFFORTS = [0, 100]  # an archive only asks whether the level is below the rule plain_below, 50
+THREADS_AGAIN, THREAD_EFFORTS = 4, [0, 20]  # head once more with this many threads, at these efforts
 VERIFY_CAP = 200  # changed outputs that go through the readers; the report says how many of how many
 VERIFY_WORKERS = 3
 VERIFY_TIMEOUT = 600  # seconds for verify_pdf.py on one pair (verify_render.py has its own limits)
@@ -279,7 +281,7 @@ def bench_time(run, log, engine, label, a, set_name, mode, efforts, threads):
     return subprocess.Popen(cmd, stdout=open(os.path.join(a.out, log), 'w'), stderr=subprocess.STDOUT)
 
 
-def measure_both(a, part, set_name, mode):
+def measure_both(a, part, set_name, mode, efforts):
     """`benchmark.py time` for base and head at the same time -> (the two run directories, what went wrong)."""
     runs = [os.path.join(a.out, f'{part}-{side}') for side in ('base', 'head')]
     for run, engine in zip(runs, (a.base, a.head)):  # benchmark.py continues a run it finds, whatever build made it
@@ -287,8 +289,8 @@ def measure_both(a, part, set_name, mode):
         if os.path.exists(meta) and json.load(open(meta)).get('engine_sha256') != bm.sha256_file(engine):
             say(f'{run} holds the rows of another build: give --out an empty directory')
             sys.exit(2)
-    say(f'{part}: both builds over {set_name}, efforts {a.efforts}')
-    ps = [bench_time(run, f'{part}-{side}.log', engine, label, a, set_name, mode, a.efforts, 1)
+    say(f'{part}: both builds over {set_name}, efforts {efforts}')
+    ps = [bench_time(run, f'{part}-{side}.log', engine, label, a, set_name, mode, efforts, 1)
           for run, side, engine, label in zip(runs, ('base', 'head'), (a.base, a.head), (a.base_label, a.head_label))]
     return runs, [f'benchmark.py time failed for {side} (exit {rc}): see {part}-{side}.log' for side, rc in zip(('base', 'head'), [p.wait() for p in ps]) if rc != 0]
 
@@ -320,9 +322,10 @@ def compare_text(runs):
 
 def part_pdf(a):
     t0 = time.time()
-    runs, errors = measure_both(a, 'pdf', a.set or 'all', 'pdf')
-    settings = load_settings(runs, 'pdf', a.efforts)
-    thread_efforts = [e for e in THREAD_EFFORTS if e in a.efforts]
+    efforts = a.efforts or EFFORTS
+    runs, errors = measure_both(a, 'pdf', a.set or 'all', 'pdf', efforts)
+    settings = load_settings(runs, 'pdf', efforts)
+    thread_efforts = [e for e in THREAD_EFFORTS if e in efforts]
     say(f'pdf: head again with {THREADS_AGAIN} threads, efforts {thread_efforts}')
     if thread_efforts and bench_time(runs[1], 'pdf-head-threads.log', a.head, a.head_label, a, a.set or 'all', 'pdf', thread_efforts, THREADS_AGAIN).wait() != 0:
         errors.append('benchmark.py time failed for head with more threads: see pdf-head-threads.log')
@@ -340,8 +343,9 @@ def part_pdf(a):
 
 def part_archive(a):
     t0 = time.time()
-    runs, errors = measure_both(a, 'archive', a.set or 'sample120', 'archive')
-    return {'part': 'archive', 'errors': errors, 'settings': load_settings(runs, 'archive', a.efforts), 'machine': machine(runs),
+    efforts = a.efforts or ARCHIVE_EFFORTS
+    runs, errors = measure_both(a, 'archive', a.set or 'sample120', 'archive', efforts)
+    return {'part': 'archive', 'errors': errors, 'settings': load_settings(runs, 'archive', efforts), 'machine': machine(runs),
             'compare': compare_text(runs), 'seconds': round(time.time() - t0)}
 
 
@@ -660,7 +664,7 @@ def main():
     ap.add_argument('--corpus', default=bm.DEFAULTS['corpus'], help='the corpus (default: $CORPUS, else bench/corpus)')
     ap.add_argument('--base-label', default='base', help='what the report calls the base build (a commit)')
     ap.add_argument('--head-label', default='head', help='what the report calls the head build (a commit)')
-    ap.add_argument('--efforts', default=','.join(str(e) for e in EFFORTS), help='engine levels to measure (default 0,50,100; lossless)')
+    ap.add_argument('--efforts', help='engine levels to measure (default 0,20,100 for pdf, 0,100 for archive; lossless)')
     ap.add_argument('--set', help='the list of files (default: all for pdf, sample120 for archive)')
     ap.add_argument('--limit', type=int, help='only the first N files of the list (a quick look)')
     ap.add_argument('--verify-cap', type=int, default=VERIFY_CAP, help=f'changed outputs put before the readers (default {VERIFY_CAP})')
@@ -671,7 +675,7 @@ def main():
         ap.error('--base, --head and --out are needed')
     a.base, a.head, a.out, a.corpus = (os.path.abspath(p) for p in (a.base, a.head, a.out, a.corpus))
     try:
-        a.efforts = [int(e) for e in a.efforts.split(',')]
+        a.efforts = a.efforts and [int(e) for e in a.efforts.split(',')]
     except ValueError:
         ap.error(f'--efforts: numbers with commas, not {a.efforts!r}')
     if a.set:

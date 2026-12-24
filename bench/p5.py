@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the threads and the store of outputs do for the normal-PDF writer, file by file.
 
-  p5.py run    NAME --engine BIN [--set S | --files F,G] [--efforts 0,50,100] [--threads 1,2,0] [--limit N]
+  p5.py run    NAME --engine BIN [--set S | --files F,G] [--efforts 0,20,100] [--threads 1,2,0] [--limit N]
                     [--store-budget B] [--timeout S] [--corpus DIR]
   p5.py report NAME [--base OTHER]
 
@@ -279,7 +279,7 @@ def main():
     g = r.add_mutually_exclusive_group()
     g.add_argument('--set', default='sample120', help='a list in bench/sets/ or a path (default sample120)')
     g.add_argument('--files', help='files relative to the corpus, comma-separated')
-    r.add_argument('--efforts', default='0,50,100', help="the engine's own levels, --engine-effort (default 0,50,100)")
+    r.add_argument('--efforts', default='0,20,100', help="the engine's own levels, --engine-effort (default 0,20,100)")
     r.add_argument('--threads', default='1,2,0')
     r.add_argument('--limit', type=int, default=0, help='only the N smallest files')
     r.add_argument('--store-budget', type=int, default=None, help="the engine's --store-budget (default: its own)")

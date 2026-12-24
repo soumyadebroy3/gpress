@@ -977,7 +977,7 @@ mod tests {
     }
 
     fn samples() -> Vec<Vec<u8>> {
-        let mut s = 7u64;
+        let mut s = 1u64;
         let mut rng = move || {
             s ^= s << 13;
             s ^= s >> 7;
@@ -996,7 +996,17 @@ mod tests {
                 rows.push(((x * x + y * 3) / 7 % 256) as u8 ^ (rng() % 3) as u8);
             }
         }
-        vec![b"abcabcabd".to_vec(), text, mixed, rows]
+        // Few letters and short copies of them: a parse uses distances that the code before it lacks.
+        let mut copies = vec![0; 40];
+        while copies.len() < 6000 {
+            let (from, v) = (rng() as usize % copies.len(), rng());
+            if v % 4 == 0 {
+                copies.extend_from_within(from..copies.len().min(from + 3 + v as usize / 4 % 4));
+            } else {
+                copies.push((v >> 8) as u8 % 16);
+            }
+        }
+        vec![b"abcabcabd".to_vec(), text, mixed, rows, copies]
     }
 
     #[test]

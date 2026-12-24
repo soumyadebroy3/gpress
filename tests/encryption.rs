@@ -180,6 +180,21 @@ fn every_standard_mode_is_rewritten_with_the_same_encryption() {
     }
 }
 
+/// An object outside an object stream (all of them by this rule; otherwise those of a generation above 0) has its
+/// strings encrypted for the object it is in.
+#[test]
+fn strings_outside_object_streams_are_encrypted_again() {
+    for name in ["r3_rc4_128", "r4_aes_128", "r6_aes_256"] {
+        let input = file(name);
+        let mut opt = opts();
+        assert!(std::sync::Arc::make_mut(&mut opt.rewrite_rules).set("object_streams", 0));
+        let r = optimize(&input, &opt);
+        assert!(matches!(&r.outcome, Outcome::Smaller(s) if s.object_streams == 0), "{name}: {:?}", r.outcome);
+        assert_eq!(values(&xref::open(&input).unwrap()), values(&xref::open(&r.data).unwrap()), "{name}");
+        assert!(find(&r.data, b"A note").is_none(), "{name}");
+    }
+}
+
 #[test]
 fn files_that_need_a_password_or_that_readers_disagree_on_are_left_untouched() {
     let r4 = "r4_aes_128";

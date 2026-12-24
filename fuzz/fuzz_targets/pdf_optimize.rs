@@ -1,7 +1,8 @@
 #![no_main]
 // Arbitrary bytes into the PDF reader and writer: a smaller file, the input untouched or a clean error,
 // never a panic. The library's guard turns a panic into Error::Internal, which is the bug this target
-// hunts, so that result fails the run too.
+// hunts, so that result fails the run too. So does a failed self-check: the input comes back whole, but the
+// output made from it did not read back as the same document.
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -9,8 +10,9 @@ fuzz_target!(|data: &[u8]| {
     // Lossless, with the lossy image step at its strongest level, and with every floor asked lower, the few-colours
     // step (off by default) and a value for each rule taken from the input's last bytes: 0 leaves the default, any other byte is a point of the
     // rule's range, 1 its lowest value and 255 its highest.
-    // The rules count at the engine level the first byte picks: the fast path, the bridge to 20 or the budgets.
-    let level = [0, 15, 40][usize::from(data.first().copied().unwrap_or(0)) % 3];
+    // The rules count at the engine level the input's length picks, one of the three the public efforts mean (its first
+    // byte is the same in every PDF).
+    let level = [0, 20, 100][data.len() % 3];
     let mut ruled = opt.clone().engine_effort(Some(level));
     ruled = ruled.lossy(Some(gpress::Lossy { photo_ppi: 1, art_ppi: 1, ..gpress::Lossy::level(3) })).palette(true);
     for ((name, _, lowest, highest), &b) in gpress::Options::rules().iter().zip(data.iter().rev()) {
@@ -22,8 +24,9 @@ fuzz_target!(|data: &[u8]| {
     for opt in [opt.clone(), opt.lossy(Some(gpress::Lossy::level(3))), ruled] {
         match gpress::optimize(data, &opt) {
             Ok(r) => {
-                if let gpress::Outcome::Untouched(_) = r.outcome {
+                if let gpress::Outcome::Untouched(why) = r.outcome {
                     assert_eq!(r.data, data);
+                    assert!(!why.starts_with("self-check"), "{why}");
                 }
             }
             Err(gpress::Error::Internal(why)) => panic!("a panic reached the guard: {why}"),

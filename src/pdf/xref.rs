@@ -20,6 +20,19 @@ pub enum LoadError {
     OutOfTime,
 }
 
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            LoadError::NoHeader => write!(f, "no %PDF- header"),
+            LoadError::NoStartXref => write!(f, "no startxref and %%EOF at the end"),
+            LoadError::BadXref(why) => write!(f, "{why}"),
+            LoadError::BadObject(n, why) => write!(f, "object {n}: {why}"),
+            LoadError::Missing(n) => write!(f, "object {n}: missing"),
+            LoadError::OutOfTime => write!(f, "out of time"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Entry {
     Free,
@@ -263,39 +276,17 @@ pub fn adds_nothing(a: &Dict, b: &Dict) -> bool {
     a.0.iter().all(|(k, v)| STRUCTURAL.contains(&k.as_slice()) || b.get(k.as_slice()) == Some(&v))
 }
 
-/// How deep arrays and dictionaries nest in `o` (the parser reads no more than 256 levels).
-fn nesting(o: &Obj) -> usize {
+/// Whether `o` is an array or a dictionary with others nested in it `levels` deep, `o` counted.
+pub(super) fn nested(o: &Obj, levels: usize) -> bool {
     match o {
-        Obj::Array(a) => 1 + a.iter().map(nesting).max().unwrap_or(0),
-        Obj::Dict(d) => 1 + d.0.iter().map(|(_, v)| nesting(v)).max().unwrap_or(0),
-        _ => 0,
+        Obj::Array(_) | Obj::Dict(_) if levels <= 1 => true,
+        Obj::Array(a) => a.iter().any(|x| nested(x, levels - 1)),
+        Obj::Dict(d) => d.0.iter().any(|(_, v)| nested(v, levels - 1)),
+        _ => false,
     }
 }
 
-/// How many times `startxref` appears in `d`, and where it first does: its 'x' is looked for first, the rarest of
-/// its bytes.
-fn find_startxref(d: &[u8]) -> (usize, Option<usize>) {
-    let (mut n, mut first) = (0, None);
-    let mut i = 5;
-    while let Some(p) = d.get(i..).and_then(|t| t.iter().position(|&b| b == b'x')) {
-        let x = i + p;
-        if d.get(x - 5..x + 4) == Some(b"startxref".as_slice()) {
-            n += 1;
-            first = first.or(Some(x - 5));
-        }
-        i = x + 1;
-    }
-    (n, first)
-}
-
-fn parse_uint(t: &[u8]) -> Option<usize> {
-    if t.is_empty() || !t.iter().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    std::str::from_utf8(t).ok()?.parse().ok()
-}
-
-/// `parse_uint` in 64 bits, the same on every platform.
+/// Digits as a number, in 64 bits so that every platform decides alike; None for anything else.
 fn parse_u64(t: &[u8]) -> Option<u64> {
     if t.is_empty() || !t.iter().all(|c| c.is_ascii_digit()) {
         return None;
@@ -458,11 +449,11 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
         && stream.is_some_and(|x| x < starts[1])
         && adds_nothing(&sections[1].1, &sections[0].1)
         && adds_nothing(&sections[0].1, &sections[1].1);
-    let (count, first_at) = find_startxref(data);
+    let marks = places(data, b"startxref", sections.len() + 1);
     let first_section = starts.iter().copied().min().unwrap_or(0);
     let one_save = (sections.len() == 1 || linearised || hybrid_tail)
-        && count <= sections.len()
-        && first_at.is_some_and(|at| at > first_section);
+        && marks.len() <= sections.len()
+        && marks.first().is_some_and(|&at| at > first_section);
     has_revisions |= !one_save;
     let mut objstm_last: HashMap<u32, (u32, usize)> = HashMap::new();
     for e in merged.values() {
@@ -604,7 +595,7 @@ fn root_metadata(doc: &Doc) -> Result<Option<u32>, String> {
             Some(&Obj::Ref(m, _)) => Ok(Some(m)),
             _ => Err("bad /Metadata in the catalog".into()),
         },
-        Err(e) if is_refusal(&e) => Err(format!("unreadable catalog: {e:?}")),
+        Err(e) if is_refusal(&e) => Err(format!("unreadable catalog: {e}")),
         _ => Err("unreadable catalog".into()),
     }
 }
@@ -710,13 +701,13 @@ fn read_rows(d: &[u8], off: usize, left: &mut Left, mut rare: Option<&mut Rare>)
     // Decoded only as far as the rows the file may have reach (see `row_limit`): a stream of more is
     // refused without holding it.
     let most = row_limit(d.len()).saturating_mul(rec).min(1 << 28);
-    let raw = decode_within(&s.dict, &s.data, most, &left.room).ok_or(LoadError::BadXref(
-        if left.room.get() < most as u64 {
+    let raw = decode_within(&s.dict, &s.data, most, &left.room).map_err(|_| {
+        LoadError::BadXref(if left.room.get() < most as u64 {
             NO_ROOM
         } else {
             "xref stream undecodable or more rows than the file can hold"
-        },
-    ))?;
+        })
+    })?;
     let field = |b: &[u8]| b.iter().fold(0u64, |a, &x| a << 8 | x as u64);
     let mut out = Vec::new();
     let mut p = 0;
@@ -782,7 +773,7 @@ fn read_table(d: &[u8], start: usize, left: &mut Left, mut rare: Option<&mut Rar
             }
             count_row(left)?;
             let off = parse_u64(&d[p..p + 10]).ok_or(LoadError::BadXref("bad table entry"))?;
-            let gen = parse_uint(&d[p + 11..p + 16]).ok_or(LoadError::BadXref("bad table entry"))?;
+            let gen = parse_u64(&d[p + 11..p + 16]).ok_or(LoadError::BadXref("bad table entry"))?;
             if d[p + 10] != b' ' || d[p + 16] != b' ' {
                 return Err(LoadError::BadXref("bad table entry"));
             }
@@ -797,7 +788,7 @@ fn read_table(d: &[u8], start: usize, left: &mut Left, mut rare: Option<&mut Rar
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or(LoadError::BadXref("object number beyond 32 bits"))?;
             if let Some(rare) = rare.as_deref_mut() {
-                rare.note(num, (e != Entry::Free) as u64, gen as u64);
+                rare.note(num, (e != Entry::Free) as u64, gen);
             }
             out.push((num, e));
             p += 18;
@@ -814,21 +805,22 @@ fn read_table(d: &[u8], start: usize, left: &mut Left, mut rare: Option<&mut Rar
 
 /// Decodes all filters of a stream (general filters only), predictors included.
 pub fn decode_fully(dict: &Dict, data: &[u8], limit: usize) -> Option<Vec<u8>> {
-    decode_within(dict, data, limit, &Cell::new(u64::MAX))
+    decode_within(dict, data, limit, &Cell::new(u64::MAX)).ok()
 }
 
-/// `decode_fully`, with what each stage decodes to taken from `room` too.
-fn decode_within(dict: &Dict, data: &[u8], limit: usize, room: &Cell<u64>) -> Option<Vec<u8>> {
-    let stages = chain(dict)?;
+/// `decode_fully`, with the reason (`TooLarge` when a stage would decode to more than `limit` bytes), and with what
+/// each stage decodes to taken from `room` too.
+fn decode_within(dict: &Dict, data: &[u8], limit: usize, room: &Cell<u64>) -> Result<Vec<u8>, FilterError> {
+    let stages = chain(dict).ok_or(FilterError::Unsupported)?;
     let mut cur = data.to_vec();
     for st in &stages {
-        cur = decode_stage(st, &cur, (limit as u64).min(room.get()) as usize).ok()?;
-        spend(room, cur.len() as u64).ok()?;
+        cur = decode_stage(st, &cur, (limit as u64).min(room.get()) as usize)?;
+        spend(room, cur.len() as u64).map_err(|_| FilterError::TooLarge)?;
         if st.name == b"FlateDecode" || st.name == b"LZWDecode" {
-            cur = unpredict(st, &cur).ok()?;
+            cur = unpredict(st, &cur)?;
         }
     }
-    Some(cur)
+    Ok(cur)
 }
 
 /// What the gate says of a file with earlier saves, which `rewrite` then writes as its newest save alone (also the
@@ -841,7 +833,7 @@ pub const TOO_MANY: &str = "keeps earlier revisions: too many to check for its s
 pub const MOST_SAVES: usize = 64;
 
 /// How deep the arrays and dictionaries in a trailer may nest for its file to be taken apart.
-const MOST_NESTED: usize = 16;
+pub(super) const MOST_NESTED: usize = 16;
 
 /// One save of a file, as `saves` finds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -954,7 +946,7 @@ pub fn saves_at_most(data: &[u8], most: usize, limits: Limits) -> Result<Vec<Sav
                 })?;
                 // (A reader that gives up inside a deep trailer loses the keys after that place: PDFium reads 63
                 // levels.)
-                let deep = read.1 .0.iter().any(|(_, v)| nesting(v) >= MOST_NESTED);
+                let deep = read.1 .0.iter().any(|(_, v)| nested(v, MOST_NESTED));
                 if read.1.has(b"XRefStm") || !rows_agree(read.0.iter()) || deep || rare.odd {
                     return Err(KEEPS);
                 }
@@ -1266,25 +1258,20 @@ impl<'a> Doc<'a> {
         drop(listed);
         heads.shrink_to_fit();
         heads.iter_mut().for_each(|h| h.twice = twice.contains(&h.num));
-        // Of the entries kept (up to the last one the cross-reference data points at) and the first one after
-        // them, only the last listed at each place may be read, wherever the others are listed: an entry is
-        // shared when one listed after it among those starts there too. Entries further on are never read, so
-        // they are not compared.
-        let mut order: Vec<(u32, usize)> =
-            heads.iter().enumerate().filter(|(_, h)| h.at != PAST).map(|(i, h)| (h.at, i)).collect();
+        // Each object kept is read up to where the next one starts, in whatever order the header lists them. Of the
+        // entries kept (up to the last one the cross-reference data points at) and the first one after them, only
+        // the last listed at each place may be read: an entry is shared when one listed after it among those starts
+        // there too. Entries further on are never read, so they are not compared.
+        let mut order: Vec<(u32, usize)> = heads.iter().map(|h| h.at).chain([beyond]).zip(0..).collect();
+        order.retain(|o| o.0 != PAST);
         order.sort_unstable();
         for (k, &(at, i)) in order.iter().enumerate() {
-            heads[i].shared = at == beyond || order.get(k + 1).is_some_and(|&(next, _)| next == at);
-            stats.shared += usize::from(heads[i].shared);
+            let Some(h) = heads.get_mut(i) else { continue }; // `beyond`
+            h.end = order.get(k + 1).map_or(len, |o| o.0);
+            h.shared = k + 1 < order.len() && h.end == at;
+            stats.shared += usize::from(h.shared);
         }
         drop(order);
-        // Each object kept is read up to where the next one starts, in whatever order the header lists them.
-        let mut starts: Vec<u32> = heads.iter().map(|h| h.at).chain([beyond]).filter(|&a| a != PAST).collect();
-        starts.sort_unstable();
-        for h in heads.iter_mut().filter(|h| h.at != PAST) {
-            h.end = starts.get(starts.partition_point(|&s| s <= h.at)).copied().unwrap_or(len);
-        }
-        drop(starts);
         self.held.set(self.held.get().saturating_add(cost));
         stats.decoded += 1;
         stats.largest = stats.largest.max(raw.len());

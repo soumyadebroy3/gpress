@@ -525,6 +525,22 @@ fn archive_restores_every_fax_layout_exactly() {
 
 #[test]
 #[cfg(feature = "archive")]
+fn archive_follows_references_to_the_fax_parameters() {
+    let img = page(500, 300);
+    let data = ccitt::encode(&img, &layout(&img, Scheme::G4, false));
+    let mut d = pdf(
+        "/Width 500 /Height 300 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms 6 0 R",
+        &data,
+    );
+    // The archive finds objects by their bytes, so it finds these too.
+    d.extend_from_slice(b"6 0 obj\n<< /K 7 0 R /Columns 500 >>\nendobj\n7 0 obj\n-1\nendobj\n");
+    let (packed, stats) = pack(&d);
+    assert_eq!(stats.fax, 1, "{stats:?}");
+    assert_eq!(unpack(&packed).unwrap(), d);
+}
+
+#[test]
+#[cfg(feature = "archive")]
 fn archive_refuses_damaged_fax_parts() {
     let img = page(300, 200);
     let d = fax_pdf(&img, Scheme::G4, "/ColorSpace /DeviceGray", "");

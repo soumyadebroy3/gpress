@@ -183,15 +183,8 @@ const PAD: [u8; 32] = [
 
 /// Algorithm 2: the file key from the empty user password (revisions 2 to 4), `n` bytes.
 pub fn key_r4(r: i64, n: usize, o: &[u8], p: u32, id0: &[u8], encrypt_metadata: bool) -> Vec<u8> {
-    let mut h = Md5::new();
-    h.update(PAD);
-    h.update(o);
-    h.update(p.to_le_bytes());
-    h.update(id0);
-    if r >= 4 && !encrypt_metadata {
-        h.update([0xff; 4]);
-    }
-    let mut d: [u8; 16] = h.finalize().into();
+    let clear: &[u8] = if r >= 4 && !encrypt_metadata { &[0xff; 4] } else { &[] };
+    let mut d = md5(&[&PAD, o, &p.to_le_bytes(), id0, clear]);
     if r >= 3 {
         for _ in 0..50 {
             d = md5(&[&d[..n]]);
@@ -213,10 +206,9 @@ pub fn user_value_r4(r: i64, key: &[u8], id0: &[u8]) -> Vec<u8> {
     x
 }
 
-/// Algorithm 2.B (revision 6), or plain SHA-256 (revision 5): the hash of a password, a salt and, for the
-/// owner, the /U value.
-pub fn hash_r6(r: i64, password: &[u8], salt: &[u8], udata: &[u8]) -> [u8; 32] {
-    let first = sha256(&[password, salt, udata]);
+/// Algorithm 2.B (revision 6), or plain SHA-256 (revision 5): the hash of the empty user password and a salt.
+pub fn hash_r6(r: i64, salt: &[u8]) -> [u8; 32] {
+    let first = sha256(&[salt]);
     if r < 6 {
         return first;
     }
@@ -224,14 +216,9 @@ pub fn hash_r6(r: i64, password: &[u8], salt: &[u8], udata: &[u8]) -> [u8; 32] {
     // At least 64 rounds, then until the last byte of E is at most the round number minus 32 (at most 288).
     let mut round: i64 = 0;
     loop {
-        let mut one = Vec::with_capacity(password.len() + k.len() + udata.len());
-        one.extend_from_slice(password);
-        one.extend_from_slice(&k);
-        one.extend_from_slice(udata);
-        let k1 = one.repeat(64);
         let c = Aes::new(&k[..16]).expect("16-byte key");
         let iv: [u8; 16] = k[16..32].try_into().expect("16 bytes");
-        let e = cbc_encrypt(&c, &iv, &k1);
+        let e = cbc_encrypt(&c, &iv, &k.repeat(64));
         // The first 16 bytes as a big-endian number, modulo 3 (256 is 1 modulo 3, so the byte sum will do).
         let m = e[..16].iter().map(|&b| b as u32).sum::<u32>() % 3;
         k = match m {
@@ -288,13 +275,11 @@ pub fn unseal(file_key: &[u8], m: Method, num: u32, gen: u16, data: &[u8]) -> Re
 /// An encrypted file's security handler, opened with the empty user password.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crypt {
-    pub v: i64,
     pub r: i64,
     /// The file encryption key.
     pub key: Vec<u8>,
-    /// How streams and strings are encrypted (/StmF, /StrF).
-    pub stm: Method,
-    pub strs: Method,
+    /// How streams and strings are encrypted (/StmF and /StrF, which name the same filter: see `crypt_filter`).
+    pub method: Method,
     /// /EncryptMetadata (false only with /V 4 or 5).
     pub encrypt_metadata: bool,
     /// The catalog's /Metadata stream: not encrypted when `encrypt_metadata` is false (set by the reader).
@@ -418,23 +403,17 @@ impl Crypt {
             return Err("/EncryptMetadata false with /V below 4".into());
         }
         let length = dict.get(b"Length");
-        let (n, stm, strs) = match (v, r) {
-            (1, 2) | (1, 3) if length_is(length, &[40]) => (5, Method::Rc4, Method::Rc4),
+        let (n, method) = match (v, r) {
+            (1, 2) | (1, 3) if length_is(length, &[40]) => (5, Method::Rc4),
             // Readers disagree on a missing /Length here, and on revision 2 with a key longer than 40 bits.
             (2, 2) | (2, 3) => match length {
                 Some(&Obj::Int(l)) if (40..=128).contains(&l) && l % 8 == 0 && (r == 3 || l == 40) => {
-                    ((l / 8) as usize, Method::Rc4, Method::Rc4)
+                    ((l / 8) as usize, Method::Rc4)
                 }
                 _ => return Err("bad /Length".into()),
             },
-            (4, 4) if length_is(length, &[128]) => {
-                let m = crypt_filter(dict, 4)?;
-                (16, m, m)
-            }
-            (5, 5) | (5, 6) if length_is(length, &[256]) => {
-                let m = crypt_filter(dict, 5)?;
-                (32, m, m)
-            }
+            (4, 4) if length_is(length, &[128]) => (16, crypt_filter(dict, 4)?),
+            (5, 5) | (5, 6) if length_is(length, &[256]) => (32, crypt_filter(dict, 5)?),
             _ => return Err(format!("unsupported /V {v} /R {r} (or its /Length)")),
         };
         let key = if r <= 4 {
@@ -461,11 +440,11 @@ impl Crypt {
             let ue = string(dict, b"UE", 32..=32)?;
             let perms = string(dict, b"Perms", 16..=16)?;
             // Algorithm 11: the empty password is the user password if its hash with the validation salt is /U.
-            if hash_r6(r, b"", &u[32..40], b"")[..] != u[..32] {
+            if hash_r6(r, &u[32..40])[..] != u[..32] {
                 return Err("needs a password".into());
             }
             // Algorithm 2.A: the file key is /UE decrypted with the hash of the password and the key salt.
-            let ik = hash_r6(r, b"", &u[40..48], b"");
+            let ik = hash_r6(r, &u[40..48]);
             let fk = cbc_decrypt(&Aes::new(&ik).expect("32-byte key"), &[0; 16], ue);
             // Algorithm 13: /Perms decrypted with the file key confirms it (and /P and /EncryptMetadata).
             let mut b = [0u8; 16];
@@ -476,7 +455,7 @@ impl Crypt {
             }
             fk
         };
-        Ok(Crypt { v, r, key, stm, strs, encrypt_metadata, metadata: None, dict: dict.clone(), obj, parts: Vec::new() })
+        Ok(Crypt { r, key, method, encrypt_metadata, metadata: None, dict: dict.clone(), obj, parts: Vec::new() })
     }
 
     /// Whether object `n` belongs to the encryption dictionary (stored as it is, never encrypted).
@@ -486,17 +465,13 @@ impl Crypt {
 
     /// A short description, e.g. "R4/AESV2".
     pub fn describe(&self) -> String {
-        let m = |m: Method| match m {
+        let m = match self.method {
             Method::Identity => "Identity",
             Method::Rc4 => "RC4",
             Method::Aes128 => "AESV2",
             Method::Aes256 => "AESV3",
         };
-        if self.stm == self.strs {
-            format!("R{}/{}", self.r, m(self.stm))
-        } else {
-            format!("R{}/{}+{}", self.r, m(self.stm), m(self.strs))
-        }
+        format!("R{}/{m}", self.r)
     }
 
     /// How a stream's data is encrypted. An error for streams that readers may treat differently: a crypt
@@ -525,7 +500,7 @@ impl Crypt {
                 return Err("metadata stream that readers may decrypt differently");
             }
         }
-        Ok(self.stm)
+        Ok(self.method)
     }
 
     /// An object as read from the file (`num gen obj`, not inside an object stream) with its strings and
@@ -539,7 +514,7 @@ impl Crypt {
         let data_method = match &o {
             Obj::Stream(s) => {
                 let m = self.stream_method(num, &s.dict)?;
-                if m == Method::Identity && self.stm != Method::Identity && has_string(&o) {
+                if m == Method::Identity && self.method != Method::Identity && has_string(&o) {
                     // Readers disagree on the strings of unencrypted metadata.
                     return Err("strings in an unencrypted metadata stream's dictionary");
                 }
@@ -547,7 +522,7 @@ impl Crypt {
             }
             _ => None,
         };
-        map_strings(&mut o, &mut |s| unseal(&self.key, self.strs, num, gen, s))?;
+        map_strings(&mut o, &mut |s| unseal(&self.key, self.method, num, gen, s))?;
         if let (Obj::Stream(s), Some(m)) = (&mut o, data_method) {
             s.data = unseal(&self.key, m, num, gen, &s.data)?;
         }
@@ -562,14 +537,20 @@ impl Crypt {
         std::array::from_fn(|i| h[i])
     }
 
+    /// Encrypts the strings inside `o` for object `num gen`; how many there were.
+    fn seal_strings(&self, num: u32, gen: u16, o: &mut Obj) -> Result<u32, &'static str> {
+        let mut k = 0u32;
+        map_strings(o, &mut |s| {
+            k += 1;
+            seal(&self.key, self.method, num, gen, &self.iv(num, gen, k - 1), s)
+        })?;
+        Ok(k)
+    }
+
     /// A non-stream object with its strings encrypted for object `num gen`.
     pub fn seal_object(&self, num: u32, gen: u16, o: &Obj) -> Result<Obj, &'static str> {
         let mut o = o.clone();
-        let mut k = 0u32;
-        map_strings(&mut o, &mut |s| {
-            k += 1;
-            seal(&self.key, self.strs, num, gen, &self.iv(num, gen, k - 1), s)
-        })?;
+        self.seal_strings(num, gen, &mut o)?;
         Ok(o)
     }
 
@@ -577,11 +558,7 @@ impl Crypt {
     pub fn seal_stream(&self, num: u32, gen: u16, dict: &Dict, data: &[u8]) -> Result<(Dict, Vec<u8>), &'static str> {
         let m = self.stream_method(num, dict)?;
         let mut d = Obj::Dict(dict.clone());
-        let mut k = 0u32;
-        map_strings(&mut d, &mut |s| {
-            k += 1;
-            seal(&self.key, self.strs, num, gen, &self.iv(num, gen, k - 1), s)
-        })?;
+        let k = self.seal_strings(num, gen, &mut d)?;
         let data = seal(&self.key, m, num, gen, &self.iv(num, gen, k), data)?;
         match d {
             Obj::Dict(d) => Ok((d, data)),
@@ -770,17 +747,17 @@ mod tests {
             ),
         ] {
             let u = hex(u);
-            assert_eq!(hash_r6(r, b"", &u[32..40], b"")[..], u[..32], "R{r}");
-            let ik = hash_r6(r, b"", &u[40..48], b"");
+            assert_eq!(hash_r6(r, &u[32..40])[..], u[..32], "R{r}");
+            let ik = hash_r6(r, &u[40..48]);
             let fk = cbc_decrypt(&Aes::new(&ik).unwrap(), &[0; 16], &hex(ue));
             assert_eq!(to_hex(&fk), key, "R{r}");
             let mut b: [u8; 16] = hex(perms).try_into().unwrap();
             Aes::new(&fk).unwrap().decrypt(&mut b);
             assert_eq!((&b[..4], b[8], &b[9..12]), (&p.to_le_bytes()[..], b'T', &b"adb"[..]), "R{r}");
         }
-        // A wrong password hash is not /U.
+        // The hash of another salt is not /U.
         let u = hex("1f16eb26ccdf26c5e36eaa6e01eb6a03a0d8fa2d7f4a1a65be26a4e11dadc1f5ba33e5d37dcccc4cfb214f04a86c4b46");
-        assert_ne!(hash_r6(6, b"x", &u[32..40], b"")[..], u[..32]);
+        assert_ne!(hash_r6(6, &u[40..48])[..], u[..32]);
     }
 
     #[test]
