@@ -2171,7 +2171,7 @@ fn self_check(
     if !xref::adds_nothing(trailer, &doc2.trailer) {
         return Err("self-check: trailer differs".into());
     }
-    let objs2 = load_reachable(&doc2)?;
+    let objs2 = load_reachable(&doc2).map_err(|e| format!("self-check: {e}"))?;
     let a: BTreeSet<u32> = objs.keys().copied().collect();
     let b: BTreeSet<u32> = objs2.keys().copied().collect();
     if a != b {
@@ -2858,6 +2858,14 @@ mod effort_tests {
                 let pool = par::Pool::new(threads);
                 assert_eq!(self_check(&objs, &out_a.data, &doc.trailer, None, &[], Some(&pool), Deadline::NONE), Ok(0));
                 let wrong = self_check(&objs, &out_b.data, &doc.trailer, None, &[], Some(&pool), Deadline::NONE);
+                // An object that can't be read in the output is found by the self-check as well.
+                let mut lost = out_a.data.clone();
+                let at = lost.windows(8).position(|w| w == b"\n4 0 obj").unwrap() + 1;
+                lost[at] = b'9';
+                assert_eq!(
+                    self_check(&objs, &lost, &doc.trailer, None, &[], Some(&pool), Deadline::NONE),
+                    Err("self-check: unreadable object 4: object number at offset differs".into())
+                );
                 // Past the deadline no stream is compared.
                 let gone = Deadline::after(std::time::Duration::ZERO);
                 let late = self_check(&objs, &out_b.data, &doc.trailer, None, &[], Some(&pool), gone);

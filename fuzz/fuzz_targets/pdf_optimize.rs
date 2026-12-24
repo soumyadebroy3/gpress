@@ -2,7 +2,7 @@
 // Arbitrary bytes into the PDF reader and writer: a smaller file, the input untouched or a clean error,
 // never a panic. The library's guard turns a panic into Error::Internal, which is the bug this target
 // hunts, so that result fails the run too. So does a failed self-check: the input comes back whole, but the
-// output made from it was wrong.
+// output made from it did not read back as the same document.
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
