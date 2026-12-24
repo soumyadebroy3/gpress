@@ -40,6 +40,11 @@ test("the module loads from bytes of every kind", async () => {
   await works(otherModule);
 });
 
+test("a bundler for the browser finds no Node module to resolve", () => {
+  const js = readFileSync(new URL("../dist/gpress.js", import.meta.url), "utf8");
+  assert.doesNotMatch(js, /\b(from|import|require)\b[^[;\n]*["'`]node:/);
+});
+
 test("the module loads from a file and from a Response", async () => {
   await works(fileURLToPath(url));
   await works(url);

@@ -209,11 +209,9 @@ pub mod type1;
 
 #[derive(Debug, Default, Clone)]
 pub struct PackStats {
-    pub syntax_bytes: usize,
     pub streams: usize,
     pub rebuilt: usize,
     pub rebuilt_bytes: usize,
-    pub raw_stream_bytes: usize,
     pub decoded_bytes: usize,
     pub unpredicted_images: usize,
     /// Type 1 fonts coded with their encryption removed.
@@ -1130,7 +1128,7 @@ struct Feed<'a> {
 }
 
 impl Feed<'_> {
-    /// Hands the decoded bytes to `f` in order, a Deflate block at a time. False if `f` stopped, or if they
+    /// Hands the decoded bytes to `f` in order, a piece at a time. False if `f` stopped, or if they
     /// aren't the `dlen` bytes they were when the stream was planned. (`dyn`: one inflater for every caller.)
     fn each(&self, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         matches!(zlib::unwrap_pieces(self.raw, self.dlen, f), Ok(Some((n, _))) if n == self.dlen)
@@ -1387,12 +1385,10 @@ fn run<'d, C: Coder>(
                 let mut flat = false;
                 if tag == T_SYNTAX {
                     io.m.set_kind(Kind::Syntax, Geom::default(), out.len() as u64);
-                    stats.syntax_bytes += n;
                 } else {
                     flat = io.byte(src.map(|x| (font.is_none() && plainly(x, io.plain, io.rules)) as u8)) == 1;
                     io.m.set_kind(Kind::Raw, Geom::default(), out.len() as u64);
                     stats.streams += 1;
-                    stats.raw_stream_bytes += n;
                     if flat {
                         stats.flat_bytes += n;
                     }

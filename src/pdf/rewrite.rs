@@ -11,6 +11,7 @@ use super::filters::{self, chain, decode_stage, is_general, Stage};
 use super::images;
 use super::indexed;
 use super::object::*;
+use super::place::num;
 use super::rules::{RewriteRules, Rule as R};
 use super::xref::{self, Doc, Entry};
 use crate::clock::{self, Deadline};
@@ -72,6 +73,8 @@ pub struct Options {
     pub rewrite_encrypted: bool,
     /// The lossy image step (see `crate::pdf::lossy`); `Lossy::OFF` leaves every image to the lossless path.
     pub lossy: super::lossy::Lossy,
+    /// Give the input untouched when that step changes no image: for a caller that has the lossless output.
+    pub only_if_lossy: bool,
     /// The rules that step works by, the same whatever `lossy` asks for.
     pub rules: super::lossy::LossyRules,
     /// Stop when this passes (checked between streams and Flate segments, and while a fax image or a JPEG is
@@ -101,6 +104,7 @@ impl Default for Options {
             jpeg_tables: d.jpeg_tables,
             rewrite_encrypted: d.rewrite_encrypted,
             lossy: super::lossy::Lossy::OFF,
+            only_if_lossy: false,
             rules: Default::default(),
             deadline: Deadline::NONE,
             rewrite_rules: Arc::default(),
@@ -287,7 +291,8 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     // The cross-reference stream written has a row for every number up to the highest one the document
     // uses, so a file whose numbers go beyond what its size allows for rows (the reader's bound on the rows
     // a file may have) would cost rows out of all proportion to its size. Such a file is left untouched.
-    if highest_number(doc, objs, crypt) as u64 + 1 > xref::row_limit(doc.data.len()) as u64 {
+    let highest = highest_number(doc, objs, crypt);
+    if highest as u64 + 1 > xref::row_limit(doc.data.len()) as u64 {
         return Err("object numbers far apart".into());
     }
     // PDFium opens a file whose trailer holds a value nested 64 dictionaries deep, and not what would be
@@ -295,6 +300,12 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     // stops far below that, and counts arrays like dictionaries.
     if doc.trailer.0.iter().any(|(_, v)| nested(v, 16)) {
         return Err("a trailer value nested too deeply".into());
+    }
+    // The trailer's entries go into the dictionary of the cross-reference stream, where some readers take these two for
+    // the stream's own: with an /F MuPDF can then find no page and pdf.js doesn't open the file, and with a /DP pdf.js and
+    // Poppler can fail.
+    if doc.trailer.has(b"F") || doc.trailer.has(b"DP") {
+        return Err("a trailer entry that means something else in a stream".into());
     }
     // A reference to an object missing from the cross-reference data is null — unless the object is
     // physically in the file, where some readers find it anyway.
@@ -312,13 +323,24 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     if holds_header(doc.data, &dangling) {
         return Err("an object in the file is missing from its cross-reference data".into());
     }
-    // A rewrite keeps only what the trailer reaches, and without a catalog that is not the document.
-    let catalog = match doc.trailer.get(b"Root") {
-        Some(Obj::Ref(n, _)) => objs.get(n).map(|(_, o)| o),
+    // A rewrite keeps only what the trailer reaches, and without a catalog and its page tree that is not the document:
+    // PDFium then looks for objects through the whole file, object streams too.
+    let at = |o| match o {
+        Some(&Obj::Ref(n, _)) => objs.get(&n).map(|(_, o)| o),
         direct => direct,
     };
-    if !matches!(catalog, Some(Obj::Dict(_))) {
-        return Err("no document catalog".into());
+    // References are followed to the end: a chain longer than the objects is a loop.
+    let end = |o| (0..objs.len()).fold(o, |o, _| at(o));
+    let Some(Obj::Dict(catalog)) = at(doc.trailer.get(b"Root")) else { return Err("no document catalog".into()) };
+    if let Some(pages) = catalog.get(b"Pages") {
+        let Some(Obj::Dict(pages)) = end(Some(pages)) else { return Err("no page tree".into()) };
+        // MuPDF and Poppler open no file that counts more pages than it has objects, and the one written can have
+        // fewer. (A number too long to read is one too high.)
+        if let Some(count @ (Obj::Int(_) | Obj::Real(_))) = end(pages.get(b"Count")) {
+            if num(count).is_none_or(|n| n > f64::from(highest) + 1.0) {
+                return Err("more pages counted than objects".into());
+            }
+        }
     }
     if !conformance {
         return Ok(());
@@ -346,7 +368,7 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
                     }
                     Some(_) => {}
                     None => {
-                        why.get_or_insert("metadata too large to check for PDF/A".into());
+                        why.get_or_insert("metadata that can't be checked for PDF/A".into());
                     }
                 }
             }
@@ -358,20 +380,15 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     }
 }
 
-/// A metadata stream's text for the PDF/A check, each stage decoded to at most 16 MiB: None when a stage would
-/// decode further (the check can't be made, so the file is left as it is), empty when it doesn't decode.
+/// A metadata stream's text for the PDF/A check, each stage decoded to at most 16 MiB. None when it can't be read (a
+/// stage would decode further, the data is damaged, its filter is unknown or given by reference, readers differ on its
+/// parameters): the claim may be there, so the file is left as it is.
 fn metadata_text(s: &Stream) -> Option<Vec<u8>> {
-    let Some(stages) = chain(&s.dict) else { return Some(Vec::new()) };
     let mut data = s.data.clone();
-    for st in &stages {
-        data = match decode_stage(st, &data, 16 << 20) {
-            Ok(d) => d,
-            Err(super::filters::FilterError::TooLarge) => return None,
-            Err(_) => return Some(Vec::new()),
-        };
+    for st in &chain(&s.dict)? {
+        data = decode_stage(st, &data, 16 << 20).ok()?;
         if st.name == b"FlateDecode" || st.name == b"LZWDecode" {
-            let Ok(d) = super::filters::unpredict(st, &data) else { return Some(Vec::new()) };
-            data = d;
+            data = filters::unpredict(st, &data).ok()?;
         }
     }
     Some(data)
@@ -553,23 +570,44 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
             return None;
         }
     }
+    // Sizes are compared as if behind Flate alone: data without any filter is a /Filter entry smaller than that.
+    let bare = if stages.len() == k { b"/Filter/FlateDecode".len() } else { 0 };
+    let need = if k == 0 { need.saturating_sub(bare) } else { need };
     // The stored bytes are read where they are, not copied: with no general filter they are the data.
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for st in &stages[..k] {
         data = Cow::Owned(decode_stage(st, &data, opt.max_stream).ok()?);
     }
-    let carried: Option<Dict> = if k > 0 {
-        stages[k - 1].parms.clone().and_then(|mut p| {
-            p.remove(b"EarlyChange");
-            if p.has(b"Predictor") {
-                Some(p)
-            } else {
-                None
-            }
-        })
-    } else {
-        None
+    // PDFium can show a predictor we don't undo one way behind LZW and another behind Flate. And at any place in the
+    // chain it can read the stored bytes themselves where a parameter is no whole number or out of range (/Columns 0),
+    // or a row has more than i32::MAX - 7 bits. (A 0 counts as 1: the other two can be too large already.) Such a stream
+    // is kept, and one with an unknown predictor too.
+    let odd = |st: &Stage| {
+        let refused = |(_, colors, bits, columns): (i64, i64, i64, i64)| {
+            colors.min(bits).min(columns) < 0
+                || colors.max(1).saturating_mul(bits.max(1)).saturating_mul(columns.max(1)) > i64::from(i32::MAX - 7)
+        };
+        let unknown = match st.name.as_slice() {
+            b"LZWDecode" => filters::unpredict(st, &data).is_err(),
+            b"FlateDecode" => matches!(filters::unpredict(st, &[]), Err(filters::FilterError::Bad(_))),
+            _ => return false,
+        };
+        unknown || filters::predictor(st).is_some_and(refused)
     };
+    if stages[..k].iter().any(odd) {
+        return None;
+    }
+    // Only Flate and LZW have predictors: another filter's /Predictor means nothing and is not carried over, where
+    // it would come to mean something behind our Flate.
+    let carried: Option<Dict> = stages[..k]
+        .last()
+        .filter(|st| matches!(st.name.as_slice(), b"FlateDecode" | b"LZWDecode"))
+        .and_then(|st| st.parms.clone())
+        .filter(|p| p.has(b"Predictor"))
+        .map(|mut p| {
+            p.remove(b"EarlyChange");
+            p
+        });
     let rest = &stages[k..];
     // On the bridge to 20, what won't shrink is left alone (the rule `bridge_test`): a stream the plan gives the
     // strong encoder (`on_bridge`), other than an image and already compressed by Flate, whose re-encode at effort 0's
@@ -585,7 +623,7 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         && stages[..k].iter().any(|st| st.name == b"FlateDecode")
         && s.dict.name(b"Subtype") != Some(b"Image")
         // The data without any filter is an alternative too (below); when it is smaller, go on.
-        && data.len() >= s.data.len()
+        && data.len() >= s.data.len() + bare
     {
         let fast = flate::Options {
             shared: opt.flate.shared.clone(),
@@ -679,7 +717,10 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         }
     }
     // No general filter at all (e.g. a JPEG that Flate can't shrink), only without predictor bytes.
-    if carried.is_none() && k > 0 && !shape_matters && data.len() < best_len {
+    // (As the first candidate it is held to `cut` itself: `need` stops at 0.)
+    let first = best.is_none() && !jpeg_alone;
+    let limit = if first { (s.data.len() + bare).saturating_sub(cut) } else { best_len + bare };
+    if carried.is_none() && k > 0 && !shape_matters && data.len() < limit {
         let mut d = s.dict.clone();
         set_chain(&mut d, rest);
         best_len = data.len();
@@ -755,17 +796,16 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
 /// Indexed), whose filters are general ones only. A form drops /Filter and /DecodeParms and holds the pixels as
 /// we read them through those, so nothing may hang on the two entries and every reader must read them our way:
 /// no reference in them (the object it names could become unreachable, and a /Predictor that is one is not
-/// followed here), no /DP (Poppler 24.02 reads it as /DecodeParms, PDFium 7999 does not), and a predictor only
-/// as the predictor search takes one (`samples`): a number, with the image's own geometry, a TIFF one at 8 bits
-/// only. PDFium 7999 undoes a TIFF predictor with the image's own components, whatever its /Colors and
-/// /BitsPerComponent say.
+/// followed here), a chain readers agree on (`chain`), and a predictor only as the predictor search takes one
+/// (`samples`): a number, with the image's own geometry, a TIFF one at 8 bits only. PDFium 7999 undoes a TIFF
+/// predictor with the image's own components, whatever its /Colors and /BitsPerComponent say.
 fn plain_encoding(d: &Dict) -> bool {
     let (colors, bpc) = match indexed::plain_image(d) {
         Some((m, ..)) => (m as i64, 8),
         None if crate::fax::pdf::one_bit(d).is_ok() => (1, 1),
         None => return false,
     };
-    let mut direct = !d.has(b"DP");
+    let mut direct = true;
     for k in [&b"Filter"[..], b"DecodeParms"] {
         if let Some(v) = d.get(k) {
             walk(v, &mut |x| direct &= !matches!(x, Obj::Ref(..)));
@@ -1684,6 +1724,9 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
         stats.images_resampled = done.resampled;
         stats.images_to_jpeg = done.to_jpeg;
         stats.jpegs_rewritten = done.rejpeg;
+        if opt.only_if_lossy && done == Default::default() {
+            return Err("no image changed".into());
+        }
     }
 
     // Streams are re-encoded first, in parallel (the biggest first, identical streams once); the results are
@@ -1819,7 +1862,12 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
                 body.extend_from_slice(b"\nendstream");
                 direct.insert(n, (*g, body));
             }
-            _ if *g != 0 || !pack => {
+            // (An object that is only a reference stays outside object streams when the input has it there: MuPDF
+            // doesn't follow it inside one.)
+            _ if *g != 0
+                || !pack
+                || (matches!(o, Obj::Ref(..)) && !matches!(doc.entries.get(&n), Some(Entry::InStream(..)))) =>
+            {
                 let body = match crypt {
                     Some(c) => to_bytes_as(&c.seal_object(n, *g, o).map_err(|e| format!("object {n}: {e}"))?, hex),
                     None => to_bytes_as(o, hex),
@@ -2048,8 +2096,8 @@ fn bytes_for(v: u64) -> usize {
     n
 }
 
-/// Decoded content of a stream through its general filters, predictors undone, plus the image-codec stages
-/// that remain (their bytes are compared as they are).
+/// Decoded content of a stream through its general filters, predictors undone, plus the stages that remain, an
+/// image codec's or a predictor's that we don't undo (their bytes are compared as they are).
 type Content = (Vec<u8>, Vec<Stage>);
 
 /// Most bytes the self-check decodes a stream to.
@@ -2070,7 +2118,16 @@ fn content_in(dict: &Dict, data: &[u8], limit: usize) -> Option<Content> {
         if is_general(&st.name) && rest.is_empty() {
             data = std::borrow::Cow::Owned(decode_stage(&st, &data, limit).ok()?);
             if predicted(&st) {
-                data = std::borrow::Cow::Owned(super::filters::unpredict(&st, &data).ok()?);
+                match super::filters::unpredict(&st, &data) {
+                    Ok(d) => data = std::borrow::Cow::Owned(d),
+                    // One we don't undo (TIFF's on other than 8-bit samples, a row type that is none of PNG's): the
+                    // bytes before it are compared, under the same parameters.
+                    Err(_) => {
+                        let mut parms = st.parms;
+                        parms.iter_mut().for_each(|p| drop(p.remove(b"EarlyChange")));
+                        rest.push(Stage { name: b"Predictor".to_vec(), parms });
+                    }
+                }
             }
         } else {
             rest.push(st);
@@ -2519,6 +2576,36 @@ mod effort_tests {
             let (d, z, _) = reencode(&s, &opt, &resolve, &mut None).expect("stored without a filter");
             assert!(!d.has(b"Filter") && z == noise, "effort {}", opt.effort);
         }
+    }
+
+    #[test]
+    fn a_short_stream_pays_for_its_filter_entry() {
+        let resolve = |_: u32| None;
+        let entry = b"/Filter/FlateDecode".len();
+        let size = |s: &Stream| s.data.len() + to_bytes(&Obj::Dict(s.dict.clone())).len();
+        let (mut bare, mut packed) = (0, 0);
+        for n in 1..40 {
+            let text = b"1 0 0 1 72 720 cm\n".repeat(n);
+            let z = flate::deflate_zlib(&text, &flate::Options::effort(0));
+            let raw = Stream { dict: Dict::default(), data: text.clone() };
+            let flated = flate_stream(&text, &[]);
+            for s in [raw, flated] {
+                let was = size(&s);
+                let s = match reencode(&s, &Options::effort(0), &resolve, &mut None) {
+                    Some((dict, data, _)) => Stream { dict, data },
+                    None => s,
+                };
+                assert!(size(&s) <= was, "{n}");
+                if z.len() + entry < text.len() {
+                    assert!(s.dict.has(b"Filter"), "{n}");
+                    packed += 1;
+                } else {
+                    assert_eq!((s.dict.has(b"Filter"), &s.data), (false, &text), "{n}");
+                    bare += 1;
+                }
+            }
+        }
+        assert!(bare > 1 && packed > 1, "{bare} {packed}");
     }
 
     #[test]
@@ -3620,8 +3707,8 @@ pub(super) mod check_tests {
                 true,
             ),
             (format!("{image} /Filter /FlateDecode {}", parms(2, 8)), stored(&tiff), true),
-            // Predictor 2 is undone only for 8-bit samples: the content is unknown, and the check fails.
-            (format!("/Filter /FlateDecode {}", parms(2, 4)), stored(&tiff), true),
+            // Predictor 2 is undone only for 8-bit samples: the self-check compares the bytes before it.
+            (format!("/Filter /FlateDecode {}", parms(2, 4)), stored(&tiff), false),
             ("/Filter [/ASCIIHexDecode /FlateDecode]".into(), hex, true),
             ("/Filter /LZWDecode".into(), lzw(&text), true),
             (format!("{image} /Filter [/FlateDecode /DCTDecode]"), stored(&text), true),
@@ -3747,8 +3834,9 @@ pub(super) mod check_tests {
         let pdf = forms_pdf();
         let (clean, _) = rewrite_with(&pdf, 1, None);
         let Outcome::Smaller(stats) = &clean.outcome else { panic!("{:?}", clean.outcome) };
-        // The chart is Indexed; its soft mask, of four greys, is not (a soft mask stays DeviceGray).
-        assert_eq!((stats.images_indexed, stats.streams_reencoded), (1, 4));
+        // The chart is Indexed; its soft mask, of four greys, is not (a soft mask stays DeviceGray). The page's
+        // content is too short to pay for a filter.
+        assert_eq!((stats.images_indexed, stats.streams_reencoded), (1, 3));
         assert_eq!(stats.bilevel_to_jbig2, cfg!(feature = "fax") as usize);
         let (four, _) = rewrite_with(&pdf, 4, None);
         assert!(four.data == clean.data);

@@ -1,8 +1,8 @@
 //! Block costs and block writing: dynamic Huffman blocks with an optimised header, fixed blocks, stored blocks.
 
 use super::bits::BitWriter;
-use super::huffman::{canonical_codes, fast_lengths, limited_lengths_into, LengthCoder};
-use super::lz::{d_extra, ll_extra, Hist, Sym};
+use super::huffman::{canonical_codes, fast_lengths, lengths_into, limited_lengths_into};
+use super::lz::{Hist, Sym};
 use super::rules::{rule, FlateRules};
 use super::tables::*;
 
@@ -95,7 +95,7 @@ pub fn patch_distances(d: &mut [u8]) {
 }
 
 /// A literal/length code with a single symbol (only end-of-block) is incomplete; give it a partner.
-fn patch_litlen(ll: &mut [u8]) {
+pub fn patch_litlen(ll: &mut [u8]) {
     let used = ll.iter().filter(|&&l| l != 0).count();
     if used == 1 {
         if ll[0] == 0 {
@@ -304,140 +304,37 @@ impl<const N: usize> Alphabet<N> {
     }
 }
 
-/// Very fast estimate for choosing block boundaries: Shannon cost of the symbols, their extra bits, and a
-/// header charge per used symbol.
-pub fn entropy_estimate_bits(h: &Hist) -> u64 {
-    fn part(c: &[u32], extra: fn(usize) -> u32) -> f64 {
-        let total: u64 = c.iter().map(|&x| x as u64).sum();
-        if total == 0 {
-            return 0.0;
-        }
-        let lt = crate::math::log2(total as f64);
-        let mut bits = 0.0;
-        let mut used = 0;
-        for (s, &x) in c.iter().enumerate() {
-            if x > 0 {
-                let xf = x as f64;
-                bits += xf * (lt - crate::math::log2(xf)) + xf * extra(s) as f64;
-                used += 1;
-            }
-        }
-        bits + 4.5 * used as f64
+/// Quick size estimate: the plain optimal code with a cheap header estimate. Also how many of the bits are not
+/// the header's.
+pub fn estimate_dynamic_bits(h: &Hist) -> (u64, u64) {
+    let (mut ll, mut d) = ([0; LITLEN_SYMS], [0; DIST_SYMS]);
+    let ((ll_per_len, ll_bits), (d_per_len, d_bits)) =
+        (lengths_into(&h.ll, 15, &mut ll), lengths_into(&h.d, 15, &mut d));
+    let data = ll_bits + d_bits + weighted(&h.ll[257..], &LEN_EXTRA) + weighted(&h.d, &DIST_EXTRA);
+    // The patches give lengths of 1 to unused symbols only, so the data bits stay.
+    let used = |per_len: &[u32; 16]| per_len.iter().sum::<u32>();
+    let added = (used(&ll_per_len) == 1) as u32 + 2u32.saturating_sub(used(&d_per_len));
+    if added > 0 {
+        patch_litlen(&mut ll);
+        patch_distances(&mut d);
     }
-    (part(&h.ll, ll_extra) + part(&h.d, d_extra) + 40.0) as u64
-}
-
-/// Quick size estimate: the plain optimal code with a cheap header estimate.
-pub fn estimate_dynamic_bits(h: &Hist) -> u64 {
-    Estimator::new().bits(h)
-}
-
-/// `estimate_dynamic_bits` for many histograms in a row, as the block-split search asks: each code keeps its
-/// symbols' order from one histogram to the next, which is quick to repair when the counts changed a little.
-/// The estimates are the same. What it keeps (about 9 KB, and 27 KB more for the literal/length code's runs
-/// once they are used) is on the heap, made with it and freed with it, so that a search that holds two of them
-/// needs little stack.
-pub struct Estimator {
-    coders: Box<Coders>,
-}
-
-struct Coders {
-    ll: LengthCoder<LITLEN_SYMS>,
-    d: LengthCoder<DIST_SYMS>,
-    header: HeaderMemo,
-}
-
-/// What the header estimate keeps between calls: neighbouring histograms often give the same lengths.
-struct HeaderMemo {
-    /// The last length sequence.
-    seq: [u8; LITLEN_SYMS + DIST_SYMS],
-    /// Its length and header bits, once there is one.
-    last: Option<(usize, u64)>,
-    cl: LengthCoder<19>,
-    /// The last code-length counts and the header bits they gave, without the extra bits.
-    last_cl: Option<([u32; 19], u64)>,
-}
-
-impl Default for Estimator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Estimator {
-    pub fn new() -> Estimator {
-        // A constant, so that it is copied straight to the heap.
-        const NEW: Coders = Coders {
-            ll: LengthCoder::new(),
-            d: LengthCoder::new(),
-            header: HeaderMemo { seq: [0; LITLEN_SYMS + DIST_SYMS], last: None, cl: LengthCoder::new(), last_cl: None },
-        };
-        Estimator { coders: Box::new(NEW) }
-    }
-
-    /// The same as `estimate_dynamic_bits(h)`.
-    pub fn bits(&mut self, h: &Hist) -> u64 {
-        self.coders.bits(h)
-    }
-}
-
-impl Coders {
-    fn bits(&mut self, h: &Hist) -> u64 {
-        // Data bits: count times length, plus the extra bits.
-        let mut bits = self.ll.lengths(&h.ll, 15) + self.d.lengths(&h.d, 15);
-        for (&c, &e) in h.ll[257..].iter().zip(&LEN_EXTRA) {
-            bits += c as u64 * e as u64;
-        }
-        for (&c, &e) in h.d.iter().zip(&DIST_EXTRA) {
-            bits += c as u64 * e as u64;
-        }
-        // The patches give lengths to unused symbols only, so the data bits stay. For the distances this is
-        // `patch_distances` on a copy of the coder's lengths, which keep their values as they were.
-        let mut ll_patched;
-        let ll = if self.ll.used() == 1 {
-            ll_patched = *self.ll.lens();
-            patch_litlen(&mut ll_patched);
-            &ll_patched
-        } else {
-            self.ll.lens()
-        };
-        let mut d = *self.d.lens();
-        match self.d.used() {
-            0 => {
-                d[0] = 1;
-                d[1] = 1;
-            }
-            1 if d[0] != 0 => d[1] = 1,
-            1 => d[0] = 1,
-            _ => {}
-        }
-        // How many lengths of each value from 1 on the header sends; the patches add lengths of 1.
-        let mut single = [0u32; 16];
-        for ((x, &a), &b) in single.iter_mut().zip(self.ll.per_len()).zip(self.d.per_len()) {
-            *x = a + b;
-        }
-        single[1] += (self.ll.used() == 1) as u32 + 2u32.saturating_sub(self.d.used() as u32);
-        bits + fast_header_bits(ll, &d, &single, &mut self.header)
-    }
-}
-
-/// Header size with greedy run-length tokens, computed without allocation, given how many of the lengths
-/// sent are 1 to 15 (`single`). The size depends on the length sequence only, so the same sequence as last
-/// time gives the last size.
-fn fast_header_bits(ll: &[u8], d: &[u8], single: &[u32; 16], memo: &mut HeaderMemo) -> u64 {
+    // How many lengths of each value from 1 on the header sends.
+    let mut single: [u32; 16] = std::array::from_fn(|l| ll_per_len[l] + d_per_len[l]);
+    single[1] += added;
+    // The header with greedy run-length tokens.
     let hlit = (ll.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1)).max(257);
     let hdist = (d.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1)).max(1);
-    let len = hlit + hdist;
-    if let Some((last_len, bits)) = memo.last {
-        if last_len == len && memo.seq[..hlit] == ll[..hlit] && memo.seq[hlit..len] == d[..hdist] {
-            return bits;
-        }
+    let mut seq = [0; LITLEN_SYMS + DIST_SYMS];
+    seq[..LITLEN_SYMS].copy_from_slice(&ll);
+    seq[hlit..hlit + DIST_SYMS].copy_from_slice(&d);
+    let (f, extra) = token_counts(&seq[..hlit + hdist], &single);
+    let mut cl = [0; 19];
+    let (_, bits) = lengths_into(&f, 7, &mut cl);
+    if cl.iter().filter(|&&x| x != 0).count() == 1 {
+        cl[16] = 1;
     }
-    memo.seq[..hlit].copy_from_slice(&ll[..hlit]);
-    memo.seq[hlit..len].copy_from_slice(&d[..hdist]);
-    let bits = header_size(&memo.seq[..len], single, &mut memo.cl, &mut memo.last_cl);
-    memo.last = Some((len, bits));
-    bits
+    let hclen = (CL_ORDER.iter().rposition(|&s| cl[s] != 0).map_or(0, |p| p + 1)).max(4);
+    (data + 14 + 3 * hclen as u64 + bits + extra, data)
 }
 
 /// The code-length symbol counts and the extra bits of a length sequence's greedy run-length tokens (lengths
@@ -505,29 +402,6 @@ fn token_counts(seq: &[u8], single: &[u32; 16]) -> ([u32; 19], u64) {
         i = p + run;
     }
     (f, extra)
-}
-
-/// The header size of a length sequence; the code-length code is worked out again only when its counts differ
-/// from `last`.
-fn header_size(seq: &[u8], single: &[u32; 16], clc: &mut LengthCoder<19>, last: &mut Option<([u32; 19], u64)>) -> u64 {
-    let (f, extra) = token_counts(seq, single);
-    if let Some((lf, bits)) = *last {
-        if lf == f {
-            return bits + extra;
-        }
-    }
-    clc.lengths(&f, 7);
-    let mut cl = *clc.lens();
-    if cl.iter().filter(|&&x| x != 0).count() == 1 {
-        cl[16] = 1;
-    }
-    let hclen = (CL_ORDER.iter().rposition(|&s| cl[s] != 0).map_or(0, |p| p + 1)).max(4);
-    let mut bits = 14 + 3 * hclen as u64;
-    for s in 0..19 {
-        bits += f[s] as u64 * cl[s] as u64;
-    }
-    *last = Some((f, bits));
-    bits + extra
 }
 
 /// Most lengths a header can send: 288 literal/length codes and 32 distance codes.
@@ -802,7 +676,7 @@ fn value_steps(v: u8, len: usize, cost: &[u32; 19], best: &mut [u32; MAX_LENS + 
 /// The code-length code for tokens with these symbol counts.
 fn cl_lengths(f: &[u32; 19]) -> [u8; 19] {
     let mut cl = [0u8; 19];
-    limited_lengths_into(f, 7, &mut cl);
+    lengths_into(f, 7, &mut cl);
     // The code-length code must be complete: with one symbol, add a partner.
     if cl.iter().filter(|&&x| x != 0).count() == 1 {
         if let Some(other) = CL_ORDER.iter().copied().find(|&s| cl[s] == 0) {
@@ -847,6 +721,18 @@ pub fn best_header(ll: &[u8], d: &[u8], r: &FlateRules) -> Header {
 pub fn quick_header(ll: &[u8], d: &[u8], r: &FlateRules) -> Header {
     let (starts, n) = starts(rule!(r, "price_header_starts"), true);
     header_search(ll, d, &starts[..n], rule!(r, "price_header_rounds"), rule!(r, "header_unused_bits") as u32)
+}
+
+/// The header of the greedy tokens alone, in one cheap pass (for the fast encoder).
+pub fn greedy_header(ll: &[u8], d: &[u8]) -> Header {
+    let (hlit, hdist, seq) = sequence(ll, d);
+    let mut tokens = [(0, 0); MAX_LENS];
+    let tokens = greedy_tokens(&seq, true, true, true, &mut tokens).to_vec();
+    let mut f = [0u32; 19];
+    tokens.iter().for_each(|t| f[t.0 as usize] += 1);
+    let cl = cl_lengths(&f);
+    let (hclen, bits) = header_bits(&cl, &f);
+    Header { hlit, hdist, hclen, cl, tokens, bits }
 }
 
 /// A token list met in a header search.
@@ -1114,15 +1000,14 @@ pub fn write_stored(w: &mut BitWriter, bytes: &[u8], last: bool) {
         w.align();
         w.put(c.len() as u32, 16);
         w.put(!(c.len() as u32) & 0xffff, 16);
-        for &b in c {
-            w.put(b as u32, 8);
-        }
+        w.align();
+        w.put_bytes(c);
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::huffman::limited_lengths;
+    use super::super::huffman::tests::limited_lengths;
     use super::*;
 
     /// A dynamic block whose end-of-block code is 4 bits shorter than its longest code, and its input: 16
@@ -1705,7 +1590,8 @@ mod estimate_tests {
     use super::search_tests::old as before;
     use super::*;
 
-    /// The estimate as it was before `Estimator`, on the length code, the patches and the bits of then.
+    /// The estimate as it was before the split search needed it fast, on the length code, the patches and the
+    /// bits of then.
     fn old_estimate_dynamic_bits(h: &Hist) -> u64 {
         let mut ll = [0u8; LITLEN_SYMS];
         let mut d = [0u8; DIST_SYMS];
@@ -1804,7 +1690,7 @@ mod estimate_tests {
     }
 
     #[test]
-    fn estimator_gives_the_estimates_of_before() {
+    fn estimates_are_those_of_before() {
         let mut s = 0xe571_3a7eu64;
         // As in the block-split search: the blocks between candidate cuts, `i` walking up or down for each `j`.
         for round in 0..6 {
@@ -1816,7 +1702,6 @@ mod estimate_tests {
                 c.iter().for_each(|x| h.add(x));
                 pref.push(h);
             }
-            let mut es = Estimator::new();
             for j in 1..pref.len() {
                 let lo = j.saturating_sub(96);
                 let mut is: Vec<usize> = (lo..j).collect();
@@ -1825,26 +1710,22 @@ mod estimate_tests {
                 }
                 for i in is {
                     let h = Hist::diff(&pref[j], &pref[i]);
-                    assert_eq!(es.bits(&h), old_estimate_dynamic_bits(&h), "round {round}, {i}..{j}");
+                    assert_eq!(estimate_dynamic_bits(&h).0, old_estimate_dynamic_bits(&h), "round {round}, {i}..{j}");
                 }
             }
         }
         // Random walks over related histograms, now and then an unrelated one, with every kind of count.
-        let mut es = Estimator::new();
         let mut h = Hist::empty();
-        for k in 0..30_000 {
+        for _ in 0..30_000 {
             walk(&mut s, &mut h.ll);
             walk(&mut s, &mut h.d);
             let want = old_estimate_dynamic_bits(&h);
-            assert_eq!(es.bits(&h), want, "{:?} {:?}", h.ll, h.d);
-            if k % 16 == 0 {
-                assert_eq!(estimate_dynamic_bits(&h), want);
-            }
+            assert_eq!(estimate_dynamic_bits(&h).0, want, "{:?} {:?}", h.ll, h.d);
         }
     }
 
     #[test]
-    fn estimator_on_skewed_and_narrow_data() {
+    fn estimates_on_skewed_and_narrow_data() {
         // Few kinds of literals (few symbols, below and above where the runs begin), one literal far more
         // often than the others (deep trees), long matches only (large counts), all in block-split walks.
         let mut s = 0x5eed_0fda_7a00_u64;
@@ -1870,11 +1751,10 @@ mod estimate_tests {
                 c.iter().for_each(|x| h.add(x));
                 pref.push(h);
             }
-            let mut es = Estimator::new();
             for j in 1..pref.len() {
                 for i in j.saturating_sub(96)..j {
                     let h = Hist::diff(&pref[j], &pref[i]);
-                    assert_eq!(es.bits(&h), old_estimate_dynamic_bits(&h), "round {round}, {i}..{j}");
+                    assert_eq!(estimate_dynamic_bits(&h).0, old_estimate_dynamic_bits(&h), "round {round}, {i}..{j}");
                 }
             }
         }
@@ -1930,6 +1810,7 @@ mod estimate_tests {
 #[cfg(test)]
 mod search_tests {
     use super::super::huffman;
+    use super::super::lz::{d_extra, ll_extra};
     use super::*;
 
     /// The code search as it was before it skipped repeated variants (a518968), on the package-merge and the
@@ -1938,6 +1819,7 @@ mod search_tests {
         use super::super::super::huffman::old::limited_lengths;
         use super::super::tests::old::{best_header, quick_header};
         use super::super::*;
+        use super::{d_extra, ll_extra};
 
         /// Data bits for a histogram under given lengths (end-of-block included via the histogram).
         pub fn data_bits(h: &Hist, ll: &[u8], d: &[u8]) -> u64 {

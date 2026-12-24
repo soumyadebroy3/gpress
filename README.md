@@ -79,6 +79,7 @@ in.pdf	8791	6963	0.10	PACKED streams=3 rebuilt=3 rebuilt_bytes=7909 lepton=0 typ
 A file `optimize` can't make smaller or can't safely touch (a signed file, PDF/A, an encrypted file that needs a
 password, a damaged one) is written to `out.pdf` unchanged, with `UNTOUCHED` and the reason. A file that keeps
 earlier saves (incremental updates) is written as its newest save alone; each dropped save is listed on standard
+error. With `/dev/stdout` as the output, standard output gets the file alone and the output line goes to standard
 error.
 
 <details>

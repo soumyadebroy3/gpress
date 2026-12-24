@@ -196,8 +196,15 @@ fn success(outcome: c_int, data: Vec<u8>, message: *mut c_char) -> GpressResult 
 /// A null input with a length: nothing to read, so refused (GPRESS_ERR_BAD_ARGUMENT).
 const BAD_ARGUMENT: c_int = 5;
 
-fn from_error(e: gpress::Error) -> GpressResult {
-    failure(e.code(), &e.to_string())
+/// `f` on the caller's input (`input_slice`) and options; what is wrong with them or goes wrong in `f` comes back as
+/// its code and message.
+fn call(
+    input: Option<&[u8]>,
+    options: Option<&GpressOptions>,
+    f: impl FnOnce(&[u8], &gpress::Options) -> Result<GpressResult, gpress::Error>,
+) -> GpressResult {
+    let Some(data) = input else { return failure(BAD_ARGUMENT, "null input with a non-zero length") };
+    options_from(options).and_then(|opt| f(data, &opt)).unwrap_or_else(|e| failure(e.code(), &e.to_string()))
 }
 
 /// The library version as a static C string (do not free).
@@ -252,15 +259,7 @@ pub unsafe extern "C" fn gpress_options_default(out: *mut GpressOptions) {
 /// `input` must point to `len` readable bytes; `options` may be null for defaults.
 #[no_mangle]
 pub unsafe extern "C" fn gpress_optimize(input: *const u8, len: usize, options: *const GpressOptions) -> GpressResult {
-    let Some(data) = input_slice(input, len) else { return failure(BAD_ARGUMENT, "null input with a non-zero length") };
-    let opt = match options_from(options.as_ref()) {
-        Ok(opt) => opt,
-        Err(e) => return from_error(e),
-    };
-    match gpress::optimize(data, &opt) {
-        Ok(r) => optimized(r),
-        Err(e) => from_error(e),
-    }
+    call(input_slice(input, len), options.as_ref(), |data, opt| gpress::optimize(data, opt).map(optimized))
 }
 
 /// An optimize result for C: the output, the outcome and, for an untouched file, why.
@@ -285,15 +284,10 @@ pub unsafe extern "C" fn gpress_optimize_to_size(
     target: u64,
     options: *const GpressOptions,
 ) -> GpressResult {
-    let Some(data) = input_slice(input, len) else { return failure(BAD_ARGUMENT, "null input with a non-zero length") };
-    let opt = match options_from(options.as_ref()) {
-        Ok(opt) => opt,
-        Err(e) => return from_error(e),
-    };
-    match gpress::optimize_to_size(data, target, &opt) {
-        Ok(p) => GpressResult { effort: p.effort.level(), reached: p.reached as u8, ..optimized(p.result) },
-        Err(e) => from_error(e),
-    }
+    call(input_slice(input, len), options.as_ref(), |data, opt| {
+        let p = gpress::optimize_to_size(data, target, opt)?;
+        Ok(GpressResult { effort: p.effort.level(), reached: p.reached as u8, ..optimized(p.result) })
+    })
 }
 
 /// The gpress archive of any input (restored byte for byte by `gpress_expand`).
@@ -302,17 +296,11 @@ pub unsafe extern "C" fn gpress_optimize_to_size(
 /// `input` must point to `len` readable bytes; `options` may be null for defaults.
 #[no_mangle]
 pub unsafe extern "C" fn gpress_compress(input: *const u8, len: usize, options: *const GpressOptions) -> GpressResult {
-    let Some(data) = input_slice(input, len) else { return failure(BAD_ARGUMENT, "null input with a non-zero length") };
-    let opt = match options_from(options.as_ref()) {
-        Ok(opt) => opt,
-        Err(e) => return from_error(e),
-    };
-    match gpress::compress(data, &opt) {
-        Ok(c) => {
-            success(if c.stored { GPRESS_OUTCOME_UNTOUCHED } else { GPRESS_OUTCOME_SMALLER }, c.data, ptr::null_mut())
-        }
-        Err(e) => from_error(e),
-    }
+    call(input_slice(input, len), options.as_ref(), |data, opt| {
+        let c = gpress::compress(data, opt)?;
+        let outcome = if c.stored { GPRESS_OUTCOME_UNTOUCHED } else { GPRESS_OUTCOME_SMALLER };
+        Ok(success(outcome, c.data, ptr::null_mut()))
+    })
 }
 
 /// The original bytes from an archive; a damaged archive gives an error, never a wrong file.
@@ -321,15 +309,9 @@ pub unsafe extern "C" fn gpress_compress(input: *const u8, len: usize, options: 
 /// `input` must point to `len` readable bytes; `options` may be null for defaults.
 #[no_mangle]
 pub unsafe extern "C" fn gpress_expand(input: *const u8, len: usize, options: *const GpressOptions) -> GpressResult {
-    let Some(data) = input_slice(input, len) else { return failure(BAD_ARGUMENT, "null input with a non-zero length") };
-    let opt = match options_from(options.as_ref()) {
-        Ok(opt) => opt,
-        Err(e) => return from_error(e),
-    };
-    match gpress::expand(data, &opt) {
-        Ok(v) => success(0, v, ptr::null_mut()),
-        Err(e) => from_error(e),
-    }
+    call(input_slice(input, len), options.as_ref(), |data, opt| {
+        Ok(success(0, gpress::expand(data, opt)?, ptr::null_mut()))
+    })
 }
 
 /// Frees a buffer from a result. Safe on an empty or already-cleared buffer; the buffer is zeroed after.

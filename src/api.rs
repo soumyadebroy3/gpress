@@ -452,6 +452,7 @@ impl Options {
             jpeg_tables: self.jpeg_tables,
             rewrite_encrypted: self.rewrite_encrypted,
             lossy: self.lossy_settings(),
+            only_if_lossy: false,
             rules: self.lossy_rules,
             deadline: self.deadline(),
             rewrite_rules: std::sync::Arc::new(self.rewrite_rules.clone()),
@@ -687,13 +688,13 @@ fn check(input: &[u8], opt: &Options) -> Result<(), Error> {
 /// The output is read back and compared before it is returned; when in doubt the input comes back untouched.
 pub fn optimize(input: &[u8], opt: &Options) -> Result<Optimized, Error> {
     check(input, opt)?;
-    optimize_until(input, opt, opt.deadline())
+    optimize_until(input, opt, opt.rewrite())
 }
 
-/// `optimize` after its checks, with the deadline given (`optimize_to_size` has one for all its runs).
-fn optimize_until(input: &[u8], opt: &Options, deadline: Deadline) -> Result<Optimized, Error> {
+/// `optimize` after its checks, with the engine's options given (`optimize_to_size` has one deadline for all its runs).
+fn optimize_until(input: &[u8], opt: &Options, engine: rewrite::Options) -> Result<Optimized, Error> {
     guard("optimize", || {
-        let r = rewrite::optimize(input, &rewrite::Options { deadline, ..opt.rewrite() });
+        let r = rewrite::optimize(input, &engine);
         let outcome = match r.outcome {
             rewrite::Outcome::Smaller(s) => Outcome::Smaller(Report {
                 objects: s.objects,
@@ -737,7 +738,9 @@ pub fn optimize_to_size(input: &[u8], target: u64, opt: &Options) -> Result<Pick
     let mut best: Option<Picked> = None;
     for level in (0..=100u8).step_by(20) {
         let at = opt.clone().effort(level);
-        let result = optimize_until(input, &at, deadline)?;
+        // Past 40 only the images differ: with none changed the output would be 40's again.
+        let engine = rewrite::Options { deadline, only_if_lossy: level > 40, ..at.rewrite() };
+        let result = optimize_until(input, &at, engine)?;
         let reached = result.data.len() as u64 <= target;
         // On a tie the lower effort stays: it changed less.
         if reached || best.as_ref().is_none_or(|b| result.data.len() < b.result.data.len()) {

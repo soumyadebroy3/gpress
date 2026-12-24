@@ -31,9 +31,15 @@ fn full_name(n: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The filter chain of a stream dictionary, or None if it is malformed (e.g. parameters that don't line up).
+/// The filter chain of a stream dictionary, or None if it is malformed (e.g. parameters that don't line up) or
+/// readers differ on its parameters: with a /DP (Poppler, MuPDF and pdf.js read it as /DecodeParms, PDFium and qpdf
+/// don't), or with one filter's parameters in the other form, an array for a name or a dictionary for an array
+/// (qpdf reads them, the others don't).
 /// Indirect references in Filter or DecodeParms are not resolved here: such chains are reported as None.
 pub fn chain(d: &Dict) -> Option<Vec<Stage>> {
+    if d.has(b"DP") {
+        return None;
+    }
     let names: Vec<Vec<u8>> = match d.get(b"Filter") {
         None | Some(Obj::Null) => return Some(Vec::new()),
         Some(Obj::Name(n)) => vec![full_name(n)],
@@ -46,15 +52,16 @@ pub fn chain(d: &Dict) -> Option<Vec<Stage>> {
         }
         _ => return None,
     };
+    let listed = d.name(b"Filter").is_none();
     let parms: Vec<Option<Dict>> = match d.get(b"DecodeParms") {
         None | Some(Obj::Null) => vec![None; names.len()],
-        Some(Obj::Dict(p)) if names.len() == 1 => vec![Some(p.clone())],
+        Some(Obj::Dict(p)) if !listed => vec![Some(p.clone())],
         Some(Obj::Array(a)) if a.len() == names.len() => {
             let mut v = Vec::new();
             for x in a {
                 match x {
                     Obj::Null => v.push(None),
-                    Obj::Dict(p) => v.push(Some(p.clone())),
+                    Obj::Dict(p) if listed => v.push(Some(p.clone())),
                     _ => return None,
                 }
             }
@@ -102,7 +109,7 @@ pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, Fi
 }
 
 /// The length of what `decode_stage` gives, or the same error, without holding the decoded bytes for Flate
-/// and RunLength (Flate holds at most 160 KiB of them, see `zlib::unwrapped_len`).
+/// and RunLength (Flate holds at most about 160 KiB of them, see `zlib::unwrapped_len`).
 pub fn decoded_size(st: &Stage, data: &[u8], limit: usize) -> Result<usize, FilterError> {
     match st.name.as_slice() {
         b"FlateDecode" => match zlib::unwrapped_len(data, limit) {
@@ -526,5 +533,21 @@ mod tests {
         };
         let data = [2u8, 1, 2, 3, 2, 1, 1, 1];
         assert_eq!(unpredict(&st, &data).unwrap(), vec![1, 2, 3, 2, 3, 4]);
+    }
+
+    #[test]
+    fn parameters_readers_differ_on_give_no_chain() {
+        for (d, ok) in [
+            ("<</Filter/FlateDecode/DecodeParms<</Predictor 2>>>>", true),
+            ("<</Filter[/FlateDecode]/DecodeParms[<</Predictor 2>>]>>", true),
+            ("<</Filter[/FlateDecode]/DecodeParms<</Predictor 2>>>>", false),
+            ("<</Filter/FlateDecode/DecodeParms[<</Predictor 2>>]>>", false),
+            ("<</Filter/FlateDecode/DecodeParms[null]>>", true),
+            ("<</Filter/FlateDecode/DP<</Predictor 2>>>>", false),
+            ("<</DP<</Predictor 2>>>>", false),
+        ] {
+            let Obj::Dict(dict) = crate::pdf::parse::Lexer::new(d.as_bytes(), 0).parse_obj().unwrap() else { panic!() };
+            assert_eq!(chain(&dict).is_some(), ok, "{d}");
+        }
     }
 }

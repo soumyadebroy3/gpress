@@ -419,6 +419,14 @@ fn each_object_of_an_object_stream_is_read_within_its_own_bytes() {
             assert!(untouched(&r, &pdf).contains("object stream lists two objects at one offset"));
         }
     }
+    // A number listed at two places: qpdf and pdf.js read the last entry, MuPDF and pypdf the first, whichever its
+    // row names, and whether or not a row reaches the other entry.
+    let raw = b"1000 0 1000 10 << /A 1 >> << /A 2 >>".to_vec();
+    for index in [0, 1] {
+        let pdf = build(&catalog(1000..1001, 0), &[(5, raw.clone(), 2, 15)], &[(1000, 5, index)]);
+        let why = untouched(&optimize(&pdf, &opt(64 << 20)), &pdf);
+        assert!(why.contains("object stream lists the number at two places"), "{why}");
+    }
     // An object that runs into the next one's bytes is not read past them.
     let raw = b"1000 0 1001 3 << /A 1 >>\n<< /B 2 >>".to_vec();
     let pdf = build(&catalog(1000..1002, 0), &[(5, raw, 2, 14)], &[(1000, 5, 0), (1001, 5, 1)]);
@@ -478,6 +486,38 @@ fn each_object_of_an_object_stream_is_read_within_its_own_bytes() {
     wide[at + 8..at + 18].copy_from_slice(format!("{:>10}", len + (1 << 32)).as_bytes());
     let why = untouched(&optimize(&wide, &opt(64 << 20)), &wide);
     assert!(why.contains("stream runs past the end"), "{why}");
+}
+
+#[test]
+fn an_object_that_is_only_a_reference_stays_in_or_out_of_an_object_stream() {
+    // MuPDF follows it outside an object stream and not inside one (where PDF forbids it, 7.5.7): moved in, a page
+    // lost its box; moved out, it got another.
+    let mut plain = catalog(std::iter::empty(), 0);
+    plain[2].1 = b"<< /Type /Page /Parent 2 0 R /MediaBox 5 0 R >>".to_vec();
+    let of = |r: &Optimized, n: u32| xref::open(&r.data).unwrap().entries[&n];
+    let (raw, first) = objstm_raw(&[(5, b"6 0 R".to_vec()), (6, b"[0 0 200 200]".to_vec())], 0);
+    let inside = build(&plain, &[(7, raw, 2, first)], &[(5, 7, 0), (6, 7, 1)]);
+    plain.extend([(5, b"6 0 R".to_vec()), (6, b"[0 0 200 200]".to_vec())]);
+    for (pdf, in_stream) in [(inside, true), (build(&plain, &[], &[]), false)] {
+        let r = optimize(&pdf, &Options::effort(0));
+        smaller(&r, &pdf);
+        assert_eq!(matches!(of(&r, 5), xref::Entry::InStream(..)), in_stream);
+        assert!(matches!(of(&r, 6), xref::Entry::InStream(..)));
+    }
+}
+
+#[test]
+fn a_name_with_a_raw_byte_80_or_ff_in_an_object_stream_leaves_the_file_untouched() {
+    for (byte, refused) in [(0x80, true), (0xff, true), (0x81, false)] {
+        let (raw, first) = objstm_raw(&[(5, [b"<< /A".as_slice(), &[byte], b" 1 >>"].concat())], 0);
+        let pdf = build(&catalog([5].into_iter(), 0), &[(7, raw, 1, first)], &[(5, 7, 0)]);
+        let r = optimize(&pdf, &Options::effort(0));
+        if refused {
+            assert!(untouched(&r, &pdf).contains("a name holds a raw byte 80 or FF"));
+        } else {
+            smaller(&r, &pdf);
+        }
+    }
 }
 
 #[test]

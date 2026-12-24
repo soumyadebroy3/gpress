@@ -21,6 +21,8 @@ function archiveTest(name, body) {
   });
 }
 
+const tag = (v) => Object.prototype.toString.call(v);
+
 test("version is set", () => {
   assert.match(g.version, /^\d+\.\d+\.\d+$/);
   assert.equal(g.archiveVersion, archive ? 9 : 0);
@@ -347,6 +349,54 @@ archiveTest("the archive's stream limit is maxStreamArchiveMiB, or maxStreamMiB 
   assert.deepEqual(at({ maxStreamMiB: 1 }), limited);
   assert.deepEqual(at({ maxStreamMiB: 1, maxStreamArchiveMiB: 2 }), whole);
   assert.deepEqual(g.expand(limited), pdf);
+});
+
+test("a file comes as any buffer or view of its bytes, or as a plain array of them, and never as an empty one", () => {
+  const pdf = photoPdf();
+  const at = new Uint8Array(pdf.length + 4);
+  at.set(pdf, 2);
+  const forms = [pdf.slice().buffer, new DataView(at.buffer, 2, pdf.length), new Uint8ClampedArray(pdf), [...pdf]];
+  const small = g.optimize(pdf, { effort: 0 });
+  for (const form of forms) {
+    assert.deepEqual(g.optimize(form, { effort: 0 }), small, tag(form));
+    assert.deepEqual(g.optimizeToSize(form, Infinity).data, small.data, tag(form));
+  }
+  if (archive) {
+    const packed = g.compress(pdf).data;
+    for (const form of [packed.slice().buffer, new DataView(packed.buffer), new Uint8ClampedArray(packed), [...packed]]) {
+      assert.ok(Gpress.isArchive(form), tag(form));
+      assert.deepEqual(g.expand(form), pdf, tag(form));
+    }
+  }
+  for (const none of [new Blob([pdf]), "%PDF-1.4", { length: 9 }, null, undefined]) {
+    for (const call of ["optimize", "compress", "expand"]) assert.throws(() => g[call](none), TypeError, `${call} ${tag(none)}`);
+    assert.throws(() => g.optimizeToSize(none, 9), TypeError, tag(none));
+    assert.throws(() => Gpress.isArchive(none), TypeError, tag(none));
+  }
+});
+
+test("a number outside its range is refused, not cut down to it", () => {
+  const pdf = photoPdf();
+  const refused = (call, said) => assert.throws(call, (e) => e instanceof GpressError && e.code === GpressError.INVALID_OPTIONS && e.message.includes(said), said);
+  // 400 would run as 100, which is lossy, and NaN as 0.
+  for (const [bad, said] of [
+    [{ effort: 400 }, "effort is 400: it takes a number from 0 to 100"],
+    [{ effort: -1 }, "effort is -1:"],
+    [{ effort: NaN }, "effort is NaN:"],
+    [{ effort: "60" }, 'effort is "60":'],
+    [{ engineEffort: 101 }, "engineEffort is 101:"],
+    [{ effort: 400, engineEffort: 0 }, "effort is 400:"],
+    [{ jpegQuality: 101 }, "jpegQuality is 101:"],
+    [{ photoPpi: 65536 }, "photoPpi is 65536:"],
+    [{ objectsPerStream: -1 }, "objectsPerStream is -1:"],
+    [{ maxInputMiB: Infinity }, "maxInputMiB is Infinity:"],
+    [{ storeBudgetMiB: 1025 }, "storeBudgetMiB is 1025:"],
+  ]) {
+    refused(() => g.optimize(pdf, bad), said);
+  }
+  refused(() => g.expand(pdf, { maxLenMiB: -1 }), "maxLenMiB is -1:");
+  // What is null is absent.
+  assert.deepEqual(g.optimize(pdf, { effort: null, maxInputMiB: null }), g.optimize(pdf));
 });
 
 test("optimize returns untouched with a reason for non-PDF input", () => {

@@ -27,7 +27,9 @@
 //! or 5 where the library checks it); an option the command has no use for does nothing. The output
 //! never depends on the thread count or the time budget: a budget that runs out gives an error and no file. A
 //! file that keeps earlier saves (incremental updates) is written as its newest save alone; each dropped save
-//! is listed on standard error. OUT may be IN: a run cut short leaves what was there (see `save`).
+//! is listed on standard error. OUT may be IN: a run cut short leaves what was there (see `save`). With /dev/stdout as
+//! OUT, optimize, pack and unpack give standard output the file alone, and the output line of the first two goes to
+//! standard error; what a measuring tool prints stays on standard output, after the file.
 //!
 //! --help prints the usage and --version the version.
 //!
@@ -48,6 +50,7 @@
 //! this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
 
 use gpress::flate::{self, Options};
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -173,9 +176,13 @@ fn most_arguments(command: &str) -> usize {
 const TUNING: [&str; 8] = ["--iter", "--exact", "--chain", "--nice", "--nosplit", "--noalt", "--nomulti", "--nopolish"];
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A file's name need not be text: optimize, pack and unpack open IN and OUT by the argument itself (`file`) and only
+    // show it as text. The other commands open it by the text, so an argument that is not UTF-8 is refused there.
+    let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into()).collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
     let mut pos: Vec<&String> = Vec::new();
+    let mut file: Vec<&OsString> = Vec::new();
     let mut skip_next = false;
     for (i, a) in args.iter().enumerate() {
         if skip_next {
@@ -195,11 +202,16 @@ fn main() {
             continue;
         }
         pos.push(a);
+        file.push(&raw[i]);
     }
     if let Some(command) = pos.first() {
         let most = most_arguments(command);
         if pos.len() - 1 > most {
             die(&format!("{command} takes at most {most} arguments: what is {}?", pos[most + 1]));
+        }
+        // The text of such a name can be the name of another file, and OUT would replace that one.
+        if !["optimize", "pack", "unpack"].contains(&command.as_str()) && file.iter().any(|f| f.to_str().is_none()) {
+            die(&format!("{command} takes names in UTF-8 only"));
         }
         for f in WITH_VALUE.iter().chain(SWITCHES).filter(|f| flag(f)) {
             if only_for(f).is_some_and(|commands| !commands.contains(&command.as_str())) {
@@ -368,7 +380,7 @@ fn main() {
         }
         Some("optimize") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-            let data = read_input(i, lib.max_input);
+            let data = read_input(file[1], lib.max_input);
             let target = args.iter().position(|a| a == "--target-size").map(|k| {
                 let v = args.get(k + 1).unwrap_or_else(|| die("--target-size needs a size"));
                 target_size(v, data.len())
@@ -383,8 +395,8 @@ fn main() {
                 }
                 None => (gpress::optimize(&data, &lib).unwrap_or_else(|e| fail(&e)), String::new()),
             };
-            save(o, &r.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
-            println!("{}{picked}", describe(i, data.len(), &r, t.elapsed().as_secs_f64()));
+            save(file[2], &r.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            say(o, &format!("{}{picked}", describe(i, data.len(), &r, t.elapsed().as_secs_f64())));
             list_dropped(i, &r);
         }
         Some("pdf-batch") => {
@@ -447,17 +459,17 @@ fn main() {
         }
         Some("pack") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-            let data = read_input(i, lib.max_input);
+            let data = read_input(file[1], lib.max_input);
             let t = Instant::now();
             let c = gpress::compress(&data, &lib).unwrap_or_else(|e| fail(&e));
-            save(o, &c.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
-            println!("{}", describe_archive(i, data.len(), &c, t.elapsed().as_secs_f64()));
+            save(file[2], &c.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            say(o, &describe_archive(i, data.len(), &c, t.elapsed().as_secs_f64()));
         }
         Some("unpack") => {
-            let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-            let data = read_input(i, lib.max_input);
+            let (_, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
+            let data = read_input(file[1], lib.max_input);
             let out = gpress::expand(&data, &lib).unwrap_or_else(|e| fail(&e));
-            save(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
+            save(file[2], &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
         }
         #[cfg(feature = "archive")]
         Some("claim-archive") => {
@@ -691,10 +703,25 @@ fn main() {
     }
 }
 
+/// Whether OUT names standard output.
+fn is_stdout(out: &Path) -> bool {
+    ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"].iter().any(|name| out == Path::new(name))
+}
+
+/// The summary of an operation whose output is at `out`: on standard output, or on standard error when the output went
+/// there. The output is written by now, so a line that can't be is no failure.
+fn say(out: &str, line: &str) {
+    let _ = if is_stdout(Path::new(out)) {
+        writeln!(std::io::stderr(), "{line}")
+    } else {
+        writeln!(std::io::stdout(), "{line}")
+    };
+}
+
 /// The input of an operation. One larger than --max-input is refused before it is held: for its length, or, where
 /// that says nothing (a pipe), once a byte too many has come.
-fn read_input(path: &str, limit: usize) -> Vec<u8> {
-    let unread = |e: &dyn std::fmt::Display| -> ! { die(&format!("{path}: {e}")) };
+fn read_input(path: &OsStr, limit: usize) -> Vec<u8> {
+    let unread = |e: &dyn std::fmt::Display| -> ! { die(&format!("{}: {e}", path.display())) };
     let file = File::open(path).unwrap_or_else(|e| unread(&e));
     let size = file.metadata().map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
     let mut data = Vec::new();
@@ -711,10 +738,16 @@ fn read_input(path: &str, limit: usize) -> Vec<u8> {
 
 /// Writes `data` to `path` so that a run cut short leaves what was there: into a new file beside it, which then
 /// takes its place, or straight to `path` where that can't be (see `beside`; also a file mounted on its own).
-fn save(path: &str, data: &[u8]) -> std::io::Result<()> {
+fn save(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
+    let path = path.as_ref();
+    if is_stdout(path) {
+        // Not opened by its name: that empties a log it is appended to, and fails on a socket.
+        let mut out = std::io::stdout().lock();
+        return out.write_all(data).and_then(|()| out.flush());
+    }
     use std::io::ErrorKind::{InvalidInput, QuotaExceeded, StorageFull, Unsupported};
     let old = std::fs::symlink_metadata(path).ok();
-    let Some((file, new)) = beside(Path::new(path), old.as_ref()) else {
+    let Some((file, new)) = beside(path, old.as_ref()) else {
         return std::fs::write(path, data);
     };
     // On the disk before it replaces anything: a power cut could else leave the name on an empty file. Some
@@ -887,7 +920,9 @@ fn describe(name: &str, in_len: usize, r: &gpress::Optimized, secs: f64) -> Stri
 fn list_dropped(name: &str, r: &gpress::Optimized) {
     let gpress::Outcome::Smaller(s) = &r.outcome else { return };
     for (k, d) in s.history_dropped.iter().enumerate() {
-        eprintln!(
+        // As in `say`: `eprintln` would panic.
+        let _ = writeln!(
+            std::io::stderr(),
             "{name}\tdropped revision {k} of {}: bytes {}-{}, {} object versions the output doesn't hold",
             s.history_dropped.len() + 1,
             d.start,
