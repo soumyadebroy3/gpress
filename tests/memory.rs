@@ -1,7 +1,7 @@
 //! Memory: optimizing a PDF with many images takes memory in proportion to the file, a few copies of it at
 //! most, never a remembered copy of every encode beyond the file's store (`Options::store_budget`: encoded
-//! outputs up to a budget, dropped with the file). The allocator below counts the bytes in use, so this file
-//! holds a single test.
+//! outputs up to a budget, dropped with the file). Crafted files take no more either. The allocator below counts the
+//! bytes in use, so the tests of this file take turns (`ONE`).
 
 #[path = "common/flate.rs"]
 mod flate;
@@ -9,6 +9,10 @@ mod flate;
 use gpress::pdf::rewrite::{optimize, Options, Outcome};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+/// Held by each test while it runs.
+static ONE: Mutex<()> = Mutex::new(());
 
 struct Counting;
 
@@ -109,6 +113,7 @@ fn pdf_with_images(k: usize, w: usize, h: usize) -> Vec<u8> {
 
 #[test]
 fn memory_follows_the_file_not_every_encode() {
+    let _turn = ONE.lock();
     // Two files that differ by 8 images (both with enough images to keep every thread busy).
     let (w, h) = (128, 128);
     let few = pdf_with_images(3, w, h);
@@ -140,4 +145,28 @@ fn memory_follows_the_file_not_every_encode() {
             }
         }
     }
+}
+
+#[test]
+#[cfg(feature = "archive")]
+fn a_long_list_of_operands_takes_a_few_bytes_for_each() {
+    use gpress::pack::{pack_with, unpack, PackOptions};
+    let _turn = ONE.lock();
+    // One instruction of a page content with half a million, then two and a half million numbers: 3 bytes for each
+    // decoded byte, in packing and in restoring (28 when each number was kept as a text of its own).
+    let peak = |numbers: usize| {
+        let content = [&b"BT /F1 12 Tf (Hello) Tj ET\n".repeat(40)[..], &b"0 ".repeat(numbers)].concat();
+        let z = flate::zlib(&content, 9);
+        let mut pdf =
+            format!("%PDF-1.4\n4 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", z.len()).into_bytes();
+        pdf.extend_from_slice(&z);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        let mut packed = Vec::new();
+        let pack = peak_during(|| packed = pack_with(&pdf, &PackOptions { threads: 1, ..PackOptions::default() }).0);
+        assert!(packed.len() < pdf.len());
+        (pack, peak_during(|| assert_eq!(unpack(&packed).unwrap(), pdf)))
+    };
+    let (few, many) = (peak(500_000), peak(2_500_000));
+    eprintln!("peaks of packing and restoring: {few:?} and {many:?}");
+    assert!(many.0 - few.0 < 4_000_000 * 8 && many.1 - few.1 < 4_000_000 * 8, "{few:?}, {many:?}");
 }

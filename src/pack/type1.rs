@@ -475,7 +475,7 @@ pub(super) fn is_type1(dict: Option<&Dict>) -> bool {
 /// streams don't pay for parsing their dictionary.
 pub(super) fn raw_font_dict(out: &[u8], r: &ArchiveRules) -> Option<Dict> {
     find_from(&out[out.len().saturating_sub(r.font_window().min(65536) as usize)..], b"/Length2", 0)?;
-    super::dict_before(out, out.len().saturating_sub(1)).filter(|d| is_type1(Some(d)))
+    super::dict_before(&out[..out.len().saturating_sub(1)]).filter(|d| is_type1(Some(d)))
 }
 
 /// The dictionary's /Length1 and /Length2 when they are plain numbers that fit `n` bytes (else 0): hints for
@@ -498,7 +498,7 @@ fn opened(font: &[u8], len1: usize, len2: usize, r: &ArchiveRules) -> Option<(La
 /// For measuring (`expand`): the font program opened when the stream that ends `prev` announces a Type 1
 /// font, with the bytes its layout takes in a pack; as it is otherwise.
 pub(super) fn expanded<'a>(prev: &[u8], data: &'a [u8]) -> (Cow<'a, [u8]>, usize) {
-    let dict = super::dict_before(prev, prev.len().saturating_sub(1));
+    let dict = super::dict_before(&prev[..prev.len().saturating_sub(1)]);
     if is_type1(dict.as_ref()) {
         let (h1, h2) = hints(dict.as_ref(), data.len());
         if let Some((_, t)) = opened(data, h1, h2, &ArchiveRules::default()) {

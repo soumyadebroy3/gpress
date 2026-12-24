@@ -239,7 +239,7 @@ fn object_streams_decode_to_a_bounded_total() {
 }
 
 #[test]
-fn object_streams_nested_in_each_other_count_their_stored_bytes() {
+fn object_streams_nested_in_each_other_are_refused() {
     // `k` object streams, each holding the next one whole in its stored bytes, after its own data (which Flate
     // ends): read one after the other they copy about k * k / 2 streams' worth, far more than they decode to.
     let k = 400u32;
@@ -304,17 +304,17 @@ fn object_streams_nested_in_each_other_count_their_stored_bytes() {
     // Read as they were: every object is there.
     let doc = xref::open(&pdf).unwrap();
     assert_eq!(doc.load(1000 + k - 1).unwrap().1, Obj::Dict(xref_dict(b"<< >>")));
-    // Within a budget of 64 bytes per byte of the file (four times a max_stream of 4 KiB is less), the copies
-    // are refused long before the end, though what the streams decode to would fit.
+    // The objects read may span 1 MiB of a file this small: the copies are refused long before the end, though what
+    // the streams decode to would fit.
     let why = untouched(&optimize(&pdf, &opt(4096)), &pdf);
-    assert!(why.contains("object streams past their decoding budget"), "{why}");
+    assert!(why.contains("objects past what a file of this size may take to read"), "{why}");
     let doc = xref::open_with(&pdf, Limits::once(4096)).unwrap();
     let mut read = 0;
     while read < k && doc.load(1000 + read).is_ok() {
         read += 1;
     }
     let s = doc.objstm_stats();
-    assert!(read < k && s.decoded_bytes < s.budget / 8 && s.stored_bytes > s.budget / 2, "{read} {s:?}");
+    assert!(read < k / 8 && s.decoded_bytes < s.budget / 8, "{read} {s:?}");
 }
 
 #[test]
@@ -584,7 +584,7 @@ fn encrypted_files_with_object_streams_read_them_again_once_the_key_is_known() {
     assert_eq!(doc.entries.values().filter(|e| matches!(e, xref::Entry::InStream(s, _) if *s == sn)).count(), 1);
     let s = doc.objstm_stats();
     assert_eq!((s.decoded, s.held), (1, 0), "{s:?}");
-    assert_eq!(s.budget_left, s.budget - s.decoded_bytes - s.stored_bytes, "{s:?}");
+    assert_eq!(s.budget_left, s.budget - s.decoded_bytes, "{s:?}");
     let r = optimize(&alone, &opt(64 << 20));
     smaller(&r, &alone);
     assert!(matches!(&r.outcome, Outcome::Smaller(s) if s.encryption == "R4/AESV2"), "{:?}", r.outcome);

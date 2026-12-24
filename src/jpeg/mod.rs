@@ -21,6 +21,7 @@ mod huffman;
 mod parse;
 mod scan;
 
+use crate::clock::Deadline;
 use huffman::{Order, Spec};
 use parse::{parse, Jpeg, Piece, Scan};
 use scan::{BitWriter, CountFF, Sink, Tokens, RESTART};
@@ -43,7 +44,7 @@ pub const MAX_LEN: usize = 1 << 30;
 
 /// The same JPEG with optimal Huffman tables, checked, when that is smaller.
 pub fn optimize(d: &[u8]) -> Result<Vec<u8>, Refused> {
-    optimize_with(d, 1, ALL_ORDERS)
+    optimize_with(d, 1, ALL_ORDERS, Deadline::NONE)
 }
 
 /// Every order of code words `encode_scan` knows, as the bits of `optimize_with`'s `orders`.
@@ -51,14 +52,14 @@ const ALL_ORDERS: u8 = 7;
 
 /// `optimize` by the rewrite's rules: the new JPEG must save at least `min_saving` bytes (1 or more), and of
 /// the orders of code words only those in `orders` are tried (bits: 1 by symbol value, 2 most frequent first,
-/// 4 fewest one bits; none set: all three).
-pub fn optimize_with(d: &[u8], min_saving: u64, orders: u8) -> Result<Vec<u8>, Refused> {
+/// 4 fewest one bits; none set: all three). Refused when it is not done by `deadline`.
+pub fn optimize_with(d: &[u8], min_saving: u64, orders: u8, deadline: Deadline) -> Result<Vec<u8>, Refused> {
     if d.len() > MAX_LEN {
         return Err(Refused("too large"));
     }
     let mut out = Vec::with_capacity(d.len());
     {
-        let j = parse(d).map_err(Refused)?;
+        let j = Jpeg { deadline, ..parse(d).map_err(Refused)? };
         for p in &j.pieces {
             match p {
                 Piece::Keep(r) => out.extend_from_slice(&d[r.clone()]),
@@ -70,7 +71,7 @@ pub fn optimize_with(d: &[u8], min_saving: u64, orders: u8) -> Result<Vec<u8>, R
     if out.len() as u64 + min_saving.max(1) > d.len() as u64 {
         return Err(Refused("no saving"));
     }
-    if !equivalent(d, &out) {
+    if !equivalent_by(d, &out, deadline) {
         return Err(Refused("the new file did not read back the same"));
     }
     Ok(out)
@@ -257,7 +258,13 @@ pub fn info(d: &[u8]) -> Result<String, Refused> {
 /// True if `b` is `a` with only its Huffman tables and coded data changed: the same bytes everywhere else (in
 /// the same order) and the same symbols in every scan. Both must be JPEGs we can read.
 pub fn equivalent(a: &[u8], b: &[u8]) -> bool {
+    equivalent_by(a, b, Deadline::NONE)
+}
+
+/// `equivalent`, or false once `deadline` has passed.
+pub fn equivalent_by(a: &[u8], b: &[u8], deadline: Deadline) -> bool {
     let (Ok(ja), Ok(jb)) = (parse(a), parse(b)) else { return false };
+    let ja = Jpeg { deadline, ..ja };
     fn kept<'j>(j: &'j Jpeg) -> impl Iterator<Item = &'j [u8]> + 'j {
         j.pieces.iter().filter_map(move |p| match p {
             Piece::Keep(r) => Some(&j.data[r.clone()]),

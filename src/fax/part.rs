@@ -12,6 +12,7 @@ use super::bilevel::Bilevel;
 use super::ccitt::{
     encode, parse, row_work, Gap, Image, Layout, Limits, Parsed, RowEncoder, Rule, Scheme, Stop, Writer, MAX_COLUMNS,
 };
+use crate::clock::Deadline;
 use crate::cm::{Coder, Counter};
 use crate::pack::rules::ArchiveRules;
 
@@ -33,7 +34,7 @@ const STREAM_WORK: u64 = 4096;
 const MAX_ROWS: u64 = 1 << 20;
 const MAX_FILL: u64 = 1 << 16;
 const MAX_END: usize = 63;
-/// A check bit every this many rows.
+/// A check bit, and a look at the deadline, every this many rows.
 const CHECK_EVERY: usize = 64;
 
 /// Can this decoded stream be stored as a fax part?
@@ -131,6 +132,7 @@ pub struct FaxCoder {
     /// The count cap of `small` (rule `fax_small_limit`).
     small_limit: u32,
     work: Work,
+    deadline: Deadline,
 }
 
 // Counter slots of `small`.
@@ -161,7 +163,13 @@ impl FaxCoder {
             small: vec![Counter::new(); S_END],
             small_limit: r.fax_small_limit() as u32,
             work: Work::default(),
+            deadline: Deadline::NONE,
         }
+    }
+
+    /// The same models, with a deadline: once it has passed, `code` gives up.
+    pub fn by(self, deadline: Deadline) -> FaxCoder {
+        FaxCoder { deadline, ..self }
     }
 
     fn bit<C: Coder>(&mut self, c: &mut C, slot: usize, bit: Option<u32>) -> u32 {
@@ -271,7 +279,8 @@ struct GapState {
 
 /// Codes one fax stream, which starts at byte `at` of the file: encoding when `src` is given (it must pass
 /// `fits`, and `Work::admit` must have let it in), restoring otherwise. Returns the stream's bytes, or None
-/// when the data can only come from a damaged file. The result is never longer than `max_len`.
+/// when the data can only come from a damaged file or the deadline (`FaxCoder::by`) has passed. The result is
+/// never longer than `max_len`.
 pub fn code<C: Coder>(
     c: &mut C,
     fc: &mut FaxCoder,
@@ -306,7 +315,8 @@ pub fn code<C: Coder>(
     let mut row = Vec::new();
     let mut work = 0u64;
     for r in 0..h {
-        if r % CHECK_EVERY == 0 && (c.exhausted() || fc.bit(c, S_HEAD + 8, src.map(|_| 0)) != 0) {
+        if r % CHECK_EVERY == 0 && (c.exhausted() || fc.deadline.passed() || fc.bit(c, S_HEAD + 8, src.map(|_| 0)) != 0)
+        {
             return None;
         }
         st.pos = wr.bit_pos();

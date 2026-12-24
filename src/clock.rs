@@ -41,10 +41,7 @@ impl Deadline {
 
     /// Whether the deadline has passed. Never true for `NONE`, and once true, true for good.
     pub fn passed(self) -> bool {
-        match (self.0, now()) {
-            (Some(t), Some(n)) => n >= t,
-            _ => false,
-        }
+        self.0.is_some_and(|t| now().is_some_and(|n| n >= t))
     }
 
     /// Whether there is a deadline at all.

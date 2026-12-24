@@ -98,7 +98,7 @@ fn hash3(d: &[u8], i: usize, shift: u32) -> usize {
 
 /// Length of the common prefix of `d[a..]` and `d[b..]`, at most `max`, starting the comparison at `skip`.
 #[inline]
-fn common(d: &[u8], a: usize, b: usize, skip: usize, max: usize) -> usize {
+pub(super) fn common(d: &[u8], a: usize, b: usize, skip: usize, max: usize) -> usize {
     // Both sides are cut to `max` once, so the word and byte reads below need no bounds checks.
     let (x, y) = (&d[a..a + max], &d[b..b + max]);
     let mut n = skip;

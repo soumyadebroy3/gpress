@@ -141,6 +141,41 @@ fn packs_and_restores(input: &[u8]) {
 #[cfg(not(feature = "archive"))]
 fn packs_and_restores(_input: &[u8]) {}
 
+/// `run` tells whether it ran out of time. It does with one `part`th of the time it takes, and ends less than a fifth
+/// of that time after it (in one of three tries, for a busy machine).
+#[cfg(any(feature = "archive", feature = "fax", feature = "jpeg"))]
+fn stops_in_time(what: &str, part: u32, run: impl Fn(Deadline) -> bool) {
+    let timed = |deadline| {
+        let t = Instant::now();
+        (run(deadline), t.elapsed())
+    };
+    let (late, whole) = timed(Deadline::NONE);
+    assert!(!late, "{what}");
+    let stopped = (0..3).any(|_| {
+        let (late, took) = timed(Deadline::after(whole / part));
+        eprintln!("{what}: {whole:?}, and {took:?} with 1/{part} of that as its time budget");
+        assert!(late, "{what}: finished in {took:?}");
+        took < whole / part + whole / 5
+    });
+    assert!(stopped, "{what}: ran on after its time budget, {whole:?} without one");
+}
+
+/// The same for packing `input`, and for restoring its archive with half the time: a zlib stream is then being written
+/// again, after the model has read it.
+#[cfg(feature = "archive")]
+fn archive_stops_in_time(what: &str, input: &[u8]) {
+    let packed = std::cell::OnceCell::new();
+    stops_in_time(what, 10, |deadline| {
+        let (out, stats) = pack_with(input, &PackOptions { threads: 1, deadline, ..PackOptions::default() });
+        packed.get_or_init(|| out);
+        stats.timed_out
+    });
+    stops_in_time(what, 2, |deadline| {
+        let opt = UnpackOptions { deadline, ..UnpackOptions::default() };
+        unpack_with(packed.get().unwrap(), &opt) == Err(UnpackError::TimedOut)
+    });
+}
+
 #[test]
 fn object_stream_headers_are_checked_before_anything_is_sized_by_them() {
     // The honest object stream is read, and the file made smaller.
@@ -649,6 +684,13 @@ fn what_a_file_takes_to_read_is_bounded_by_its_size() {
     let comment_after = |k: usize| shared_end(k, b"", &[&b"%".repeat(1 << 16), END].concat());
     assert!(!reason(&comment_after(10)).contains("unreadable"), "{}", reason(&comment_after(10)));
     assert!(reason(&comment_after(2000)).contains(NO_ROOM), "{}", reason(&comment_after(2000)));
+    // Such objects may span four times the file, whatever max_stream lets the rest take: 2,000 streams in one another
+    // are 164 KB of file and 107 MB of data, 4,000 strings 198 KB and 167 MB.
+    let strings = overlapping(4000, |_| " (".into(), &b") endobj ".repeat(4000));
+    for d in [&streams(2000), &comments(4000), &strings] {
+        let why = untouched(&quick(d, &Options::effort(0)), d);
+        assert!(why.contains(NO_ROOM), "{why}");
+    }
     // One cross-reference stream named by many sections counts each time it is read.
     assert!(!reason(&one_stream_named_by(10)).contains("unreadable"), "{}", reason(&one_stream_named_by(10)));
     assert!(reason(&one_stream_named_by(300)).contains(NO_ROOM), "{}", reason(&one_stream_named_by(300)));
@@ -785,6 +827,71 @@ fn nothing_is_read_after_the_deadline() {
 }
 
 #[test]
+#[cfg(feature = "archive")]
+fn the_time_budget_holds_inside_one_stream_of_an_archive() {
+    // 33,000 letters a and b, over and over: zlib follows its longest chains at every byte, while the model codes the
+    // repeats at next to no cost. At level 8 most of a restore is writing the stream again.
+    let mut x = 1u32;
+    let mut letter = || {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        b'a' + (x >> 31) as u8
+    };
+    let text: Vec<u8> = (0..33_000).map(|_| letter()).collect();
+    let mut objs = page_objects();
+    objs[3].1 = stream("/Filter /FlateDecode", &flate::zlib(&text.repeat(8), 8));
+    archive_stops_in_time("zlib", &classic(&objs, "5"));
+    #[cfg(feature = "fax")]
+    archive_stops_in_time("fax", &with_fax_image(2000, 8000));
+}
+
+/// A page with one more object, the image drawn on it.
+#[cfg(any(feature = "fax", feature = "jpeg"))]
+fn with_image(w: usize, h: usize, entries: &str, data: &[u8]) -> Vec<u8> {
+    let mut objs = page_objects();
+    objs[2].1 = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>".to_vec();
+    objs.push((5, stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} {entries}"), data)));
+    classic(&objs, "6")
+}
+
+/// A page with one Group 4 image of `h` rows of `w` pixels, each row one pixel to the side of the one above.
+#[cfg(feature = "fax")]
+fn with_fax_image(w: usize, h: usize) -> Vec<u8> {
+    use gpress::fax::ccitt::{encode, Gap, Image, Layout, Rule, Scheme};
+    let mut img = Image::new(w);
+    for y in 0..h {
+        img.push_row(&(1..40).map(|k| (k * w / 40 + y % 2) as u32).collect::<Vec<u32>>());
+    }
+    let end = vec![Gap { fill: 0, eol: true, tag: false }; 2];
+    let gaps = vec![Gap::default(); h];
+    let data = encode(&img, &Layout { scheme: Scheme::G4, rule: Rule::Standard, gaps, end, pad: 0, trailing: vec![] });
+    let entries = format!(
+        "/BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {w} >>"
+    );
+    with_image(w, h, &entries, &data)
+}
+
+#[test]
+#[cfg(any(feature = "fax", feature = "jpeg"))]
+fn the_time_budget_holds_inside_one_image() {
+    let stops = |what: &str, pdf: &[u8]| {
+        stops_in_time(what, 10, |deadline| {
+            matches!(optimize(pdf, &Options { threads: 1, deadline, ..Options::effort(0) }).outcome, Outcome::TimedOut)
+        })
+    };
+    #[cfg(feature = "fax")]
+    stops("fax", &with_fax_image(4000, 8000));
+    #[cfg(feature = "jpeg")]
+    {
+        // A grey photo of 25 million pixels, every block different.
+        let side = 5000;
+        let px = (0..side * side).map(|i| ((i % side) * (i / side) / 97 % 251) as u8).collect();
+        let photo = gpress::jpeg::Plane { w: side, h: side, px };
+        let data = gpress::jpeg::encode(&[photo], 85, Deadline::NONE).unwrap();
+        stops("jpeg", &with_image(side, side, "/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode", &data));
+    }
+}
+
+#[test]
 fn an_object_many_streams_refer_to_is_not_read_for_each() {
     // 1,000 images over one /DeviceN colour space of 60,000 names.
     let names: String = (0..60_000).map(|i| format!("/N{i}")).collect();
@@ -815,6 +922,30 @@ fn an_object_many_streams_refer_to_is_not_read_for_each() {
         objs.push((7 + i, stream(&dict, &data)));
     }
     packs_and_restores(&classic(&objs, "57"));
+}
+
+#[test]
+fn a_long_operand_before_a_run_of_white_space_is_looked_at_once() {
+    // 400,000 letters in one name, then 400,000 spaces: at each of them the archive expects the name again.
+    let mut content = b"BT /F1 12 Tf 10 10 Td (hi) Tj ET\n".repeat(50);
+    content.push(b'/');
+    content.resize(content.len() + 400_000, b'A');
+    content.extend_from_slice(b" x");
+    content.resize(content.len() + 400_000, b' ');
+    let mut objs = page_objects();
+    objs[3].1 = stream("/Filter /FlateDecode", &z(&content));
+    packs_and_restores(&classic(&objs, "5"));
+}
+
+#[test]
+fn planning_an_archive_reads_what_is_before_each_stream_once() {
+    // A string that is never closed before each of 12,000 streams: nothing after a stream's keyword is read for it.
+    let open = b"obj(>>stream\nendstream\n".repeat(12_000);
+    // Ten times one dictionary of 32 KB before 1,700 streams that have none, all of them less than 64 KiB after it.
+    let one = [&b"1 0 obj<<"[..], &b"/A 1".repeat(8_000), &b">>stream\nendstream\n".repeat(1_700)].concat();
+    for body in [open, one.repeat(10)] {
+        packs_and_restores(&[&b"%PDF-1.4\n"[..], &body, b"%%EOF\n"].concat());
+    }
 }
 
 #[test]

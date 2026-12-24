@@ -258,6 +258,9 @@ fn find(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
     h[from..].windows(n.len()).position(|w| w == n).map(|p| p + from)
 }
 
+/// Most white space looked at from where a /Length lands to the "endstream" (every stream can name one long run).
+const LENGTH_GAP: usize = 1 << 14;
+
 /// Cuts the file into syntax and stream payloads. Works on any bytes (never fails).
 fn segments(d: &[u8]) -> Vec<Seg> {
     let mut out = Vec::new();
@@ -284,16 +287,14 @@ fn segments(d: &[u8]) -> Vec<Seg> {
         let start = after + eol;
         // Prefer /Length when it lands on endstream; otherwise search. The sum is checked: on a 32-bit
         // target a crafted /Length would wrap and could land on an "endstream" before the data.
-        let dict = dict_before(d, k);
+        let dict = dict_before(&d[syn_start..k]);
         let mut end = None;
         if let Some(Obj::Int(l)) = dict.as_ref().and_then(|x| x.get(b"Length").cloned()) {
             if let Some(e) = usize::try_from(l).ok().and_then(|l| start.checked_add(l)) {
                 if e <= d.len() {
-                    let mut q = e;
-                    while q < d.len() && matches!(d[q], b'\r' | b'\n' | b' ') {
-                        q += 1;
-                    }
-                    if d[q..].starts_with(b"endstream") {
+                    let white = |c: &&u8| matches!(c, b'\r' | b'\n' | b' ');
+                    let gap = d[e..].iter().take(LENGTH_GAP).take_while(white).count();
+                    if d[e + gap..].starts_with(b"endstream") {
                         end = Some(e);
                     }
                 }
@@ -330,14 +331,14 @@ fn segments(d: &[u8]) -> Vec<Seg> {
     out
 }
 
-/// The stream dictionary just before a "stream" keyword (best effort).
-fn dict_before(d: &[u8], k: usize) -> Option<Dict> {
+/// The stream dictionary just before a "stream" keyword, where `d` ends (best effort). Nothing outside `d` is read:
+/// planning gives it from the end of the stream before, so it reads a whole file once, not once for each stream.
+/// Coding and restoring give it all that is before: archives already written need the dictionary found that way.
+fn dict_before(d: &[u8]) -> Option<Dict> {
     // Look back for "obj" within 64 KiB and parse the object after it.
-    let lo = k.saturating_sub(65536);
-    let window = &d[lo..k];
-    let o = window.windows(3).rposition(|w| w == b"obj")?;
-    let mut lx = Lexer::new(d, lo + o + 3);
-    match lx.parse_obj() {
+    let lo = d.len().saturating_sub(65536);
+    let o = d[lo..].windows(3).rposition(|w| w == b"obj")?;
+    match Lexer::new(d, lo + o + 3).parse_obj() {
         Ok(Obj::Dict(dd)) => Some(dd),
         _ => None,
     }
@@ -687,9 +688,11 @@ pub struct PackOptions {
     /// A file with parts it made restores only with such a build (`unpack` says so); the default is what the
     /// build has.
     pub existing: bool,
-    /// Stop when this passes (checked while planning and every 64 KiB of coding): the file is then stored
-    /// as it is (a valid archive, restored exactly) and `PackStats::timed_out` says so. A pack that finishes
-    /// gives the same bytes with or without a deadline.
+    /// Stop when this passes (checked while planning, before each stream and every 64 KiB of the search for
+    /// zlib's settings, every 64 KiB of coding and every 64 rows of a fax image): the file is then stored as it
+    /// is (a valid archive, restored exactly) and `PackStats::timed_out` says so. The check that a new
+    /// archive restores runs to its end, and so does Lepton on one JPEG. A pack that finishes gives the same
+    /// bytes with or without a deadline.
     pub deadline: Deadline,
     /// The tuning values (see `rules`). With a shared one changed the archive is version 10 and restores only
     /// with a build that reads it.
@@ -725,9 +728,9 @@ pub struct UnpackOptions {
     /// Most decoded bytes the parts may claim in all: a file whose header declares more is refused before
     /// anything is decoded, and every part is then held to what the header declared.
     pub max_decoded: u64,
-    /// Stop when this passes (checked between parts and every 64 KiB of model work): the restore is then
-    /// given up with `PackStats::timed_out` set, never a wrong file. A restore that finishes gives the same
-    /// bytes with or without a deadline.
+    /// Stop when this passes (checked between parts, every 64 KiB of model work and of writing a zlib stream
+    /// again, and every 64 rows of a fax image): the restore is then given up with `PackStats::timed_out` set,
+    /// never a wrong file. A restore that finishes gives the same bytes with or without a deadline.
     pub deadline: Deadline,
     /// Of these the decoder reads `deadline_step` only. The shared rules come from the archive (the defaults
     /// in version 9, the header's profile in version 10), never from here, and the rest decide nothing in a
@@ -856,7 +859,13 @@ fn plan(d: &[u8], opt: &PackOptions) -> Vec<Plan> {
         Seg::Stream(a, b) if opt.deadline.passed() => Plan::Raw(a, b),
         Seg::Stream(a, b) => match stream_plan(&d[a..b], opt) {
             Some(found) => found.plan(Source::File(a, b)),
-            None => fax(d, a, b, &objects, &opt.rules).unwrap_or(Plan::Raw(a, b)),
+            None => {
+                // The syntax before a stream starts at the end of the stream before it.
+                let dict = match segs[k - 1] {
+                    Seg::Syntax(s, _) | Seg::Stream(s, _) => s,
+                };
+                fax(d, dict, a, b, &objects, &opt.rules).unwrap_or(Plan::Raw(a, b))
+            }
         },
     });
     if std::env::var_os("PDFE_DEBUG").is_some() {
@@ -889,7 +898,7 @@ impl Found {
 /// again when it is coded.
 fn stream_plan(raw: &[u8], opt: &PackOptions) -> Option<Found> {
     let r = &opt.rules;
-    if let Some((params, data, tail)) = rebuild_params(raw, opt.max_stream, r) {
+    if let Some((params, data, tail)) = rebuild_params(raw, opt) {
         let lep = if opt.existing { nested_lepton(&data, raw.len(), r) } else { None };
         // What the coding decides from all of the data (see `Plan::Rebuilt`). `plainly` is left out for a JPEG
         // inside, which goes to Lepton, and a stream larger than the whole budget, which is stored as it is
@@ -1295,14 +1304,16 @@ enum Decoded {
 }
 
 impl Decoded {
-    /// The zlib stream of the decoded bytes, or None when the history doesn't hold them (a damaged file).
-    fn zlib(&self, m: &Model, p: zlibexact::Params) -> Option<Vec<u8>> {
-        let z = match *self {
-            Decoded::Hist { at, len } => zlibexact::zlib_stream(m.history(at, len)?, p),
+    /// The zlib stream of the decoded bytes, or None when the history doesn't hold them (a damaged file) or the
+    /// deadline passes first.
+    fn zlib(&self, m: &Model, p: zlibexact::Params, deadline: Deadline) -> Option<Vec<u8>> {
+        let z = |data: &[u8]| zlibexact::zlib_stream_by(data, p, deadline);
+        match *self {
+            Decoded::Hist { at, len } => z(m.history(at, len)?),
             Decoded::Png { at, rows, row, bpp } => {
                 let types = m.history(at, rows)?;
                 let px = m.history(at.checked_add(rows)?, rows.checked_mul(row)?)?;
-                zlibexact::zlib_stream(&refilter(types, px, row, bpp), p)
+                z(&refilter(types, px, row, bpp))
             }
             Decoded::Tiff { at, len, row, bpp } => {
                 let mut px = m.history(at, len)?.to_vec();
@@ -1311,11 +1322,10 @@ impl Decoded {
                         r[i] = r[i].wrapping_sub(r[i - bpp]);
                     }
                 }
-                zlibexact::zlib_stream(&px, p)
+                z(&px)
             }
-            Decoded::Bytes(ref v) => zlibexact::zlib_stream(v, p),
-        };
-        Some(z)
+            Decoded::Bytes(ref v) => z(v),
+        }
     }
 }
 
@@ -1481,7 +1491,8 @@ fn run<'d, C: Coder>(
                         given = Cow::Borrowed(f.raw);
                     }
                     None => {
-                        let Some(z) = decoded.zlib(io.m, params) else {
+                        let Some(z) = decoded.zlib(io.m, params, io.deadline) else {
+                            io.out_of_time();
                             io.damaged = true;
                             break;
                         };
@@ -1560,13 +1571,15 @@ fn run<'d, C: Coder>(
                     Some(Plan::Fax { parsed, .. }) => Some(&**parsed),
                     _ => None,
                 };
-                let fc = fax_coder.get_or_insert_with(|| crate::fax::part::FaxCoder::new(total_len, &opt.rules));
+                let fc = fax_coder
+                    .get_or_insert_with(|| crate::fax::part::FaxCoder::new(total_len, &opt.rules).by(io.deadline));
                 match crate::fax::part::code(&mut io.c, fc, src, out.len(), left) {
                     Some(bytes) => {
                         out.keep_all(&bytes);
                         given = Cow::Owned(bytes);
                     }
                     None => {
+                        io.out_of_time();
                         io.damaged = true;
                         break;
                     }
@@ -1673,7 +1686,7 @@ fn payload<C: Coder>(
             }
         };
     }
-    let dict = dict_before(out, out.len().saturating_sub(1));
+    let dict = dict_before(&out[..out.len().saturating_sub(1)]);
     let looks = io.byte(feed.map(|f| f.looks as u8));
     let mut inf = info(dict.as_ref(), looks == 1);
     let mut decoded = Decoded::Bytes(Vec::new());
@@ -1839,15 +1852,15 @@ fn object_index(d: &[u8]) -> std::collections::HashMap<(u32, u16), usize> {
 /// A stream stored as it is in the file whose only filter is CCITTFaxDecode, when our CCITT decoder
 /// understands most of it: the image and the encoder's choices, checked to give the very same bytes back.
 #[cfg(feature = "fax")]
-fn fax(d: &[u8], a: usize, b: usize, objects: &ObjIndex, r: &ArchiveRules) -> Option<Plan> {
-    let dict = dict_before(d, a.checked_sub(1)?)?;
+fn fax(d: &[u8], from: usize, a: usize, b: usize, objects: &ObjIndex, r: &ArchiveRules) -> Option<Plan> {
+    let dict = dict_before(d.get(from..a.checked_sub(1)?)?)?;
     let parsed = fax_parse(&d[a..b], dict, &file_resolver(d, objects), r)?;
     Some(Plan::Fax { parsed: Box::new(parsed), at: a, raw: Some((a, b)) })
 }
 
 /// Without the `fax` feature a fax stream is stored as it is.
 #[cfg(not(feature = "fax"))]
-fn fax(_d: &[u8], _a: usize, _b: usize, _objects: &ObjIndex, _r: &ArchiveRules) -> Option<Plan> {
+fn fax(_d: &[u8], _from: usize, _a: usize, _b: usize, _objects: &ObjIndex, _r: &ArchiveRules) -> Option<Plan> {
     None
 }
 
@@ -1928,14 +1941,15 @@ fn fax_budget(mut plans: Vec<Plan>) -> Vec<Plan> {
 
 /// For a Flate payload that zlib made: (parameters, decoded data, bytes after the zlib stream). The rules
 /// `zlib_levels`, `zlib_mem_levels` and `zlib_filtered` say which of zlib's settings are tried (all by default).
-fn rebuild_params(raw: &[u8], max_stream: usize, r: &ArchiveRules) -> Option<(zlibexact::Params, Vec<u8>, Vec<u8>)> {
+fn rebuild_params(raw: &[u8], opt: &PackOptions) -> Option<(zlibexact::Params, Vec<u8>, Vec<u8>)> {
+    let r = &opt.rules;
     if !zlib_header(raw) || r.zlib_levels() == 0 || r.zlib_mem_levels() == 0 {
         return None;
     }
-    let u = zlib::unwrap(raw, max_stream).ok()?;
+    let u = zlib::unwrap(raw, opt.max_stream).ok()?;
     let used = raw.len() - u.trailing;
     let (levels, mems) = (r.zlib_levels() as u16, r.zlib_mem_levels() as u16);
-    let p = zlibexact::find_params_among(&u.data, &raw[..used], levels, mems, r.zlib_filtered() != 0)?;
+    let p = zlibexact::find_params_among(&u.data, &raw[..used], levels, mems, r.zlib_filtered() != 0, opt.deadline)?;
     Some((p, u.data, raw[used..].to_vec()))
 }
 
@@ -2151,7 +2165,7 @@ pub fn unpack_with(a: &[u8], opt: &UnpackOptions) -> Result<Vec<u8>, UnpackError
             }
             out
         }
-        0 => fallback_decode(body, len).ok_or(Damaged("the data ran out"))?,
+        0 => fallback_decode(body, len, opt.deadline)?,
         _ => body.to_vec(),
     };
     if out.len() != len || sha256(&out)[..hash_len] != want[..] {
@@ -2175,19 +2189,24 @@ fn fallback(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn fallback_decode(body: &[u8], len: usize) -> Option<Vec<u8>> {
+fn fallback_decode(body: &[u8], len: usize, deadline: Deadline) -> Result<Vec<u8>, UnpackError> {
     let r = ArchiveRules::default();
     let mut model = Model::new(table_bits(len, &r), &r);
     model.set_kind(Kind::Raw, Geom::default(), 0);
     let mut dcd = Decoder::new(body);
     let mut out = Vec::with_capacity(reserve(len));
     for i in 0..len {
-        if i & 0xfff == 0 && dcd.overrun() {
-            return None;
+        if i & 0xfff == 0 {
+            if dcd.overrun() {
+                return Err(UnpackError::Damaged("the data ran out"));
+            }
+            if deadline.passed() {
+                return Err(UnpackError::TimedOut);
+            }
         }
         out.push(model.code_byte(&mut dcd, None));
     }
-    Some(out)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -2560,17 +2579,31 @@ mod tests {
     }
 
     #[test]
+    fn white_space_after_a_streams_length_is_read_so_far_and_no_further() {
+        let data = |gap: usize| {
+            let d = [b"obj<</Length 3>>stream\nabc", &b" ".repeat(gap)[..], b"endstream"].concat();
+            segments(&d).iter().find_map(|s| if let Seg::Stream(a, b) = *s { Some(b - a) } else { None })
+        };
+        assert_eq!(data(LENGTH_GAP), Some(3));
+        // Past it the data runs to the "endstream", as with a /Length that is wrong.
+        assert_eq!(data(LENGTH_GAP + 1), Some(3 + LENGTH_GAP + 1));
+    }
+
+    #[test]
     fn a_deadline_stops_a_restore_without_a_wrong_file() {
         let pdf = sample_pdf();
         let (packed, _) = pack_with(&pdf, &PackOptions { threads: 1, ..PackOptions::default() });
         let passed =
             UnpackOptions { deadline: Deadline::after(std::time::Duration::from_nanos(1)), ..UnpackOptions::default() };
-        assert_eq!(unpack_with(&packed, &passed).unwrap_err(), UnpackError::TimedOut);
         let ample = UnpackOptions {
             deadline: Deadline::after(std::time::Duration::from_secs(600)),
             ..UnpackOptions::default()
         };
-        assert_eq!(unpack_with(&packed, &ample).unwrap(), pdf);
+        // The second is the version 0 form, one raw part.
+        for a in [packed, fallback(&pdf)] {
+            assert_eq!(unpack_with(&a, &passed).unwrap_err(), UnpackError::TimedOut);
+            assert_eq!(unpack_with(&a, &ample).unwrap(), pdf);
+        }
     }
 
     /// A build without the existing library meets a part it made: the error says what the file needs instead

@@ -5,6 +5,7 @@
 
 use super::huffman::DecodeTable;
 use super::parse::{Fail, Jpeg, Scan};
+use crate::clock::Deadline;
 
 /// Token slot of a restart marker (Huffman slots are 0-3 for DC tables, 4-7 for AC tables).
 pub const RESTART: u8 = 8;
@@ -178,6 +179,7 @@ pub struct Tokens<'a> {
     blk: usize,
     rst: u8,
     done: bool,
+    deadline: Deadline,
 }
 
 impl<'a> Tokens<'a> {
@@ -214,7 +216,17 @@ impl<'a> Tokens<'a> {
         let blocks =
             blocks.iter().map(|&(dc, ac)| Ok((table(dc)?, table(ac)?, dc, ac))).collect::<Result<Vec<_>, Fail>>()?;
         let bits = Bits { d: j.data, pos: s.data.start, end: s.data.end, acc: 0, n: 0, at_marker: false };
-        Ok(Tokens { bits, blocks, mcus, restart: s.restart as u64, mcu: 0, blk: 0, rst: 0, done: false })
+        Ok(Tokens {
+            bits,
+            blocks,
+            mcus,
+            restart: s.restart as u64,
+            mcu: 0,
+            blk: 0,
+            rst: 0,
+            done: false,
+            deadline: j.deadline,
+        })
     }
 
     /// A buffer for [`Tokens::next`].
@@ -229,6 +241,9 @@ impl<'a> Tokens<'a> {
     pub fn next(&mut self, out: &mut Buffer) -> Result<usize, Fail> {
         if self.done {
             return Ok(0);
+        }
+        if self.deadline.passed() {
+            return Err("out of time");
         }
         if self.blk == self.blocks.len() {
             self.blk = 0;

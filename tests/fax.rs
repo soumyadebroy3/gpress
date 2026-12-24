@@ -457,7 +457,9 @@ fn archive_reads_eols_that_end_on_a_byte_boundary() {
 #[test]
 fn self_check_compares_fax_and_jbig2_by_pixels() {
     let img = page(600, 400);
-    let none = |_| None;
+    use gpress::clock::Deadline;
+    let same_by = |a: &_, b: &_, deadline| gpress::fax::pdf::same_image(a, b, &|_| None, deadline);
+    let same_image = |a: &_, b: &_| same_by(a, b, Deadline::NONE);
     for black_is_1 in [false, true] {
         let parms = if black_is_1 { "/BlackIs1 true" } else { "" };
         let a = image_stream(&fax_pdf(&img, Scheme::G4, "/ColorSpace /DeviceGray", parms));
@@ -468,7 +470,8 @@ fn self_check_compares_fax_and_jbig2_by_pixels() {
             b.data = jbig2::pdf_stream(pixels, black_is_1);
             b
         };
-        assert!(gpress::fax::pdf::same_image(&a, &as_jbig2(&img), &none));
+        assert!(same_image(&a, &as_jbig2(&img)));
+        assert!(!same_by(&a, &as_jbig2(&img), Deadline::after(std::time::Duration::ZERO)), "out of time");
         // One pixel flipped (the first pixel of row 200), or the other polarity: caught.
         let mut flipped = Image::new(img.width);
         for r in 0..img.rows() {
@@ -481,10 +484,10 @@ fn self_check_compares_fax_and_jbig2_by_pixels() {
             row_changes(&px, &mut ch);
             flipped.push_row(&ch);
         }
-        assert!(!gpress::fax::pdf::same_image(&a, &as_jbig2(&flipped), &none));
+        assert!(!same_image(&a, &as_jbig2(&flipped)));
         let mut wrong_polarity = as_jbig2(&img);
         wrong_polarity.data = jbig2::pdf_stream(&img, !black_is_1);
-        assert!(!gpress::fax::pdf::same_image(&a, &wrong_polarity, &none));
+        assert!(!same_image(&a, &wrong_polarity));
     }
 }
 

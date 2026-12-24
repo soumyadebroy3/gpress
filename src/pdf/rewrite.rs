@@ -74,8 +74,9 @@ pub struct Options {
     pub lossy: super::lossy::Lossy,
     /// The rules that step works by, the same whatever `lossy` asks for.
     pub rules: super::lossy::LossyRules,
-    /// Stop when this passes (checked between streams and Flate segments): the outcome is then `TimedOut`
-    /// and nothing is returned. A rewrite that finishes gives the same bytes with or without a deadline.
+    /// Stop when this passes (checked between streams and Flate segments, and while a fax image or a JPEG is
+    /// coded or compared): the outcome is then `TimedOut` and nothing is returned. A rewrite that finishes gives
+    /// the same bytes with or without a deadline.
     pub deadline: Deadline,
     /// The values the rewrite decides by (see `RewriteRules`). The numbers the notes in this file give are
     /// their defaults.
@@ -528,8 +529,9 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
     let need = s.data.len().saturating_sub(cut);
     // A scanned black-and-white image: JBIG2 instead of CCITT fax when that is clearly smaller (same pixels).
     if opt.jbig2 {
-        if let Some((d, z)) = crate::fax::pdf::jbig2_candidate(s, resolve, opt.rewrite_rules.at(R::jbig2_min_saving))
-            .filter(|(_, z)| z.len() < need)
+        let min_saving = opt.rewrite_rules.at(R::jbig2_min_saving);
+        if let Some((d, z)) =
+            crate::fax::pdf::jbig2_candidate(s, resolve, min_saving, opt.deadline).filter(|(_, z)| z.len() < need)
         {
             return Some((d, z, Change { fax_to_jbig2: true, ..Change::default() }));
         }
@@ -607,6 +609,7 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
                 &data,
                 opt.rewrite_rules.at(R::jpeg_min_saving),
                 opt.rewrite_rules.at(R::jpeg_code_orders) as u8,
+                opt.deadline,
             )
             .ok()
         }
@@ -799,7 +802,7 @@ fn exact_form(
 ) -> Option<Reencoded> {
     let min_saving = opt.rewrite_rules.at(R::jbig2_min_saving);
     let (d, z, change) = if let Some((d, z)) =
-        opt.jbig2.then(|| crate::fax::pdf::bilevel_candidate(s, px, other.0, min_saving)).flatten()
+        opt.jbig2.then(|| crate::fax::pdf::bilevel_candidate(s, px, other.0, min_saving, opt.deadline)).flatten()
     {
         (d, z, Change { bilevel_to_jbig2: true, ..Change::default() })
     } else {
@@ -1639,17 +1642,9 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
     if std::env::var_os("PDFE_DEBUG").is_some() {
         let s = doc.objstm_stats();
         eprintln!(
-            "object streams: {} decoded, largest {} B, {} B decoded and {} B read of a budget of {} B, at most {} B \
-             held, {} integers read again, {} header entries out of order, {} sharing an offset",
-            s.decoded,
-            s.largest,
-            s.decoded_bytes,
-            s.stored_bytes,
-            s.budget,
-            s.peak_held,
-            s.memo_hits,
-            s.unordered,
-            s.shared
+            "object streams: {} decoded, largest {} B, {} B decoded of a budget of {} B, at most {} B held, {} \
+             integers read again, {} header entries out of order, {} sharing an offset",
+            s.decoded, s.largest, s.decoded_bytes, s.budget, s.peak_held, s.memo_hits, s.unordered, s.shared
         );
     }
     let mut objs = objs?;
@@ -1936,7 +1931,7 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Stats), String> {
         return Err(if lossy { LOSSY_TOO_SHORT } else { "object numbers far apart" }.into());
     }
     // Read our own output back and compare everything reachable.
-    let taken = self_check(&objs, &out, &doc.trailer, crypt, &proven, pool)?;
+    let taken = self_check(&objs, &out, &doc.trailer, crypt, &proven, pool, opt.deadline)?;
     if dbg {
         eprintln!("self-check: {taken} of {} re-encoded streams checked by their jobs", stats.streams_reencoded);
     }
@@ -2137,8 +2132,10 @@ fn prove(n: u32, s: &Stream, content: &Content, (d, z, change): &Reencoded, rati
 
 /// The same JPEG with other Huffman tables: the same DCT stage, every other byte the same, and the same coded
 /// symbols in every scan (so the same coefficients).
-fn same_jpeg(a: &Content, b: &Content) -> bool {
-    a.1 == b.1 && matches!(a.1.as_slice(), [st] if st.name == b"DCTDecode") && crate::jpeg::equivalent(&a.0, &b.0)
+fn same_jpeg(a: &Content, b: &Content, deadline: Deadline) -> bool {
+    a.1 == b.1
+        && matches!(a.1.as_slice(), [st] if st.name == b"DCTDecode")
+        && crate::jpeg::equivalent_by(&a.0, &b.0, deadline)
 }
 
 fn same_except_encoding(a: &Dict, b: &Dict) -> bool {
@@ -2150,7 +2147,8 @@ fn same_except_encoding(a: &Dict, b: &Dict) -> bool {
 
 /// Reads the output back and compares every reachable object with the input's. A re-encoded stream is
 /// decoded and compared unless its job's check (in `proven`, by object number) holds for it. Gives the number
-/// of streams taken on their job's check.
+/// of streams taken on their job's check. Once the deadline has passed no stream is compared, and what this gives says
+/// nothing (`optimize` then says that the time ran out).
 fn self_check(
     objs: &BTreeMap<u32, (u16, Obj)>,
     out: &[u8],
@@ -2158,6 +2156,7 @@ fn self_check(
     crypt: Option<&Crypt>,
     proven: &[(u32, &Proof)],
     pool: Option<&par::Pool>,
+    deadline: Deadline,
 ) -> Result<usize, String> {
     let doc2 = xref::open(out).map_err(|e| format!("self-check: output unreadable: {e:?}"))?;
     // It opens the same way: the same encryption dictionary and object, file key and methods. Objects are then
@@ -2205,6 +2204,8 @@ fn self_check(
             return Some(Err(format!("self-check: generation of {n} differs")));
         }
         match (o, o2) {
+            // Out of time: nothing more is decoded.
+            (Obj::Stream(_), Obj::Stream(_)) if deadline.passed() => Some(Err(TIMED_OUT.into())),
             (Obj::Stream(s1), Obj::Stream(s2)) => {
                 // One other change of the dictionary is fine: an image that may be an Indexed one, written as
                 // Indexed over its own colour space with the same colour for every pixel (see `indexed`).
@@ -2243,9 +2244,11 @@ fn self_check(
                 // a CCITT image written as JBIG2 and for a 1-bit image under general filters written as JBIG2
                 // (the same pixels).
                 if c1 != c2
-                    && !same_jpeg(&c1, &c2)
-                    && !crate::fax::pdf::same_image(s1, s2, &|r| objs.get(&r).map(|x| &x.1))
-                    && !(c1.1.is_empty() && plain_encoding(&s1.dict) && crate::fax::pdf::same_bits(s1, &c1.0, s2))
+                    && !same_jpeg(&c1, &c2, deadline)
+                    && !crate::fax::pdf::same_image(s1, s2, &|r| objs.get(&r).map(|x| &x.1), deadline)
+                    && !(c1.1.is_empty()
+                        && plain_encoding(&s1.dict)
+                        && crate::fax::pdf::same_bits(s1, &c1.0, s2, deadline))
                 {
                     return Some(Err(format!("self-check: content of stream {n} differs")));
                 }
@@ -2282,6 +2285,31 @@ mod effort_tests {
             d.set(k, v.clone());
         }
         Stream { dict: d, data: flate::deflate_zlib(decoded, &flate::Options::quick()) }
+    }
+
+    #[test]
+    #[cfg(feature = "fax")]
+    fn a_one_bit_image_is_not_coded_past_the_deadline() {
+        let ints = [(&b"Width"[..], 320), (b"Height", 200), (b"BitsPerComponent", 1)];
+        let mut dict = Dict(ints.map(|(k, v)| (k.to_vec(), Obj::Int(v))).to_vec());
+        dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        let s = Stream { dict, data: b"\x0F\xF0".repeat(20 * 200) };
+        let form = |deadline| {
+            let opt = Options { deadline, ..Options::effort(0) };
+            exact_form(&s, &s.data, &opt, &|_| None, (s.data.len(), &s.dict), 0).is_some()
+        };
+        assert!(form(Deadline::NONE));
+        assert!(!form(Deadline::after(std::time::Duration::ZERO)));
+    }
+
+    #[test]
+    #[cfg(feature = "jpeg")]
+    fn the_self_check_compares_no_jpeg_past_the_deadline() {
+        let jpeg = include_bytes!("../../tests/data/jpeg/gray.jpg").to_vec();
+        let c: Content = (jpeg, vec![Stage { name: b"DCTDecode".to_vec(), parms: None }]);
+        assert!(same_jpeg(&c, &c, Deadline::NONE));
+        assert!(!same_jpeg(&c, &c, Deadline::after(std::time::Duration::ZERO)));
     }
 
     #[test]
@@ -2799,8 +2827,12 @@ mod effort_tests {
                 let (out_a, out_b) = (optimize(&a, &opt), optimize(&b, &opt));
                 assert!(matches!(out_a.outcome, Outcome::Smaller(_)), "{size}: {:?}", out_a.outcome);
                 let pool = par::Pool::new(threads);
-                assert_eq!(self_check(&objs, &out_a.data, &doc.trailer, None, &[], Some(&pool)), Ok(0));
-                let wrong = self_check(&objs, &out_b.data, &doc.trailer, None, &[], Some(&pool));
+                assert_eq!(self_check(&objs, &out_a.data, &doc.trailer, None, &[], Some(&pool), Deadline::NONE), Ok(0));
+                let wrong = self_check(&objs, &out_b.data, &doc.trailer, None, &[], Some(&pool), Deadline::NONE);
+                // Past the deadline no stream is compared.
+                let gone = Deadline::after(std::time::Duration::ZERO);
+                let late = self_check(&objs, &out_b.data, &doc.trailer, None, &[], Some(&pool), gone);
+                assert_eq!(late, Err(TIMED_OUT.into()));
                 assert_eq!(
                     wrong,
                     Err("self-check: content of stream 4 differs".to_string()),

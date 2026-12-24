@@ -85,9 +85,16 @@ pub const OBJSTM_MAX: usize = 1 << 28;
 pub const HELD_STREAMS: u64 = 4;
 
 /// With `Limits::once`, the object streams of a file decode to at most this many bytes per byte of the file in
-/// all, their stored bytes and every filter stage counted, or what they may hold at once when that is more: the
-/// time follows the file's size, not the number of its object streams.
+/// all, every filter stage counted, or what they may hold at once when that is more: the time follows the file's
+/// size, not the number of its object streams.
 pub const OBJSTM_PER_BYTE: u64 = 64;
+
+/// With `Limits::once`, the objects read may span this many times the file's bytes in all, or `SPARE_SPAN` bytes when
+/// that is more: of streams, strings or comments written inside one another each holds all the ones inside it. (Other
+/// objects span the file once, some of an encrypted file twice, and a /Length again for every stream that names
+/// it.)
+const SPANS_PER_BYTE: u64 = 4;
+const SPARE_SPAN: u64 = 1 << 20;
 
 /// With `Limits::once`, what reading a file may take in all is this much per byte of the file, or what object streams
 /// may hold at once when that is more: every byte an object or a cross-reference section spans, every byte a
@@ -107,9 +114,9 @@ pub struct Limits {
     /// and as often as they like. Some(cap): each object stream is decoded at most once (one read while an
     /// encrypted file is opened, once more after its key is complete), and let go as soon as
     /// every row of the cross-reference data that points into it has been read; the ones held at once take at
-    /// most `cap` bytes, header entries counted, and all of them, stored bytes and every filter stage counted,
-    /// decode to at most the larger of `cap` and `OBJSTM_PER_BYTE` per byte of the file. An integer read from
-    /// one is remembered (a stream's /Length may be read again); any other object of a stream let go is refused.
+    /// most `cap` bytes, header entries counted, and all of them, every filter stage counted, decode to at most
+    /// the larger of `cap` and `OBJSTM_PER_BYTE` per byte of the file. An integer read from one is remembered (a
+    /// stream's /Length may be read again); any other object of a stream let go is refused.
     pub held: Option<u64>,
     /// Once it has passed, no section and no object is read (`LoadError::OutOfTime`).
     pub deadline: Deadline,
@@ -146,8 +153,6 @@ pub struct ObjStmStats {
     pub decoded: usize,
     /// Bytes they decoded to, every filter stage counted.
     pub decoded_bytes: u64,
-    /// Their stored bytes, read out of the file.
-    pub stored_bytes: u64,
     /// The largest one, decoded.
     pub largest: usize,
     /// The most bytes held at once (data and header entries).
@@ -223,6 +228,8 @@ pub struct Doc<'a> {
     limits: Limits,
     /// What reading the file may still take (see `ROOM_PER_BYTE`; without `Limits::held`, no limit).
     pub(crate) room: Cell<u64>,
+    /// Bytes of the file the objects read from now on may span (see `SPANS_PER_BYTE`; without `Limits::held`, no limit).
+    spans: Cell<u64>,
     /// Bytes the object streams held take (`ObjStm::cost`).
     held: Cell<u64>,
     /// Bytes object streams may still decode to (with `Limits::held`).
@@ -481,6 +488,7 @@ pub fn open_with(data: &[u8], limits: Limits) -> Result<Doc<'_>, LoadError> {
         objstm_last,
         limits,
         room: left.room,
+        spans: Cell::new(limits.held.map_or(u64::MAX, |_| SPARE_SPAN.max(SPANS_PER_BYTE * data.len() as u64))),
         held: Cell::new(0),
         budget: Cell::new(budget),
         ints: RefCell::new(HashMap::new()),
@@ -1113,8 +1121,9 @@ impl<'a> Doc<'a> {
                 if off >= self.data.len() {
                     return Err(LoadError::BadObject(n, "offset past the end"));
                 }
-                let (pn, pg, o, _) = parse_indirect(self.data, off, &resolver, &self.room)
+                let (pn, pg, o, end) = parse_indirect(self.data, off, &resolver, &self.room)
                     .map_err(|e| refused.borrow_mut().take().unwrap_or(LoadError::BadObject(n, e.msg)))?;
+                spend(&self.spans, (end - off) as u64).map_err(|why| LoadError::BadObject(n, why))?;
                 if pn != n || pg != gen {
                     return Err(LoadError::BadObject(n, "object number at offset differs"));
                 }
@@ -1191,9 +1200,6 @@ impl<'a> Doc<'a> {
         if self.objstm_cache.borrow().contains_key(&sn) {
             return Ok(());
         }
-        // The stored bytes were copied out of the file to read it: they count against the budget too, so streams
-        // nested in each other's bytes can't make the time grow faster than the file.
-        self.charge_stored(sn, s.data.len())?;
         let mut raw = self.objstm_data(sn, &s)?;
         // What is held is what is counted: no room left over from decoding.
         raw.shrink_to_fit();
@@ -1329,18 +1335,6 @@ impl<'a> Doc<'a> {
             self.budget.set(self.budget.get().saturating_sub(bytes as u64));
         }
         self.note(|s| s.decoded_bytes = s.decoded_bytes.saturating_add(bytes as u64));
-        Ok(())
-    }
-
-    /// Counts the stored bytes of object stream `sn`, read out of the file, against the budget.
-    fn charge_stored(&self, sn: u32, bytes: usize) -> Result<(), LoadError> {
-        if self.limits.held.is_some() {
-            if bytes as u64 > self.budget.get() {
-                return Err(LoadError::BadObject(sn, OVER_BUDGET));
-            }
-            self.budget.set(self.budget.get() - bytes as u64);
-        }
-        self.note(|s| s.stored_bytes = s.stored_bytes.saturating_add(bytes as u64));
         Ok(())
     }
 

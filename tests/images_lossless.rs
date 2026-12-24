@@ -269,7 +269,9 @@ fn without_fax_no_one_bit_image_becomes_jbig2() {
 #[test]
 #[cfg(feature = "fax")]
 fn the_jbig2_proof_compares_pixels_and_nothing_else_passes() {
-    use gpress::fax::pdf::{bilevel_candidate, same_bits};
+    use gpress::{clock::Deadline, fax::pdf};
+    let bilevel_candidate = |s: &_, bits: &_, best, min| pdf::bilevel_candidate(s, bits, best, min, Deadline::NONE);
+    let same_bits = |a: &_, bits: &_, b: &_| pdf::same_bits(a, bits, b, Deadline::NONE);
     let dict = |text: &str| match gpress::pdf::parse::Lexer::new(text.as_bytes(), 0).parse_obj() {
         Ok(Obj::Dict(d)) => d,
         x => panic!("{text}: {x:?}"),
@@ -284,6 +286,7 @@ fn the_jbig2_proof_compares_pixels_and_nothing_else_passes() {
     let (d, z) = bilevel_candidate(&a, &bits, bits.len(), 5).expect("JBIG2 is smaller than the bits");
     let b = Stream { dict: d, data: z };
     assert!(same_bits(&a, &bits, &b));
+    assert!(!pdf::same_bits(&a, &bits, &b, Deadline::after(std::time::Duration::ZERO)), "out of time");
     // The padding bits of a row are not pixels.
     let mut padded = bits.clone();
     padded.chunks_mut(38).for_each(|row| row[37] &= 0xF8);

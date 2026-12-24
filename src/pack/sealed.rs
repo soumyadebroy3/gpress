@@ -43,7 +43,9 @@ pub(super) fn crypt_plans(d: &[u8], plans: Vec<Plan>, opt: &PackOptions) -> Vec<
     let objects = ObjIndex::new();
     for p in plans {
         if let Plan::Raw(a, b) = p {
-            if let Some((s, dict, plain)) = decrypt(c, d, a, b) {
+            // Out of time: the pass is given up anyway.
+            let sealed = if opt.deadline.passed() { None } else { decrypt(c, d, a, b) };
+            if let Some((s, dict, plain)) = sealed {
                 if !key_sent {
                     out.push(Plan::CryptKey(c.key.clone()));
                     key_sent = true;
@@ -269,6 +271,23 @@ mod tests {
         };
         assert!(decrypted(crate::clock::Deadline::NONE));
         assert!(!decrypted(crate::clock::Deadline::after(std::time::Duration::ZERO)));
+    }
+
+    #[test]
+    fn the_deadline_ends_the_pass_over_encrypted_streams() {
+        // One file's streams over and over, with a quarter of the time they take: some are left as they are.
+        let d = include_bytes!("../../tests/data/enc/r3_rc4_128.pdf");
+        let at = |p: &Plan| if let Plan::Raw(a, b) = *p { Some((a, b)) } else { None };
+        let raw: Vec<_> =
+            plan(d, &PackOptions { decrypt: false, ..PackOptions::default() }).iter().filter_map(at).collect();
+        let left = |deadline| {
+            let plans = raw.iter().cycle().take(5_000).map(|&(a, b)| Plan::Raw(a, b)).collect();
+            let opt = PackOptions { deadline, ..PackOptions::default() };
+            crypt_plans(d, plans, &opt).iter().filter_map(at).count()
+        };
+        let t = std::time::Instant::now();
+        let all = left(crate::clock::Deadline::NONE);
+        assert!(left(crate::clock::Deadline::after(t.elapsed() / 4)) > all);
     }
 
     #[test]
