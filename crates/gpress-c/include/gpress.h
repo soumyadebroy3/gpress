@@ -31,8 +31,8 @@ enum {
   GPRESS_ERR_UNSUPPORTED_VERSION = 3,    /* an archive format version this build doesn't read */
   GPRESS_ERR_INTERNAL = 4,               /* a bug in gpress; the input is unchanged. Please report it. */
   GPRESS_ERR_BAD_ARGUMENT = 5,           /* null input with a non-zero length, or options the engine refuses
-                                            (threads over 64, a zero time budget, max_input or
-                                            objects_per_stream of 0; for gpress_optimize_to_size also
+                                            (threads over 64, store_budget over 1 GiB, a wrong rules
+                                            text; for gpress_optimize_to_size also
                                             effort_is_engine_level or a lossy override) */
   GPRESS_ERR_TIME_BUDGET = 6,            /* the time budget ran out; the input is unchanged */
   GPRESS_ERR_DECLARED_TOO_LARGE = 7,     /* expand: the archive declares more than options.max_len bytes */

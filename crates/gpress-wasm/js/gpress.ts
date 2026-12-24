@@ -28,6 +28,7 @@
 
 export type Outcome = "smaller" | "untouched";
 
+/** Each number is checked: one outside its range throws GpressError with code INVALID_OPTIONS. */
 export interface GpressOptions {
   /**
    * 0..100 in steps of 20; a value in between counts as the step below (default 40). 0, 20 and 40 are
@@ -257,13 +258,12 @@ export class Gpress {
     // iframe, a vm context) is taken too.
     const kind = tagOf(source);
     if (kind === "WebAssembly.Module") return source as WebAssembly.Module;
-    if (kind === "ArrayBuffer" || kind === "SharedArrayBuffer" || ArrayBuffer.isView(source)) {
-      return WebAssembly.compile(bytesOf(source as ArrayBufferLike | ArrayBufferView));
-    }
+    if (isBytes(source)) return WebAssembly.compile(bytesOf(source));
     const url = kind === "URL" ? (source as URL) : null;
     if (typeof source === "string" || url?.protocol === "file:") {
-      // A file (Node only). The import is dynamic so browser bundlers don't try to resolve it.
-      const fs = (await import(/* @vite-ignore */ "node:fs/promises" as string)) as { readFile(p: string | URL): Promise<Uint8Array> };
+      // A file (Node only). The name is put together here: a bundler for the browser stops at one it can't resolve, in
+      // a dynamic import too.
+      const fs = (await import(/* webpackIgnore: true */ /* @vite-ignore */ ["node:fs", "promises"].join("/"))) as { readFile(p: string | URL): Promise<Uint8Array> };
       return WebAssembly.compile(bytesOf(await fs.readFile(source as string | URL)));
     }
     const response = await (url ? fetch(url) : (source as Response | Promise<Response>));
@@ -308,7 +308,7 @@ export class Gpress {
    * A smaller PDF that any reader opens, or the input untouched. Every object's value is preserved at efforts
    * 0 to 40; from 60 images may be changed, within the floors of the effort levels.
    */
-  optimize(input: Uint8Array, options: GpressOptions = {}): GpressResult {
+  optimize(input: Uint8Array | ArrayBuffer, options: GpressOptions = {}): GpressResult {
     const o = pack(options);
     this.rules(options.rules);
     return this.run(input, (ptr, len) =>
@@ -337,10 +337,10 @@ export class Gpress {
   /**
    * A PDF of at most `targetBytes`: optimize() at efforts 0, 20, 40, 60, 80 and 100 in turn (so up to six runs
    * of the engine), returning the first result that is small enough, or else the smallest of the six with
-   * `reached` false. Efforts 60 and above are lossy. `options.effort` is not used; `engineEffort` or a lossy
-   * override set throws GpressError with code INVALID_OPTIONS.
+   * `reached` false. Efforts 60 and above are lossy. `options.effort` is checked but not used; `engineEffort` or
+   * a lossy override set throws GpressError with code INVALID_OPTIONS.
    */
-  optimizeToSize(input: Uint8Array, targetBytes: number, options: GpressOptions = {}): SizedResult {
+  optimizeToSize(input: Uint8Array | ArrayBuffer, targetBytes: number, options: GpressOptions = {}): SizedResult {
     const o = pack(options);
     if (o.photoPpi || o.artPpi || o.jpegQuality) {
       throw new GpressError(GpressError.INVALID_OPTIONS, "invalid options: a target size picks the effort itself: lossy overrides must not be set");
@@ -362,28 +362,30 @@ export class Gpress {
   }
 
   /** The gpress archive of any input; expand() restores it byte for byte. */
-  compress(input: Uint8Array, options: GpressOptions = {}): GpressResult {
+  compress(input: Uint8Array | ArrayBuffer, options: GpressOptions = {}): GpressResult {
     const o = pack(options);
     this.rules(options.rules);
     return this.run(input, (ptr, len) => this.ex.gpress_compress(ptr, len, o.effort, o.maxIn, o.maxStreamArchive, o.maxDecoded, o.flags));
   }
 
   /** The original bytes from an archive. A damaged archive throws GpressError, never returns a wrong file. */
-  expand(archive: Uint8Array, options: ExpandOptions = {}): Uint8Array {
-    const maxIn = mib(options.maxInputMiB, 1 << 20);
-    const maxLen = mib(options.maxLenMiB, 1 << 24);
-    const maxDecoded = mib(options.maxDecodedMiB, 1 << 24);
+  expand(archive: Uint8Array | ArrayBuffer, options: ExpandOptions = {}): Uint8Array {
+    const maxIn = mib("maxInputMiB", options.maxInputMiB);
+    const maxLen = mib("maxLenMiB", options.maxLenMiB);
+    const maxDecoded = mib("maxDecodedMiB", options.maxDecodedMiB);
     this.rules(options.rules);
     return this.run(archive, (ptr, len) => this.ex.gpress_expand(ptr, len, maxIn, maxLen, maxDecoded)).data;
   }
 
   /** True when the bytes start like a gpress archive. */
-  static isArchive(data: Uint8Array): boolean {
+  static isArchive(file: Uint8Array | ArrayBuffer): boolean {
+    const data = fileBytes(file);
     return data.length >= 4 && data[0] === 0x89 && data[1] === 0x47 && data[2] === 0x50 && data[3] === 0x5a;
   }
 
-  private run(input: Uint8Array, call: (ptr: number, len: number) => number): GpressResult {
+  private run(file: Uint8Array | ArrayBuffer, call: (ptr: number, len: number) => number): GpressResult {
     if (this.dead) throw this.dead;
+    const input = fileBytes(file);
     if (input.length > MAX_INPUT_BYTES) {
       throw new GpressError(GpressError.TOO_LARGE, `input is ${input.length} bytes, over the module's limit of ${MAX_INPUT_BYTES}`);
     }
@@ -432,14 +434,16 @@ export class Gpress {
 
 /** The options as the module takes them: numbers in MiB (0 = default) and a flags word. */
 function pack(options: GpressOptions): Packed {
+  // Checked also where engineEffort takes its place.
+  const effort = upTo("effort", options.effort ?? 40, 100);
   return {
-    effort: clamp(options.engineEffort ?? options.effort ?? 40, 0, 100),
-    maxIn: mib(options.maxInputMiB, 1 << 20),
-    maxStream: mib(options.maxStreamMiB, 1 << 20),
-    maxStreamArchive: mib(options.maxStreamArchiveMiB ?? options.maxStreamMiB, 1 << 20),
-    maxDecoded: mib(options.maxDecodedMiB, 1 << 24),
-    storeBudget: mib(options.storeBudgetMiB, 1 << 20),
-    objectsPerStream: clamp(options.objectsPerStream ?? 0, 0, 1 << 20),
+    effort: options.engineEffort == null ? effort : upTo("engineEffort", options.engineEffort, 100),
+    maxIn: mib("maxInputMiB", options.maxInputMiB),
+    maxStream: mib("maxStreamMiB", options.maxStreamMiB),
+    maxStreamArchive: mib("maxStreamArchiveMiB", options.maxStreamArchiveMiB ?? options.maxStreamMiB),
+    maxDecoded: mib("maxDecodedMiB", options.maxDecodedMiB),
+    storeBudget: Math.ceil(upTo("storeBudgetMiB", options.storeBudgetMiB, 1024)),
+    objectsPerStream: upTo("objectsPerStream", options.objectsPerStream, 0xffffffff),
     flags:
       (options.respectConformance === false ? FLAG_IGNORE_CONFORMANCE : 0) |
       (options.flateOverJpeg === false ? FLAG_NO_FLATE_OVER_JPEG : 0) |
@@ -450,15 +454,31 @@ function pack(options: GpressOptions): Packed {
       (options.decrypt === false ? FLAG_NO_DECRYPT : 0) |
       (options.palette === true ? FLAG_PALETTE : 0) |
       (options.engineEffort == null ? 0 : FLAG_ENGINE_EFFORT),
-    photoPpi: clamp(options.photoPpi ?? 0, 0, 0xffff),
-    artPpi: clamp(options.artPpi ?? 0, 0, 0xffff),
-    jpegQuality: clamp(options.jpegQuality ?? 0, 0, 0xff),
+    photoPpi: upTo("photoPpi", options.photoPpi, 0xffff),
+    artPpi: upTo("artPpi", options.artPpi, 0xffff),
+    jpegQuality: upTo("jpegQuality", options.jpegQuality, 100),
   };
 }
 
 /** "ArrayBuffer", "URL", "WebAssembly.Module" and so on: the same in every realm. */
 function tagOf(v: unknown): string {
   return Object.prototype.toString.call(v).slice(8, -1);
+}
+
+/** A buffer (of shared memory too) or a view of one, from any realm. */
+function isBytes(v: unknown): v is ArrayBufferLike | ArrayBufferView {
+  return ["ArrayBuffer", "SharedArrayBuffer"].includes(tagOf(v)) || ArrayBuffer.isView(v);
+}
+
+/**
+ * A file's bytes, from callers without types too: a plain array of them will do, and any other view or buffer is
+ * read as the bytes it holds. What has none here (a Blob, a string) is refused: it would pass as an empty file or as
+ * wrong bytes.
+ */
+function fileBytes(v: unknown): ArrayLike<number> {
+  if (tagOf(v) === "Uint8Array" || Array.isArray(v)) return v as ArrayLike<number>;
+  if (isBytes(v)) return bytesOf(v) as Uint8Array;
+  throw new TypeError(`the input is ${tagOf(v)}, not a Uint8Array or an ArrayBuffer`);
 }
 
 /**
@@ -471,10 +491,14 @@ function bytesOf(b: ArrayBufferLike | ArrayBufferView): BufferSource {
 }
 
 /** A size in MiB as the module takes it (0 = the default): a fraction rounded up, so it never becomes 0. */
-function mib(v: number | undefined, hi: number): number {
-  return clamp(Math.ceil(v ?? 0), 0, hi);
+function mib(name: string, v?: number): number {
+  return Math.ceil(upTo(name, v, 1 << 24));
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, Math.floor(Number.isFinite(v) ? v : lo)));
+/** A setting from 0 to `most`, 0 when absent. Anything else is refused, never cut down to the range. */
+function upTo(name: string, value: number | undefined, most: number): number {
+  const v = value ?? 0;
+  if (typeof v === "number" && v >= 0 && v <= most) return v;
+  const given = typeof v === "string" ? JSON.stringify(v) : v;
+  throw new GpressError(GpressError.INVALID_OPTIONS, `invalid options: ${name} is ${given}: it takes a number from 0 to ${most}`);
 }
