@@ -2,11 +2,12 @@
 
 Test set: 907 public test PDFs, 130.47 MB (the pdf.js test suite, pypdf's sample files, and the OCRmyPDF and
 pikepdf test resources). Many of them are deliberately broken or unusual. Measured on a 2-core cloud machine
-in October 2026. Every number below comes from the scripts in this folder.
+in October 2026. Every number below comes from the scripts in this folder, but where it says otherwise.
 
 Every "effort" in this file is the engine's own level, 0 to 100 (`--engine-effort` today), measured before
 the public effort got its six steps: the public effort 40, the default, is the engine's 100. The exceptions
-are the sections "Sizes at the six efforts" and "Head-to-head, November 2026", whose efforts are the public ones.
+are the sections "Sizes at the six efforts" and "Head-to-head, November 2026", and the bullet on #77 to #82 in
+"Effort levels", whose efforts are the public ones.
 
 Which build: sections 1 to 5 are the phase-1 engine (commit d85cd7a) at maximum effort. Sections 6 and 7
 (time and space) and the Security section are the `speed` build (branch `speed`, commit ca8fa92:
@@ -372,7 +373,7 @@ The README's engine-level table (the README no longer shows its qpdf row): two r
 on the 120-file sample, normal PDF, one thread. CPU time is summed over the files; output is the total size as a
 share of the input on the 90 files the engine rewrites.
 
-| Effort | CPU s, first measured | CPU s, current code | Output |
+| Effort | CPU s, first measured | CPU s, main 37bd3f3 | Output |
 | ---: | ---: | ---: | ---: |
 | 0 | 16.1 | 16.8 | 87.02% |
 | 5 | 23.0 | | 86.70% |
@@ -390,17 +391,19 @@ share of the input on the 90 files the engine rewrites.
   2.845 s (20, 50 and 100). Before that change, effort 0 took 195.5 s (main 066b65e, calibration 2.972 s).
   qpdf's 87.23% counts the 85 outputs `verify_pdf.py` finds the same as their input apart from the trailer's
   /ID, and the other 5 files at their input size.
-- The current code measured again in October 2026 at efforts 0, 50 and 100 only: the lightweight change (#15)
+- Measured again in October 2026 at efforts 0, 50 and 100 only: the lightweight change (#15)
   merged with main c8e9f1a, the code of main 37bd3f3, on a 4-core cloud machine, with c8e9f1a timed beside it
   on another core and other work on the other two. Calibration 3.315 s, about 1.2 times the first run's, so
   the two columns compare only roughly; c8e9f1a, timed beside it (calibration 3.169 s), took 16.6, 178.9 and
   512.0 s. The outputs total the first run's bytes exactly at each effort (71,470,799, 70,493,915 and
   70,408,873), and the 120 outputs are byte-identical to c8e9f1a's.
-- The six pull requests of December (#77 to #82) together, on all 907 files at the public efforts: `main` at 9aeca04
-  against `main` at dfa5302, one thread, two runs of each, the two builds side by side on two of four cores and then with
-  the cores swapped. CPU time went from 23.9 and 24.1 to 20.7 and 19.4 s at effort 0 (-17% over both runs), from 213 and
-  248 to 165 and 189 s at effort 20 (-23%), and from 390 and 419 to 347 and 370 s at effort 40 (-11%). The highest peak
-  of a file went from 51.8 to 53.2 MiB, from 67.4 to 69.2 and from 95.3 to 85.5.
+- The six pull requests of 2026-12-24 (#77 to #82) together, on all 907 files at the public efforts 0, 20 and 40:
+  `main` at 9aeca04 against `main` at dfa5302, one thread, two runs of each, the two builds side by side on two of
+  four cores and then with the cores swapped. The figures are the user and system time of each process; the script is
+  not in this folder, no calibration was taken, and two runs of one build differ by up to 16%. CPU time went from 23.9
+  and 24.1 to 20.7 and 19.4 s at effort 0 (-17% over both runs), from 213 and 248 to 165 and 189 s at effort 20
+  (-23%), and from 390 and 419 to 347 and 370 s at effort 40 (-11%). The highest peak of a file went from 51.8 to 53.2
+  MiB, from 67.4 to 69.2 and from 95.3 to 85.5.
 - Calibration is the CPU time of `xz -9e` on 4 MiB of fixed text, the smallest of three, taken at the start of
   each run (section 6).
 
@@ -411,14 +414,14 @@ The README's effort table. `python3 -I bench/effort_table.py NAME --set SET` run
 its own size. Measured on 2026-12-24, on a cloud machine, with `main` at dfa5302: the engine no longer writes images
 of few colours as Indexed ones by default (`palette`), ranks an image's predictors with the fast encoder from effort
 40 on (`rewrite_full_rank_level`), and gives a short stream a Flate filter only when that also pays for its dictionary
-entry (#78). Sizes only: nothing here was timed. On `main` at 2d3bf64, with that step, the 907 files came to
-107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at 60, 104,077,694 at 80 and
-104,044,424 at 100: 12 files are larger without it. On `main` at 5f4227c, before the cheaper ranking, they came to
-106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and 104,148,804 at 100, and the photo set to 20,510,831,
-16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of the 907 files at effort 40 (6 larger, by 4 to 181
-bytes) and 4 of the photo set (all smaller). Before #78 the 907 files came to 107,844,127, 106,584,006, 106,271,812,
-104,700,129, 104,182,188 and 104,148,913 bytes at the six efforts, and the photo set to 20,900,345, 20,585,352,
-20,439,269, 16,405,242, 15,887,301 and 15,747,319.
+entry (#78). Sizes only: nothing here was timed. On `main` at 2d3bf64, with the few-colours step, the 907 files came
+to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at 60, 104,077,694 at 80 and
+104,044,424 at 100: 10 files are larger without that step at effort 0, 12 at 20 and 40, and 11 above. On `main` at
+5f4227c, before the cheaper ranking, they came to 106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and
+104,148,804 at 100, and the photo set to 20,510,831, 16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of
+the 907 files at effort 40 (6 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller). Before #78 the 907
+files came to 107,844,127, 106,584,006, 106,271,812, 104,700,129, 104,182,188 and 104,148,913 bytes at the six
+efforts, and the photo set to 20,900,345, 20,585,352, 20,439,269, 16,405,242, 15,887,301 and 15,747,319.
 
 | Effort | | 907 test files | Photo set, 23 files |
 | ---: | --- | ---: | ---: |
@@ -495,9 +498,8 @@ What the lossy efforts did with this set's pictures (`PDFE_DEBUG=1` prints the s
   levels hold 52.6% of the samples (a sharp photo may have 25%, `lossy_sharp_ground`): "line art at or near
   its floor" at 150 and 300, "line art resampled" at 600 (still samples behind Flate), and its JPEG pages are
   left alone.
-- The rows of astronaut and coffee and the photo set's totals at 60, 80 and 100 were measured with the
-  three-way photo test (#52), which writes the 907 test files exactly as the commit before it at efforts 0, 60,
-  80 and 100; the rest as above.
+- The three-way photo test (#52) writes the 907 test files exactly as the commit before it at efforts 0, 60, 80
+  and 100.
 - `room` is left alone at every level: "not a sequential scan". It is a baseline JPEG whose scan header gives
   0 as its last coefficient where the standard says 63, and gpress's JPEG parser (src/jpeg/parse.rs, as on
   main) takes the standard's values only. A progressive JPEG is left alone too ("progressive"): checked on
@@ -573,9 +575,10 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
 - Of the other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20, 40
   and 100, #61 at 0, 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it changes
   12 files, 98 bytes larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 at 20 and 15,688
-  at 40; #74, #77 and #79 to #82 give the same bytes at those three. At 20, #61 changes one file,
+  at 40; #74, #75, #77 and #79 to #82 give the same bytes at those three. At 20, #61 changes one file,
   pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an image
-  Poppler 24.02 misread. Its output is now 7,966 bytes (7,964 before), and Poppler draws it as it draws the original.
+  Poppler 24.02 misread. #61 made its output 7,966 bytes (7,964 before), and since #78 it is 7,858; Poppler draws it
+  as it draws the original.
 
 ## Archive format version 9
 
