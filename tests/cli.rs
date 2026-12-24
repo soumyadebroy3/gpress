@@ -482,6 +482,14 @@ fn standard_output_takes_the_file_alone() {
     };
     let r = run("/dev/stdout").output().unwrap();
     assert!(r.status.success() && r.stdout == small && r.stderr.starts_with(b"in.pdf\tSMALLER"));
+    if cfg!(feature = "archive") {
+        let archive = gpress::compress(&pdf, &gpress::Options::new().effort(0)).unwrap().data;
+        for out in ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"] {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_gpress"));
+            let r = c.current_dir(&dir).args(["pack", "in.pdf", out, "--effort", "0"]).output().unwrap();
+            assert!(r.status.success() && r.stdout == archive, "{out}");
+        }
+    }
     std::fs::write(dir.join("log"), "kept").unwrap();
     let log = std::fs::File::options().append(true).open(dir.join("log")).unwrap();
     assert!(run("/dev/stdout").stdout(log).output().unwrap().status.success());
