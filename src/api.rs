@@ -211,7 +211,8 @@ pub struct Options {
     /// parts (every 64 KiB of model work and of zlib re-creation) in all three operations, between the
     /// cross-reference sections and objects of a PDF while it is read, and while a fax image (every 64 rows) or a
     /// JPEG is coded or compared, so a budget may be overshot by a little. The check in compress that a new
-    /// archive restores is not cut short: it can take as long as expanding it.
+    /// archive restores is not cut short: it can take as long as expanding it. Nor is Lepton (the
+    /// `existing` feature) inside one JPEG.
     /// `None` = no limit. On a platform without a clock (WebAssembly without a host clock) there is no budget.
     pub time_budget: Option<Duration>,
     /// Archive: the tuning values compress works by, each with a name, a default and a range

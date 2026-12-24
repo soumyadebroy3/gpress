@@ -286,6 +286,7 @@ fn the_jbig2_proof_compares_pixels_and_nothing_else_passes() {
     let (d, z) = bilevel_candidate(&a, &bits, bits.len(), 5).expect("JBIG2 is smaller than the bits");
     let b = Stream { dict: d, data: z };
     assert!(same_bits(&a, &bits, &b));
+    assert!(!pdf::same_bits(&a, &bits, &b, Deadline::after(std::time::Duration::ZERO)), "out of time");
     // The padding bits of a row are not pixels.
     let mut padded = bits.clone();
     padded.chunks_mut(38).for_each(|row| row[37] &= 0xF8);

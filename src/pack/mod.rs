@@ -258,6 +258,9 @@ fn find(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
     h[from..].windows(n.len()).position(|w| w == n).map(|p| p + from)
 }
 
+/// Most white space looked at from where a /Length lands to the "endstream" (every stream can name one long run).
+const LENGTH_GAP: usize = 1 << 14;
+
 /// Cuts the file into syntax and stream payloads. Works on any bytes (never fails).
 fn segments(d: &[u8]) -> Vec<Seg> {
     let mut out = Vec::new();
@@ -289,11 +292,9 @@ fn segments(d: &[u8]) -> Vec<Seg> {
         if let Some(Obj::Int(l)) = dict.as_ref().and_then(|x| x.get(b"Length").cloned()) {
             if let Some(e) = usize::try_from(l).ok().and_then(|l| start.checked_add(l)) {
                 if e <= d.len() {
-                    let mut q = e;
-                    while q < d.len() && matches!(d[q], b'\r' | b'\n' | b' ') {
-                        q += 1;
-                    }
-                    if d[q..].starts_with(b"endstream") {
+                    let white = |c: &&u8| matches!(c, b'\r' | b'\n' | b' ');
+                    let gap = d[e..].iter().take(LENGTH_GAP).take_while(white).count();
+                    if d[e + gap..].starts_with(b"endstream") {
                         end = Some(e);
                     }
                 }
@@ -690,7 +691,8 @@ pub struct PackOptions {
     /// Stop when this passes (checked while planning, before each stream and every 64 KiB of the search for
     /// zlib's settings, every 64 KiB of coding and every 64 rows of a fax image): the file is then stored as it
     /// is (a valid archive, restored exactly) and `PackStats::timed_out` says so. The check that a new
-    /// archive restores runs to its end. A pack that finishes gives the same bytes with or without a deadline.
+    /// archive restores runs to its end, and so does Lepton on one JPEG. A pack that finishes gives the same
+    /// bytes with or without a deadline.
     pub deadline: Deadline,
     /// The tuning values (see `rules`). With a shared one changed the archive is version 10 and restores only
     /// with a build that reads it.
@@ -2163,7 +2165,7 @@ pub fn unpack_with(a: &[u8], opt: &UnpackOptions) -> Result<Vec<u8>, UnpackError
             }
             out
         }
-        0 => fallback_decode(body, len).ok_or(Damaged("the data ran out"))?,
+        0 => fallback_decode(body, len, opt.deadline)?,
         _ => body.to_vec(),
     };
     if out.len() != len || sha256(&out)[..hash_len] != want[..] {
@@ -2187,19 +2189,24 @@ fn fallback(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn fallback_decode(body: &[u8], len: usize) -> Option<Vec<u8>> {
+fn fallback_decode(body: &[u8], len: usize, deadline: Deadline) -> Result<Vec<u8>, UnpackError> {
     let r = ArchiveRules::default();
     let mut model = Model::new(table_bits(len, &r), &r);
     model.set_kind(Kind::Raw, Geom::default(), 0);
     let mut dcd = Decoder::new(body);
     let mut out = Vec::with_capacity(reserve(len));
     for i in 0..len {
-        if i & 0xfff == 0 && dcd.overrun() {
-            return None;
+        if i & 0xfff == 0 {
+            if dcd.overrun() {
+                return Err(UnpackError::Damaged("the data ran out"));
+            }
+            if deadline.passed() {
+                return Err(UnpackError::TimedOut);
+            }
         }
         out.push(model.code_byte(&mut dcd, None));
     }
-    Some(out)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -2572,17 +2579,31 @@ mod tests {
     }
 
     #[test]
+    fn white_space_after_a_streams_length_is_read_so_far_and_no_further() {
+        let data = |gap: usize| {
+            let d = [b"obj<</Length 3>>stream\nabc", &b" ".repeat(gap)[..], b"endstream"].concat();
+            segments(&d).iter().find_map(|s| if let Seg::Stream(a, b) = *s { Some(b - a) } else { None })
+        };
+        assert_eq!(data(LENGTH_GAP), Some(3));
+        // Past it the data runs to the "endstream", as with a /Length that is wrong.
+        assert_eq!(data(LENGTH_GAP + 1), Some(3 + LENGTH_GAP + 1));
+    }
+
+    #[test]
     fn a_deadline_stops_a_restore_without_a_wrong_file() {
         let pdf = sample_pdf();
         let (packed, _) = pack_with(&pdf, &PackOptions { threads: 1, ..PackOptions::default() });
         let passed =
             UnpackOptions { deadline: Deadline::after(std::time::Duration::from_nanos(1)), ..UnpackOptions::default() };
-        assert_eq!(unpack_with(&packed, &passed).unwrap_err(), UnpackError::TimedOut);
         let ample = UnpackOptions {
             deadline: Deadline::after(std::time::Duration::from_secs(600)),
             ..UnpackOptions::default()
         };
-        assert_eq!(unpack_with(&packed, &ample).unwrap(), pdf);
+        // The second is the version 0 form, one raw part.
+        for a in [packed, fallback(&pdf)] {
+            assert_eq!(unpack_with(&a, &passed).unwrap_err(), UnpackError::TimedOut);
+            assert_eq!(unpack_with(&a, &ample).unwrap(), pdf);
+        }
     }
 
     /// A build without the existing library meets a part it made: the error says what the file needs instead

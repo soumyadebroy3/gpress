@@ -91,7 +91,8 @@ pub const OBJSTM_PER_BYTE: u64 = 64;
 
 /// With `Limits::once`, the objects read may span this many times the file's bytes in all, or `SPARE_SPAN` bytes when
 /// that is more: of streams, strings or comments written inside one another each holds all the ones inside it. (Other
-/// objects span the file once, and a /Length again for every stream that names it.)
+/// objects span the file once, some of an encrypted file twice, and a /Length again for every stream that names
+/// it.)
 const SPANS_PER_BYTE: u64 = 4;
 const SPARE_SPAN: u64 = 1 << 20;
 

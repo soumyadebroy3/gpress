@@ -2288,6 +2288,31 @@ mod effort_tests {
     }
 
     #[test]
+    #[cfg(feature = "fax")]
+    fn a_one_bit_image_is_not_coded_past_the_deadline() {
+        let ints = [(&b"Width"[..], 320), (b"Height", 200), (b"BitsPerComponent", 1)];
+        let mut dict = Dict(ints.map(|(k, v)| (k.to_vec(), Obj::Int(v))).to_vec());
+        dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        let s = Stream { dict, data: b"\x0F\xF0".repeat(20 * 200) };
+        let form = |deadline| {
+            let opt = Options { deadline, ..Options::effort(0) };
+            exact_form(&s, &s.data, &opt, &|_| None, (s.data.len(), &s.dict), 0).is_some()
+        };
+        assert!(form(Deadline::NONE));
+        assert!(!form(Deadline::after(std::time::Duration::ZERO)));
+    }
+
+    #[test]
+    #[cfg(feature = "jpeg")]
+    fn the_self_check_compares_no_jpeg_past_the_deadline() {
+        let jpeg = include_bytes!("../../tests/data/jpeg/gray.jpg").to_vec();
+        let c: Content = (jpeg, vec![Stage { name: b"DCTDecode".to_vec(), parms: None }]);
+        assert!(same_jpeg(&c, &c, Deadline::NONE));
+        assert!(!same_jpeg(&c, &c, Deadline::after(std::time::Duration::ZERO)));
+    }
+
+    #[test]
     fn predictor_samples_are_whole_rows_inside_the_image() {
         let rules = RewriteRules::default();
         assert_eq!(predictor_sample(1000, 300, 100, &rules), None);
