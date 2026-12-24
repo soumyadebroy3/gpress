@@ -297,8 +297,8 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
     if doc.trailer.0.iter().any(|(_, v)| nested(v, 16)) {
         return Err("a trailer value nested too deeply".into());
     }
-    // The trailer's entries go into the dictionary of the cross-reference stream, where MuPDF, Poppler and pdf.js
-    // read these two as the stream's own: they then don't open the file.
+    // The trailer's entries go into the dictionary of the cross-reference stream, where some readers take these two for
+    // the stream's own: MuPDF and pdf.js then don't open the file with an /F, Poppler and pdf.js the one with a /DP.
     if doc.trailer.has(b"F") || doc.trailer.has(b"DP") {
         return Err("a trailer entry that means something else in a stream".into());
     }
@@ -376,8 +376,8 @@ fn gate(doc: &Doc, objs: &BTreeMap<u32, (u16, Obj)>, conformance: bool) -> Resul
 }
 
 /// A metadata stream's text for the PDF/A check, each stage decoded to at most 16 MiB. None when it can't be read (a
-/// stage would decode further, the data is damaged, readers differ on its parameters): the claim may be there, so the
-/// file is left as it is.
+/// stage would decode further, the data is damaged, its filter is unknown or given by reference, readers differ on its
+/// parameters): the claim may be there, so the file is left as it is.
 fn metadata_text(s: &Stream) -> Option<Vec<u8>> {
     let mut data = s.data.clone();
     for st in &chain(&s.dict)? {

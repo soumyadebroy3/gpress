@@ -641,10 +641,12 @@ fn one_and_four_threads_give_the_same_bytes() {
 
 #[test]
 fn a_predictor_we_do_not_undo_is_kept_and_the_file_still_shrinks() {
-    // A TIFF predictor on 4-bit samples (legal), PNG rows whose type byte is none of the five, and an unknown number.
+    // A TIFF predictor on 4-bit samples (legal), PNG rows whose type byte is none of the five, and an unknown number
+    // over rows that PNG's would shrink.
     for (p, bits, w, first) in [(2, 4, 82, 7), (15, 8, 40, 7), (20, 8, 40, 0)] {
-        let rows: Vec<u8> =
-            (0..41 * 40).map(|i| if i % 41 == 0 { first } else { (i % 41 * 5 + i / 41) as u8 }).collect();
+        let rows: Vec<u8> = (0..41 * 40)
+            .map(|i| if i % 41 == 0 { first } else { (i % 41 * 3 + i / 41 * 5 + i * i % 7) as u8 })
+            .collect();
         let hex: String = zlib(&rows).iter().map(|b| format!("{b:02x}")).collect::<String>() + ">";
         let entries = format!(
             "/Type /XObject /Subtype /Image /Width {w} /Height 40 /ColorSpace /DeviceGray /BitsPerComponent {bits} \
