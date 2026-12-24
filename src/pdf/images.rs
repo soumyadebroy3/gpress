@@ -360,20 +360,28 @@ mod tests {
     }
 
     #[test]
-    fn average_and_paeth_rows_have_the_bytes_png_defines() {
+    fn predicted_rows_have_the_bytes_png_and_tiff_define() {
         // Worked out by hand, so that a mistake the writer and the reader share shows: Average has an odd sum and one
         // over 255; the second Paeth row predicts from above (three times), the left, above left and the left, with
         // ties at its second (above, not above left) and fourth sample (the left, not above left).
         let px = [100u8, 80, 120, 130, 120, 121, 110, 85, 100, 140, 131, 0];
+        let unpredicted = |stored: &[u8], predictor, colors| {
+            let parms = [("Predictor", predictor), ("Colors", colors), ("Columns", 6 / colors)]
+                .map(|(k, v)| (k.as_bytes().to_vec(), Obj::Int(v)));
+            unpredict(&Stage { name: b"FlateDecode".to_vec(), parms: Some(Dict(parms.to_vec())) }, stored).unwrap()
+        };
         for (t, want) in [
-            (3u8, [3u8, 100, 30, 80, 70, 55, 61, 3, 60, 246, 254, 25, 1, 130]),
+            (0u8, [0u8, 100, 80, 120, 130, 120, 121, 0, 110, 85, 100, 140, 131, 0]),
+            (1, [1, 100, 236, 40, 10, 246, 1, 1, 110, 231, 15, 40, 247, 125]),
+            (2, [2, 100, 80, 120, 130, 120, 121, 2, 10, 5, 236, 10, 11, 135]),
+            (3, [3, 100, 30, 80, 70, 55, 61, 3, 60, 246, 254, 25, 1, 130]),
             (4, [4, 100, 236, 40, 10, 246, 1, 4, 10, 5, 236, 40, 1, 125]),
         ] {
             assert_eq!(png_filter(&px, 6, 1, Choice::Fixed(t)), want, "type {t}");
-            let parms = [(b"Predictor".to_vec(), Obj::Int(15)), (b"Columns".to_vec(), Obj::Int(6))];
-            let st = Stage { name: b"FlateDecode".to_vec(), parms: Some(Dict(parms.to_vec())) };
-            assert_eq!(unpredict(&st, &want).unwrap(), px, "type {t}");
+            assert_eq!(unpredicted(&want, 15, 1), px, "type {t}");
         }
+        // TIFF's, on samples of two colours: the difference from the sample of that colour before it.
+        assert_eq!(unpredicted(&[100, 80, 20, 50, 0, 247, 110, 85, 246, 55, 31, 116], 2, 2), px);
     }
 
     #[test]

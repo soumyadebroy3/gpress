@@ -327,7 +327,8 @@ impl Template {
         }
         t
     }
-    /// The context of pixel x (call for x = 0, 1, ... in order, then `push` the pixel's value).
+    /// The context of pixel x (call for x = 0, 1, ... in order, then `push` the pixel's value; eight blank pixels
+    /// under blank rows can be passed over, as everything held here is 0 then).
     #[inline]
     fn context(&mut self, r1: &[u8], r2: &[u8], x: usize) -> usize {
         self.l1 = (self.l1 << 1 | r1[M + x + 3] as usize) & 0x7F;
