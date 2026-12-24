@@ -564,12 +564,6 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
             return None;
         }
     }
-    // PDFium reads predictor parameters that are out of range (/Columns 0) or no whole numbers one way behind LZW and
-    // another behind Flate. (An unknown predictor is kept with them.)
-    let odd = |st: &Stage| matches!(filters::unpredict(st, &[]), Err(filters::FilterError::Bad(_)));
-    if stages[..k].last().is_some_and(|st| st.name == b"LZWDecode" && odd(st)) {
-        return None;
-    }
     // Sizes are compared as if behind Flate alone: data without any filter is a /Filter entry smaller than that.
     let bare = if stages.len() == k { b"/Filter/FlateDecode".len() } else { 0 };
     let need = if k == 0 { need.saturating_sub(bare) } else { need };
@@ -577,6 +571,17 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for st in &stages[..k] {
         data = Cow::Owned(decode_stage(st, &data, opt.max_stream).ok()?);
+    }
+    // PDFium can show a predictor we don't undo one way behind LZW and another behind Flate, and with parameters out
+    // of range (/Columns 0) or no whole numbers it can read the stored bytes themselves. Such a stream is kept, and one
+    // with an unknown predictor too.
+    let odd = |st: &Stage| match st.name.as_slice() {
+        b"LZWDecode" => filters::unpredict(st, &data).is_err(),
+        b"FlateDecode" => matches!(filters::unpredict(st, &[]), Err(filters::FilterError::Bad(_))),
+        _ => false,
+    };
+    if stages[..k].last().is_some_and(odd) {
+        return None;
     }
     // Only Flate and LZW have predictors: another filter's /Predictor means nothing and is not carried over, where
     // it would come to mean something behind our Flate.
@@ -697,7 +702,10 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         }
     }
     // No general filter at all (e.g. a JPEG that Flate can't shrink), only without predictor bytes.
-    if carried.is_none() && k > 0 && !shape_matters && data.len() < best_len + bare {
+    // (As the first candidate it is held to `cut` itself: `need` stops at 0.)
+    let first = best.is_none() && !jpeg_alone;
+    let limit = if first { (s.data.len() + bare).saturating_sub(cut) } else { best_len + bare };
+    if carried.is_none() && k > 0 && !shape_matters && data.len() < limit {
         let mut d = s.dict.clone();
         set_chain(&mut d, rest);
         best_len = data.len();
@@ -888,7 +896,7 @@ fn samples<'a>(
             if (pc, pb, pcol) != (g.colors, g.bpc, g.columns) {
                 return None; // predictor geometry differs from the image's: leave it
             }
-            if (10..=15).contains(&pred) {
+            if pred >= 10 {
                 images::png_unfilter(data, row, bpp)?
             } else if pred == 2 && g.bpc == 8 {
                 images::tiff_unfilter(data, row, bpp)

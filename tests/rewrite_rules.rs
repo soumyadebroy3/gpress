@@ -632,6 +632,29 @@ fn no_form_of_an_image_saves_less_than_min_stream_saving() {
     }
 }
 
+/// It holds for the shortest streams: 11 bytes that take 19 behind Flate save 27 without it, its /Filter entry counted.
+#[test]
+fn a_filter_goes_only_when_that_saves_min_stream_saving() {
+    let short = b"0 g 1 G q Q";
+    let packed = flate(short, 1);
+    assert_eq!(packed.len(), 19);
+    let doc = pdf(&[
+        PAGES[0].to_vec(),
+        PAGES[1].to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Pad 5 0 R >>".to_vec(),
+        stream("/Filter /FlateDecode", &packed),
+        format!("[{}]", "(the same text) ".repeat(100)).into_bytes(),
+    ]);
+    for (saving, stored) in [(1, &short[..]), (27, &short[..]), (28, &packed[..]), (1 << 40, &packed[..])] {
+        let out = optimize(&doc, &with_rules(0, &[("min_stream_saving", saving)])).unwrap();
+        assert!(matches!(out.outcome, Outcome::Smaller(_)), "{saving}");
+        match xref::open(&out.data).unwrap().load(4).unwrap().1 {
+            Obj::Stream(s) => assert_eq!(s.data, stored, "{saving}"),
+            x => panic!("{x:?}"),
+        }
+    }
+}
+
 #[test]
 fn the_cross_reference_predictor_is_used_when_smaller_unless_a_rule_says() {
     let doc = text_doc();

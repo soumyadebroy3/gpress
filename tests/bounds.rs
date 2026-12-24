@@ -985,10 +985,15 @@ fn metadata_that_cannot_be_checked_for_pdf_a_leaves_the_file_untouched() {
         z(&text)
     };
     let (packed, unknown) = (z(marker), "metadata that can't be checked for PDF/A");
+    // One PNG row of type Sub.
+    let sub: Vec<u8> = std::iter::once(1)
+        .chain(marker.iter().enumerate().map(|(i, &b)| b.wrapping_sub(if i > 0 { marker[i - 1] } else { 0 })))
+        .collect();
     for (entries, data, why) in [
         ("/Filter [/FlateDecode /ASCII85Decode]", run(4_300_000), unknown),
         ("/Filter [/FlateDecode /ASCII85Decode]", run(1000), "PDF/A"),
         ("/Filter /FlateDecode", packed.clone(), "PDF/A"),
+        ("/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 52 >>", z(&sub), "PDF/A"),
         ("/Filter [/FlateDecode] /DecodeParms << >>", packed.clone(), unknown),
         ("/Filter /FlateDecode /DecodeParms [<< /Predictor 1 >>]", packed.clone(), unknown),
         ("/DP null", marker.to_vec(), unknown),

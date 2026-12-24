@@ -641,58 +641,70 @@ fn one_and_four_threads_give_the_same_bytes() {
 
 #[test]
 fn a_predictor_we_do_not_undo_is_kept_and_the_file_still_shrinks() {
-    // A TIFF predictor on 4-bit samples (legal), PNG rows whose type byte is none of the five, and an unknown number
-    // over rows that PNG's would shrink.
-    for (p, bits, w, first) in [(2, 4, 82, 7), (15, 8, 40, 7), (20, 8, 40, 0)] {
-        let rows: Vec<u8> = (0..41 * 40)
-            .map(|i| if i % 41 == 0 { first } else { (i % 41 * 3 + i / 41 * 5 + i * i % 7) as u8 })
-            .collect();
+    // A TIFF predictor on 4-bit samples (legal) and PNG rows whose type byte is none of the five get our Flate. Under
+    // an unknown number, or a /Columns out of range, PDFium can read the stored bytes themselves: they stay. An
+    // /EarlyChange, which is LZW's, goes and is no difference.
+    for (p, bits, w, columns, kept) in [
+        (2, 4, 82, 82, false),
+        (15, 8, 40, 40, false),
+        (20, 8, 40, 40, true),
+        (12, 8, 40, 0, true),
+        (2, 8, 41, -1, true),
+    ] {
+        let rows: Vec<u8> =
+            (0..41 * 40).map(|i| if i % 41 == 0 { 7 } else { (i % 41 * 3 + i / 41 * 5) as u8 }).collect();
         let hex: String = zlib(&rows).iter().map(|b| format!("{b:02x}")).collect::<String>() + ">";
         let entries = format!(
             "/Type /XObject /Subtype /Image /Width {w} /Height 40 /ColorSpace /DeviceGray /BitsPerComponent {bits} \
              /Filter [/ASCIIHexDecode /FlateDecode] \
-             /DecodeParms [null << /Predictor {p} /BitsPerComponent {bits} /Columns {w} >>]"
+             /DecodeParms [null << /Predictor {p} /BitsPerComponent {bits} /Columns {columns} /EarlyChange 1 >>]"
         );
         let pdf = page_of(&[stream_of(&entries, hex.as_bytes())]);
         for effort in [0, 40] {
             let out = smaller(&pdf, &quick().effort(effort)).0;
             let has = |t: &str| out.windows(t.len()).any(|x| x == t.as_bytes());
-            let parms = format!("/Predictor {p}/BitsPerComponent {bits}/Columns {w}");
-            assert!(has(&parms) && !has("ASCIIHexDecode"), "{entries} at {effort}");
+            let parms = format!("/Predictor {p}/BitsPerComponent {bits}/Columns {columns}");
+            assert!(has(&parms) && has(&hex) == kept, "{entries} at {effort}");
         }
     }
 }
 
 #[test]
-fn a_predictor_behind_lzw_becomes_flates_only_when_its_parameters_are_in_range() {
-    // PDFium reads the others one way behind LZW and another behind Flate. The predictors here are not undone: TIFF's
-    // on 4-bit samples, and rows of no PNG type. /EarlyChange is LZW's own and goes.
-    let rows: Vec<u8> = (0..41 * 40).map(|i| if i % 41 == 0 { 7 } else { (i % 41 * 5 + i / 41) as u8 }).collect();
+fn a_predictor_behind_lzw_becomes_flates_only_when_we_undo_it() {
+    // PDFium can show the others one way behind LZW and another behind Flate: TIFF's on 4-bit samples and rows of no
+    // PNG type where data is missing, and parameters that are out of range. /EarlyChange is LZW's own and goes.
+    let rows = |of_type: u8| -> Vec<u8> {
+        (0..41 * 40).map(|i| if i % 41 == 0 { of_type } else { (i % 41 * 5 + i / 41) as u8 }).collect()
+    };
     // LZW of 9-bit codes only: a clear code every 200 bytes, the end code last.
-    let bits: String = rows
-        .chunks(200)
-        .flat_map(|c| [256].into_iter().chain(c.iter().map(|&b| b as u16)))
-        .chain([257])
-        .fold(String::new(), |s, code| s + &format!("{code:09b}"));
-    let lzw: Vec<u8> =
-        bits.as_bytes().chunks(8).map(|b| b.iter().fold(0, |v, c| v << 1 | (c - b'0')) << (8 - b.len())).collect();
-    for (parms, kept) in [
-        ("/Predictor 15 /Columns 40 /EarlyChange 0", false),
-        ("/Predictor 2 /BitsPerComponent 4 /Columns 82 /EarlyChange 1", false),
-        ("/Predictor 2 /Columns 0", true),
-        ("/Predictor 15 /Columns 40 /Colors 0", true),
-        ("/Predictor 2.0 /Columns 41", true),
-        ("/Predictor -1 /Columns -1", true),
+    let lzw = |data: &[u8]| -> Vec<u8> {
+        let bits: String = data
+            .chunks(200)
+            .flat_map(|c| [256].into_iter().chain(c.iter().map(|&b| b as u16)))
+            .chain([257])
+            .fold(String::new(), |s, code| s + &format!("{code:09b}"));
+        bits.as_bytes().chunks(8).map(|b| b.iter().fold(0, |v, c| v << 1 | (c - b'0')) << (8 - b.len())).collect()
+    };
+    for (parms, data, kept) in [
+        ("/Predictor 15 /Columns 40 /EarlyChange 0", rows(1), false),
+        ("/Predictor 2 /Columns 41 /EarlyChange 1", rows(1), false),
+        ("/Predictor 15 /Columns 40", rows(7), true),
+        ("/Predictor 2 /BitsPerComponent 4 /Columns 82", rows(1)[..1500].to_vec(), true),
+        ("/Predictor 2 /Columns 0", rows(1), true),
+        ("/Predictor 15 /Columns 40 /Colors 0", rows(1), true),
+        ("/Predictor 2.0 /Columns 41", rows(1), true),
+        ("/Predictor -1 /Columns -1", rows(1), true),
     ] {
         let entries = format!(
             "/Type /XObject /Subtype /Image /Width 40 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8 \
              /Filter /LZWDecode /DecodeParms << {parms} >>"
         );
-        let pdf = page_of(&[stream_of(&entries, &lzw)]);
+        let stored = lzw(&data);
+        let pdf = page_of(&[stream_of(&entries, &stored)]);
         for effort in [0, 40] {
             let image = stream(&smaller(&pdf, &quick().effort(effort)).0, 5);
             assert_eq!(image.dict.name(b"Filter") == Some(b"LZWDecode"), kept, "{parms} at {effort}");
-            assert_eq!(image.data == lzw, kept, "{parms} at {effort}");
+            assert_eq!(image.data == stored, kept, "{parms} at {effort}");
         }
     }
 }

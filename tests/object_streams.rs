@@ -507,6 +507,20 @@ fn an_object_that_is_only_a_reference_stays_in_or_out_of_an_object_stream() {
 }
 
 #[test]
+fn a_name_with_a_raw_byte_80_or_ff_in_an_object_stream_leaves_the_file_untouched() {
+    for (byte, refused) in [(0x80, true), (0xff, true), (0x81, false)] {
+        let (raw, first) = objstm_raw(&[(5, [b"<< /A".as_slice(), &[byte], b" 1 >>"].concat())], 0);
+        let pdf = build(&catalog([5].into_iter(), 0), &[(7, raw, 1, first)], &[(5, 7, 0)]);
+        let r = optimize(&pdf, &Options::effort(0));
+        if refused {
+            assert!(untouched(&r, &pdf).contains("a name holds a raw byte 80 or FF"));
+        } else {
+            smaller(&r, &pdf);
+        }
+    }
+}
+
+#[test]
 fn object_streams_without_a_filter_or_with_a_predictor_are_held_to_the_limits() {
     // Four objects in 64 KiB of object stream, stored three ways. Each reads back the same within the limits
     // and is left as it is past them.
