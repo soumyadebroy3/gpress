@@ -716,18 +716,22 @@ mod tests {
     #[test]
     fn mostly_blank_pages_keep_their_bytes() {
         // Pages where runs of blank pixels of every length come up, which are coded eight at a time: the hash is of
-        // the streams that coding each pixel by itself gives.
+        // the streams that coding each pixel by itself gives. Every fourth page starts with black rows two apart, which
+        // make black the likelier colour where all around is white.
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         for w in 1..=200 {
             for invert in [false, true] {
                 let mut s = w as u64;
                 let (mut img, mut px, mut ch) = (Image::new(w), vec![0u8; w], Vec::new());
-                for _ in 0..40 {
-                    if rng(&mut s).is_multiple_of(3) {
+                let black = if w % 4 == 0 { 90 } else { 0 };
+                for y in 0..black + 40 {
+                    if y < black {
+                        px.fill((y % 3 == 0) as u8);
+                    } else if rng(&mut s).is_multiple_of(3) {
                         px.fill(0);
                     }
                     let at = rng(&mut s) as usize % (4 * w);
-                    if at < w {
+                    if at < w && y >= black {
                         px[at] ^= 1;
                     }
                     row_changes(&px.iter().map(|p| p ^ invert as u8).collect::<Vec<_>>(), &mut ch);
@@ -738,7 +742,7 @@ mod tests {
                 hash = stream.iter().fold(hash, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
             }
         }
-        assert_eq!(hash, 0xf830_cd90_821f_bfd7, "{hash:#x}");
+        assert_eq!(hash, 0x709a_fbef_30b9_a8e1, "{hash:#x}");
     }
 
     #[test]

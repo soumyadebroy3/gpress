@@ -380,6 +380,8 @@ mod tests {
             assert_eq!(png_filter(&px, 6, 1, Choice::Fixed(t)), want, "type {t}");
             assert_eq!(unpredicted(&want, 15, 1), px, "type {t}");
         }
+        // Data that ends within the first pixel of a row (of three colours).
+        assert_eq!(unpredicted(&[1, 10, 20, 30, 40, 50, 60, 4, 7, 8], 15, 3), [10, 20, 30, 50, 70, 90, 17, 28]);
         // TIFF's, on samples of two colours: the difference from the sample of that colour before it.
         assert_eq!(unpredicted(&[100, 80, 20, 50, 0, 247, 110, 85, 246, 55, 31, 116], 2, 2), px);
     }
