@@ -119,7 +119,7 @@ fn abs(x: f64) -> f64 {
 }
 
 /// The value of a number. None for anything else, and for a real `real` does not read.
-fn num(o: &Obj) -> Option<f64> {
+pub(super) fn num(o: &Obj) -> Option<f64> {
     match o {
         Obj::Int(i) => Some(*i as f64),
         Obj::Real(t) => real(t),

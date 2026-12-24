@@ -422,6 +422,17 @@ fn a_trailer_nested_deeply_is_left_untouched() {
 }
 
 #[test]
+fn a_trailer_entry_read_as_the_streams_own_leaves_it_untouched() {
+    // The output's trailer is a stream's dictionary. There /F names a file with the data (MuPDF finds no pages, pdf.js
+    // does not open it) and /DP is /DecodeParms (Poppler and pdf.js do not open it).
+    for entry in ["/F (x)", "/DP << /Predictor 12 >>"] {
+        let pdf = classic(&page_objects(), &format!("5 {entry}"));
+        let reason = "a trailer entry that means something else in a stream";
+        assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), reason);
+    }
+}
+
+#[test]
 fn a_file_without_its_catalog_is_left_untouched() {
     // /Root names an object that is nowhere, or one that is no dictionary. What the trailer reaches is then not
     // the document (in the first file it is nothing), and a rewrite keeps nothing else.
@@ -435,6 +446,58 @@ fn a_file_without_its_catalog_is_left_untouched() {
     objs[0].1 = b"[2 0 R]".to_vec();
     let pdf = classic(&objs, "5");
     assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), "no document catalog");
+}
+
+#[test]
+fn a_file_without_its_page_tree_is_left_untouched() {
+    // The table frees /Pages. Where the object is in an object stream, PDFium finds it all the same; a rewrite
+    // leaves it out and PDFium does not open that.
+    let mut objs = page_objects();
+    objs[0].1 = b"<< /Type /Catalog /Pages 9 0 R >>".to_vec();
+    let pdf = classic(&objs, "10");
+    assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), "no page tree");
+    // An object that is only a reference is followed; one that leads back to itself is no page tree.
+    objs.push((9, b"2 0 R".to_vec()));
+    let pdf = classic(&objs, "10");
+    smaller(&optimize(&pdf, &Options::effort(0)), &pdf);
+    objs[4].1 = b"9 0 R".to_vec();
+    let pdf = classic(&objs, "10");
+    assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), "no page tree");
+}
+
+#[test]
+fn a_page_count_above_the_number_of_objects_is_left_untouched() {
+    // MuPDF and Poppler open the file while its objects, used or not, are as many as /Count: 5 here, 30 where the
+    // last one is used.
+    let counted = |count: &str| {
+        let mut objs = page_objects();
+        objs[1].1 = format!("<< /Type /Pages /Kids [3 0 R] /Count {count} >>").into_bytes();
+        objs.extend((5..28).map(|n| (n, b"null".to_vec())));
+        objs.extend([(28, b"29 0 R".to_vec()), (29, b"31".to_vec())]);
+        classic(&objs, "30")
+    };
+    for count in ["5", "5.0"] {
+        let pdf = counted(count);
+        smaller(&optimize(&pdf, &Options::effort(0)), &pdf);
+    }
+    for count in ["6", "6.0", "28 0 R", "99999999999999999999"] {
+        let pdf = counted(count);
+        let why = untouched(&optimize(&pdf, &Options::effort(0)), &pdf);
+        assert_eq!(why, "more pages counted than objects", "{count}");
+    }
+}
+
+#[test]
+fn a_name_with_a_raw_byte_80_or_ff_leaves_the_file_untouched() {
+    // PDFium ends the name there, and no longer when it is written escaped. (The letter is C3 80 in UTF-8.)
+    let mut objs = page_objects();
+    let in_trailer = classic(&objs, "5 /\u{c0} 1");
+    objs[2].1.splice(2..2, "/\u{c0} 1 ".bytes());
+    for pdf in [in_trailer, classic(&objs, "5")] {
+        let why = untouched(&optimize(&pdf, &Options::effort(0)), &pdf);
+        assert!(why.contains("a name holds a raw byte 80 or FF"), "{why}");
+        packs_and_restores(&pdf);
+    }
 }
 
 /// The page with its content stream numbered `n` and the trailer /Size just above it.
@@ -1024,10 +1087,12 @@ fn an_ascii85_stage_decodes_no_further_than_max_stream() {
 }
 
 #[test]
-fn metadata_too_large_to_check_for_pdf_a_leaves_the_file_untouched() {
+fn metadata_that_cannot_be_checked_for_pdf_a_leaves_the_file_untouched() {
     // A PDF/A marker in [/FlateDecode /ASCII85Decode] metadata, followed by a run of "z" (four zero bytes
     // each). The check reads metadata to at most 16 MiB a stage: past that it can't tell, so the file is left
     // as it is rather than rewritten as if it weren't PDF/A; within it, the marker is found.
+    // The same for a marker under parameters readers disagree on, beside a /DP, under a filter or parameters given by
+    // reference, and in data cut short; and for a filter we don't know.
     let a85 = |d: &[u8]| -> Vec<u8> {
         let mut out = Vec::new();
         for c in d.chunks(4) {
@@ -1045,16 +1110,36 @@ fn metadata_too_large_to_check_for_pdf_a_leaves_the_file_untouched() {
     };
     let marker = b"<x:xmpmeta><pdfaid:part>1</pdfaid:part></x:xmpmeta> ";
     assert_eq!(marker.len() % 4, 0);
-    for (zs, why) in [(4_300_000usize, "metadata too large to check for PDF/A"), (1000, "PDF/A")] {
+    let run = |zs: usize| {
         let mut text = a85(marker);
         text.resize(text.len() + zs, b'z');
         text.extend_from_slice(b"~>");
+        z(&text)
+    };
+    let (packed, unknown) = (z(marker), "metadata that can't be checked for PDF/A");
+    // One PNG row of type Sub.
+    let sub: Vec<u8> = std::iter::once(1)
+        .chain(marker.iter().enumerate().map(|(i, &b)| b.wrapping_sub(if i > 0 { marker[i - 1] } else { 0 })))
+        .collect();
+    for (entries, data, why) in [
+        ("/Filter [/FlateDecode /ASCII85Decode]", run(4_300_000), unknown),
+        ("/Filter [/FlateDecode /ASCII85Decode]", run(1000), "PDF/A"),
+        ("/Filter /FlateDecode", packed.clone(), "PDF/A"),
+        ("/Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 52 >>", z(&sub), "PDF/A"),
+        ("/Filter [/FlateDecode] /DecodeParms << >>", packed.clone(), unknown),
+        ("/Filter /FlateDecode /DecodeParms [<< /Predictor 1 >>]", packed.clone(), unknown),
+        ("/DP null", marker.to_vec(), unknown),
+        ("/Filter 4 0 R", packed.clone(), unknown),
+        ("/Filter /FlateDecode /DecodeParms 4 0 R", packed.clone(), unknown),
+        ("/Filter /Unknown", marker.to_vec(), unknown),
+        ("/Filter /FlateDecode", packed[..packed.len() - 5].to_vec(), unknown),
+    ] {
         let mut objs = page_objects();
         objs[0].1 = b"<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>".to_vec();
-        objs.push((5, stream("/Type /Metadata /Subtype /XML /Filter [/FlateDecode /ASCII85Decode]", &z(&text))));
+        objs.push((5, stream(&format!("/Type /Metadata /Subtype /XML {entries}"), &data)));
         let pdf = classic(&objs, "6");
         let r = optimize(&pdf, &Options { threads: 2, ..Options::effort(0) });
-        assert_eq!(untouched(&r, &pdf), why);
+        assert_eq!(untouched(&r, &pdf), why, "{entries}");
     }
 }
 
