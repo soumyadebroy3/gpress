@@ -2,7 +2,7 @@
 //! everything else as an error, so the engine never "repairs" a stream silently.
 //!
 //! Two parts follow zlib's own code and are altered versions of it: the checks and the sort of a code's
-//! lengths (`Kind` and `Decoder::new`) follow zlib's inftrees.c, Copyright (C) 1995-2026 Mark Adler, under
+//! lengths (`Kind` and `Decoder::set`) follow zlib's inftrees.c, Copyright (C) 1995-2026 Mark Adler, under
 //! zlib's licence (quoted in full in zlibexact.rs); the bit-by-bit decode (`Decoder::slow`) follows Mark
 //! Adler's puff.c, whose notice (in puff.h) is:
 //!
@@ -23,7 +23,6 @@
 
 use super::bits::{BitReader, EndOfInput};
 use super::tables::*;
-use super::zlib::adler32_more;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +54,17 @@ pub struct Inflated {
     pub consumed: usize,
 }
 
-const FAST_BITS: u32 = 10;
+/// Codes up to this long are looked up in one step.
+const TABLE_BITS: u32 = 10;
+
+// A table entry: the code's length in bits 0 to 3, the number of extra bits after it in bits 4 to 7, what it
+// stands for in bits 8 and 9, and from bit 16 up its value (the literal, or the base of the length or distance).
+const LITERAL: u32 = 0;
+const COPY: u32 = 1 << 8;
+const END: u32 = 2 << 8;
+/// A symbol that cannot occur; in a table also (with length 0) what no code of up to `TABLE_BITS` starts.
+const OTHER: u32 = 3 << 8;
+const WHAT: u32 = 3 << 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -64,25 +73,48 @@ enum Kind {
     Dists,
 }
 
+impl Kind {
+    /// The table entry of symbol `sym`, without its code's length.
+    fn entry(self, sym: usize) -> u32 {
+        let copy = |base: u16, extra: u8| (base as u32) << 16 | COPY | (extra as u32) << 4;
+        match (self, sym) {
+            (Kind::Codes, _) | (Kind::Lens, 0..=255) => (sym as u32) << 16 | LITERAL,
+            (Kind::Lens, END_OF_BLOCK) => END,
+            (Kind::Lens, 257..=285) => copy(LEN_BASE[sym - 257], LEN_EXTRA[sym - 257]),
+            (Kind::Dists, 0..=29) => copy(DIST_BASE[sym], DIST_EXTRA[sym]),
+            _ => OTHER,
+        }
+    }
+}
+
 struct Decoder {
-    /// Index by the next FAST_BITS input bits: (symbol << 4) | length, or 0 when the code is longer.
-    fast: Vec<u32>,
+    kind: Kind,
+    /// Entries by the next `bits` input bits.
+    table: [u32; 1 << TABLE_BITS],
+    bits: u32,
     count: [u16; 16],
-    sorted: Vec<u16>,
-    empty: bool,
+    sorted: [u16; 288],
 }
 
 impl Decoder {
-    fn new(lens: &[u8], kind: Kind) -> Result<Decoder, InflateError> {
+    fn empty() -> Decoder {
+        Decoder { kind: Kind::Codes, table: [OTHER; 1 << TABLE_BITS], bits: 0, count: [0; 16], sorted: [0; 288] }
+    }
+
+    /// Makes this the decoder of the code with these lengths.
+    fn set(&mut self, lens: &[u8], kind: Kind) -> Result<(), InflateError> {
         let mut count = [0u16; 16];
         for &l in lens {
             count[l as usize] += 1;
         }
         count[0] = 0;
-        let max = (1..16).rev().find(|&b| count[b] != 0).unwrap_or(0);
-        let mut fast = vec![0u32; 1 << FAST_BITS];
+        let max = (1..16).rev().find(|&b| count[b] != 0).unwrap_or(0) as u32;
+        self.kind = kind;
+        self.bits = max.min(TABLE_BITS);
+        self.count = count;
+        self.table[..1 << self.bits].fill(OTHER);
         if max == 0 {
-            return Ok(Decoder { fast, count, sorted: Vec::new(), empty: true });
+            return Ok(());
         }
         let mut left: i32 = 1;
         for b in 1..16 {
@@ -100,67 +132,66 @@ impl Decoder {
         for b in 1..15 {
             offs[b + 1] = offs[b] + count[b];
         }
-        let total: usize = count.iter().map(|&c| c as usize).sum();
-        let mut sorted = vec![0u16; total];
         for (sym, &l) in lens.iter().enumerate() {
             if l != 0 {
-                sorted[offs[l as usize] as usize] = sym as u16;
+                self.sorted[offs[l as usize] as usize] = sym as u16;
                 offs[l as usize] += 1;
             }
         }
-        // Fast table for codes up to FAST_BITS long.
+        // The table, for codes up to `bits` long.
+        let table = &mut self.table[..1 << self.bits];
         let mut code: u32 = 0;
         let mut idx = 0usize;
-        for len in 1..16u32 {
+        for len in 1..=self.bits {
             for _ in 0..count[len as usize] {
-                let sym = sorted[idx] as u32;
+                let e = kind.entry(self.sorted[idx] as usize) | len;
                 idx += 1;
-                if len <= FAST_BITS {
-                    let rev = (code.reverse_bits() >> (32 - len)) as usize;
-                    let step = 1usize << len;
-                    let mut k = rev;
-                    while k < fast.len() {
-                        fast[k] = (sym << 4) | len;
-                        k += step;
-                    }
-                }
+                let rev = (code.reverse_bits() >> (32 - len)) as usize;
+                table[rev..].iter_mut().step_by(1 << len).for_each(|t| *t = e);
                 code += 1;
             }
             code <<= 1;
         }
-        Ok(Decoder { fast, count, sorted, empty: false })
+        Ok(())
     }
 
+    /// The entry of the bits `br` holds now.
+    #[inline(always)]
+    fn at(&self, br: &BitReader) -> u32 {
+        self.table[br.peek(self.bits) as usize & ((1 << TABLE_BITS) - 1)]
+    }
+
+    /// Reads one code: its symbol's entry.
     #[inline]
-    fn decode(&self, br: &mut BitReader) -> Result<usize, InflateError> {
-        if self.empty {
+    fn decode(&self, br: &mut BitReader) -> Result<u32, InflateError> {
+        if self.bits == 0 {
             return Err(InflateError::BadSymbol);
         }
         let avail = br.available();
         if avail == 0 {
             return Err(InflateError::Truncated);
         }
-        // Near the end fewer than FAST_BITS bits may be left; the missing high bits read as zero, which is
+        // Near the end fewer than `bits` bits may be left; the missing high bits read as zero, which is
         // harmless because an entry only depends on its code's own `len` low bits, checked against `avail`.
-        let e = self.fast[br.peek(FAST_BITS.min(avail)) as usize];
+        let e = self.at(br);
         let len = e & 15;
         if len != 0 {
             if len > avail {
                 return Err(InflateError::Truncated);
             }
             br.consume(len);
-            return Ok((e >> 4) as usize);
+            return Ok(e);
         }
         self.slow(br)
     }
 
-    fn slow(&self, br: &mut BitReader) -> Result<usize, InflateError> {
+    fn slow(&self, br: &mut BitReader) -> Result<u32, InflateError> {
         let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
         for len in 1..16 {
             code |= br.get(1)? as i32;
             let c = self.count[len] as i32;
             if code - first < c {
-                return Ok(self.sorted[(index + code - first) as usize] as usize);
+                return Ok(self.kind.entry(self.sorted[(index + code - first) as usize] as usize));
             }
             index += c;
             first += c;
@@ -171,119 +202,143 @@ impl Decoder {
     }
 }
 
-fn fixed_decoders() -> &'static (Decoder, Decoder) {
-    static FIXED: OnceLock<(Decoder, Decoder)> = OnceLock::new();
+/// The literal/length and the distance decoder.
+type Pair = (Decoder, Decoder);
+
+fn fixed_decoders() -> &'static Pair {
+    static FIXED: OnceLock<Pair> = OnceLock::new();
     FIXED.get_or_init(|| {
-        let ll = fixed_litlen_lengths();
-        let d = fixed_dist_lengths();
-        (Decoder::new(&ll, Kind::Lens).unwrap(), Decoder::new(&d, Kind::Dists).unwrap())
+        let mut p = (Decoder::empty(), Decoder::empty());
+        p.0.set(&fixed_litlen_lengths(), Kind::Lens).unwrap();
+        p.1.set(&fixed_dist_lengths(), Kind::Dists).unwrap();
+        p
     })
 }
 
 /// Inflates a raw Deflate stream. `limit` caps the output size (protection against decompression bombs).
 pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
-    let mut out: Vec<u8> = Vec::with_capacity((input.len() * 4).min(limit).min(1 << 26));
-    let consumed = inflate_into(input, limit, &mut out)?;
-    Ok(Inflated { data: out, consumed })
+    let mut out = Out::new(input, limit, 1 << 26, None);
+    let consumed = run(input, &mut out)?;
+    out.buf.truncate(out.n);
+    Ok(Inflated { data: out.buf, consumed })
 }
 
-/// What `inflate` would give, without keeping it: (its length, its Adler-32, the input bytes used), or the
-/// same error. Only the end of the output that later matches can reach is held (32 KiB, up to 160 KiB between
-/// cuts), so a stream's decoded size can be learned without the memory to hold it. `inflate_pieces` would
-/// hold a whole block too, which can be as large as `limit` in a stream zlib did not make.
-pub fn inflate_len(input: &[u8], limit: usize) -> Result<(usize, u32, usize), InflateError> {
-    let mut tail = Tail { window: Vec::with_capacity(SLIDE_AT + WINDOW), before: 0, adler: 1 };
-    let consumed = inflate_into(input, limit, &mut tail)?;
-    Ok((tail.len(), adler32_more(tail.adler, &tail.window), consumed))
+/// Inflates like `inflate`, but hands the output to `sink` a piece at a time instead of returning it whole: at
+/// most about 160 KiB are held at a time, whatever the size of the stream's blocks. The same checks and errors as
+/// `inflate`; some of the output before an error may have been handed over. `sink` returns false to stop (then
+/// Ok(None)). Ok: the output's length and the input used (as `Inflated::consumed`).
+pub fn inflate_pieces(
+    input: &[u8],
+    limit: usize,
+    mut sink: impl FnMut(&[u8]) -> bool,
+) -> Result<Option<(usize, usize)>, InflateError> {
+    let mut out = Out::new(input, limit, SLIDE_AT, Some(&mut sink));
+    let consumed = run(input, &mut out)?;
+    out.hand_over();
+    Ok((!out.stopped).then_some((out.gone + out.n, consumed)))
 }
 
-/// Where inflating puts its output: all of it (a `Vec`), or its last 32 KiB (`Tail`).
-trait Sink {
-    /// Bytes put out so far.
-    fn len(&self) -> usize;
-    fn push(&mut self, b: u8);
-    fn extend_from_slice(&mut self, s: &[u8]);
-    /// Repeats `len` bytes starting `dist` back (`dist` is at most `self.len()` and 32 KiB).
-    fn copy_back(&mut self, dist: usize, len: usize);
-}
-
-impl Sink for Vec<u8> {
-    #[inline]
-    fn len(&self) -> usize {
-        Vec::len(self)
-    }
-    #[inline]
-    fn push(&mut self, b: u8) {
-        Vec::push(self, b)
-    }
-    #[inline]
-    fn extend_from_slice(&mut self, s: &[u8]) {
-        Vec::extend_from_slice(self, s)
-    }
-    #[inline]
-    fn copy_back(&mut self, dist: usize, len: usize) {
-        let start = Vec::len(self) - dist;
-        if dist >= len {
-            self.extend_from_within(start..start + len);
-        } else {
-            for k in 0..len {
-                let b = self[start + k];
-                Vec::push(self, b);
-            }
-        }
-    }
-}
-
-/// The window is cut back to its last 32 KiB once it holds this much.
+/// With a sink, the output is handed over once this much is held, and all but the last 32 KiB (as far back as a
+/// distance reaches) dropped.
 const SLIDE_AT: usize = 4 * WINDOW;
+/// Free bytes after the output that `codes` needs to go on without checks: two literals and a match, and what
+/// `copy` may write beyond it.
+const SLACK: usize = 2 + MAX_MATCH + 32;
+/// The largest buffer with a sink: just below `SLIDE_AT` held, 32 KiB more (see `Out::room`), and `SLACK`.
+const MOST_HELD: usize = SLIDE_AT + WINDOW + SLACK;
 
-/// The last 32 KiB (at least) of an output, its length, and the Adler-32 of what came before the window.
-struct Tail {
-    window: Vec<u8>,
-    /// Bytes put out before the window.
-    before: usize,
-    /// Adler-32 of those bytes.
-    adler: u32,
+/// Takes the output in pieces; false stops.
+type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
+
+/// Where inflating puts its output.
+struct Out<'a> {
+    /// The last `n` bytes made, and free space (zeros or leftovers) after them.
+    buf: Vec<u8>,
+    n: usize,
+    /// Bytes made before those, handed over and dropped.
+    gone: usize,
+    limit: usize,
+    /// Where the output goes a piece at a time (None: all of it stays in `buf`), how many of the `n` bytes it had
+    /// and whether it asked to stop.
+    sink: Option<Sink<'a>>,
+    handed: usize,
+    stopped: bool,
 }
 
-impl Tail {
-    #[inline]
-    fn slide(&mut self) {
-        if self.window.len() >= SLIDE_AT {
-            let cut = self.window.len() - WINDOW;
-            self.adler = adler32_more(self.adler, &self.window[..cut]);
-            self.before += cut;
-            self.window.drain(..cut);
+impl<'a> Out<'a> {
+    fn new(input: &[u8], limit: usize, most: usize, sink: Option<Sink<'a>>) -> Out<'a> {
+        let cap = input.len().saturating_mul(4).min(limit).min(most) + SLACK;
+        Out { buf: Vec::with_capacity(cap), n: 0, gone: 0, limit, sink, handed: 0, stopped: false }
+    }
+
+    /// Bytes that may still be made.
+    fn left(&self) -> usize {
+        self.limit - self.gone - self.n
+    }
+
+    fn hand_over(&mut self) {
+        if let Some(sink) = &mut self.sink {
+            if self.handed < self.n && !self.stopped {
+                self.stopped = !sink(&self.buf[self.handed..self.n]);
+            }
+            self.handed = self.n;
+        }
+    }
+
+    /// Makes room for `more` bytes (at most 32 KiB) and `SLACK`.
+    fn room(&mut self, more: usize) {
+        if self.sink.is_some() && self.n >= SLIDE_AT {
+            self.hand_over();
+            let cut = self.n - WINDOW;
+            self.buf.copy_within(cut..self.n, 0);
+            self.gone += cut;
+            (self.n, self.handed) = (WINDOW, WINDOW);
+        }
+        let need = self.n + more + SLACK;
+        if self.buf.len() < need {
+            let cap = self.buf.capacity();
+            if self.sink.is_some() && cap < need {
+                // Twice the memory, as a Vec grows by itself, but no more than is ever needed.
+                self.buf.reserve_exact((2 * cap).clamp(need, MOST_HELD) - self.buf.len());
+            }
+            // As far as there is memory already, so that a short output does not take 32 KiB.
+            self.buf.resize(self.buf.capacity().clamp(need, need + WINDOW), 0);
+        }
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(WINDOW) {
+            self.room(part.len());
+            self.buf[self.n..self.n + part.len()].copy_from_slice(part);
+            self.n += part.len();
         }
     }
 }
 
-impl Sink for Tail {
-    #[inline]
-    fn len(&self) -> usize {
-        self.before + self.window.len()
-    }
-    #[inline]
-    fn push(&mut self, b: u8) {
-        self.window.push(b);
-        self.slide();
-    }
-    fn extend_from_slice(&mut self, s: &[u8]) {
-        // A stored block holds up to 64 KiB: in pieces, so the window stays small.
-        for piece in s.chunks(WINDOW) {
-            self.window.extend_from_slice(piece);
-            self.slide();
+/// Repeats `len` bytes of `buf` from `dist` before `n` at `n`; up to 31 bytes after them are overwritten too.
+#[inline(always)]
+fn copy(buf: &mut [u8], n: usize, dist: usize, len: usize) {
+    let w = &mut buf[n - dist..n + len + 32];
+    // A distance below 16 is first made a multiple of itself that is not, byte by byte.
+    let mut step = dist;
+    if dist < 16 {
+        step = dist * 16usize.div_ceil(dist);
+        for k in dist..dist + step {
+            w[k] = w[k - dist];
         }
     }
-    #[inline]
-    fn copy_back(&mut self, dist: usize, len: usize) {
-        self.window.copy_back(dist, len);
-        self.slide();
+    let mut to = dist + if dist < 16 { step } else { 0 };
+    while to < dist + len {
+        let b: [u8; 16] = w[to - step..to - step + 16].try_into().unwrap();
+        w[to..to + 16].copy_from_slice(&b);
+        to += 16;
     }
 }
 
-fn inflate_into<S: Sink>(input: &[u8], limit: usize, out: &mut S) -> Result<usize, InflateError> {
+/// Inflates `input` into `out` until the final block's end, or until its sink asks to stop; the input used.
+fn run(input: &[u8], out: &mut Out) -> Result<usize, InflateError> {
     let mut br = BitReader::new(input);
+    let mut own: Option<Box<Pair>> = None;
     loop {
         let last = br.get(1)?;
         let btype = br.get(2)?;
@@ -296,22 +351,20 @@ fn inflate_into<S: Sink>(input: &[u8], limit: usize, out: &mut S) -> Result<usiz
                     return Err(InflateError::StoredLength);
                 }
                 let bytes = br.take_bytes(len)?;
-                if out.len() + len > limit {
+                if len > out.left() {
                     return Err(InflateError::TooLarge);
                 }
-                out.extend_from_slice(bytes);
+                out.put(bytes);
             }
-            1 => {
-                let (ll, d) = fixed_decoders();
-                codes(&mut br, out, ll, d, limit)?;
-            }
+            1 => codes(&mut br, out, fixed_decoders())?,
             2 => {
-                let (ll, d) = dynamic_tables(&mut br)?;
-                codes(&mut br, out, &ll, &d, limit)?;
+                let pair = own.get_or_insert_with(|| Box::new((Decoder::empty(), Decoder::empty())));
+                dynamic_tables(&mut br, pair)?;
+                codes(&mut br, out, pair)?;
             }
             _ => return Err(InflateError::BadBlockType),
         }
-        if last == 1 {
+        if last == 1 || out.stopped {
             break;
         }
     }
@@ -331,43 +384,29 @@ pub fn first_block_symbols(input: &[u8], max: usize) -> Result<Option<usize>, In
     if last == 1 || btype == 0 {
         return Ok(None);
     }
-    let dynamic;
-    let (ll, d) = if btype == 1 {
+    let mut own = (Decoder::empty(), Decoder::empty());
+    let pair = if btype == 1 {
         fixed_decoders()
     } else {
-        dynamic = dynamic_tables(&mut br)?;
-        &dynamic
+        dynamic_tables(&mut br, &mut own)?;
+        &own
     };
     // The same checks as `codes`, with the output's length in place of the output.
     let (mut count, mut out_len) = (0usize, 0usize);
     while count <= max {
-        let sym = ll.decode(&mut br)?;
-        if sym < 256 {
-            out_len += 1;
-        } else if sym == END_OF_BLOCK {
-            break;
-        } else {
-            let c = sym - 257;
-            if c >= 29 {
-                return Err(InflateError::BadSymbol);
-            }
-            let len = LEN_BASE[c] as usize + br.get(LEN_EXTRA[c] as u32)? as usize;
-            let dc = d.decode(&mut br)?;
-            if dc >= 30 {
-                return Err(InflateError::BadSymbol);
-            }
-            let dist = DIST_BASE[dc] as usize + br.get(DIST_EXTRA[dc] as u32)? as usize;
-            if dist > out_len {
-                return Err(InflateError::TooFarBack);
-            }
-            out_len += len;
+        match symbol(&mut br, pair)? {
+            Symbol::Literal(_) => out_len += 1,
+            Symbol::End => break,
+            Symbol::Copy(len, dist) if dist <= out_len => out_len += len,
+            Symbol::Copy(..) => return Err(InflateError::TooFarBack),
         }
         count += 1;
     }
     Ok(Some(count))
 }
 
-fn dynamic_tables(br: &mut BitReader) -> Result<(Decoder, Decoder), InflateError> {
+/// Reads a dynamic block's code lengths into `pair`.
+fn dynamic_tables(br: &mut BitReader, pair: &mut Pair) -> Result<(), InflateError> {
     let hlit = br.get(5)? as usize + 257;
     let hdist = br.get(5)? as usize + 1;
     let hclen = br.get(4)? as usize + 4;
@@ -378,149 +417,127 @@ fn dynamic_tables(br: &mut BitReader) -> Result<(Decoder, Decoder), InflateError
     for &i in CL_ORDER.iter().take(hclen) {
         cl[i] = br.get(3)? as u8;
     }
-    let cld = Decoder::new(&cl, Kind::Codes)?;
+    let cld = &mut pair.0;
+    cld.set(&cl, Kind::Codes)?;
     let mut lens = [0u8; 316];
     let mut i = 0;
     while i < hlit + hdist {
-        let sym = cld.decode(br)?;
-        match sym {
-            0..=15 => {
-                lens[i] = sym as u8;
-                i += 1;
-            }
-            16 => {
-                if i == 0 {
-                    return Err(InflateError::BadTable("repeat with no previous length"));
-                }
-                let prev = lens[i - 1];
-                let n = 3 + br.get(2)? as usize;
-                if i + n > hlit + hdist {
-                    return Err(InflateError::BadTable("too many lengths"));
-                }
-                for _ in 0..n {
-                    lens[i] = prev;
-                    i += 1;
-                }
-            }
-            17 | 18 => {
-                let n = if sym == 17 { 3 + br.get(3)? as usize } else { 11 + br.get(7)? as usize };
-                if i + n > hlit + hdist {
-                    return Err(InflateError::BadTable("too many lengths"));
-                }
-                i += n; // already zero
-            }
-            _ => return Err(InflateError::BadSymbol),
+        let (value, n) = match cld.decode(br)? >> 16 {
+            sym @ 0..=15 => (sym as u8, 1),
+            16 if i == 0 => return Err(InflateError::BadTable("repeat with no previous length")),
+            16 => (lens[i - 1], 3 + br.get(2)? as usize),
+            17 => (0, 3 + br.get(3)? as usize),
+            _ => (0, 11 + br.get(7)? as usize),
+        };
+        if i + n > hlit + hdist {
+            return Err(InflateError::BadTable("too many lengths"));
         }
+        lens[i..i + n].fill(value);
+        i += n;
     }
     if lens[256] == 0 {
         return Err(InflateError::BadTable("missing end-of-block code"));
     }
-    let ll = Decoder::new(&lens[..hlit], Kind::Lens)?;
-    let d = Decoder::new(&lens[hlit..hlit + hdist], Kind::Dists)?;
-    Ok((ll, d))
+    pair.0.set(&lens[..hlit], Kind::Lens)?;
+    pair.1.set(&lens[hlit..hlit + hdist], Kind::Dists)
 }
 
-fn codes<S: Sink>(
-    br: &mut BitReader,
-    out: &mut S,
-    ll: &Decoder,
-    d: &Decoder,
-    limit: usize,
-) -> Result<(), InflateError> {
-    loop {
-        let sym = ll.decode(br)?;
-        if sym < 256 {
-            if out.len() >= limit {
-                return Err(InflateError::TooLarge);
-            }
-            out.push(sym as u8);
-        } else if sym == END_OF_BLOCK {
-            return Ok(());
-        } else {
-            let c = sym - 257;
-            if c >= 29 {
+enum Symbol {
+    Literal(u8),
+    /// Length and distance.
+    Copy(usize, usize),
+    End,
+}
+
+/// Reads the next symbol, checking at every step that the input has it.
+fn symbol(br: &mut BitReader, (ll, d): &Pair) -> Result<Symbol, InflateError> {
+    let e = ll.decode(br)?;
+    match e & WHAT {
+        LITERAL => Ok(Symbol::Literal((e >> 16) as u8)),
+        END => Ok(Symbol::End),
+        COPY => {
+            let len = (e >> 16) + br.get(e >> 4 & 15)?;
+            let e = d.decode(br)?;
+            if e & WHAT != COPY {
                 return Err(InflateError::BadSymbol);
             }
-            let len = LEN_BASE[c] as usize + br.get(LEN_EXTRA[c] as u32)? as usize;
-            let dc = d.decode(br)?;
-            if dc >= 30 {
-                return Err(InflateError::BadSymbol);
-            }
-            let dist = DIST_BASE[dc] as usize + br.get(DIST_EXTRA[dc] as u32)? as usize;
-            if dist > out.len() {
-                return Err(InflateError::TooFarBack);
-            }
-            if out.len() + len > limit {
-                return Err(InflateError::TooLarge);
-            }
-            out.copy_back(dist, len);
+            Ok(Symbol::Copy(len as usize, ((e >> 16) + br.get(e >> 4 & 15)?) as usize))
         }
+        _ => Err(InflateError::BadSymbol),
     }
 }
 
-/// As far back as a distance reaches: the output `inflate_pieces` keeps behind what it hands over, and
-/// `inflate_len` behind what it has counted.
-const WINDOW: usize = 32 * 1024;
-
-/// Inflates like `inflate`, but hands the output to `sink` a piece at a time instead of returning it whole: a
-/// piece is what one Deflate block makes. Only the window (the last 32 KiB, as far back as a distance
-/// reaches; up to 64 KiB, so that small blocks don't each move it) and one block are held at a time. zlib
-/// never makes a block of more than 2^(mem_level + 6) - 1 symbols, so a block it made gives at most about
-/// 8.4 MB; a block made otherwise can be as large as `limit`. The same checks and errors as `inflate`, at the
-/// same places; the pieces before an error have been handed over. `sink` returns false to stop (then
-/// Ok(None)). Ok: the output's length and the input used (as `Inflated::consumed`).
-pub fn inflate_pieces(
-    input: &[u8],
-    limit: usize,
-    mut sink: impl FnMut(&[u8]) -> bool,
-) -> Result<Option<(usize, usize)>, InflateError> {
-    let mut br = BitReader::new(input);
-    // The window and the block being made; the `gone` bytes before them were handed over and dropped.
-    // `codes` is given the limit less those, so its size checks are `inflate`'s. Once anything is dropped it
-    // holds 32 KiB at least, so its test for a distance before the start of the output is `inflate`'s too.
-    let mut out: Vec<u8> = Vec::with_capacity((input.len() * 4).min(limit).min(4 * WINDOW));
-    let mut gone = 0usize;
+fn codes(br: &mut BitReader, out: &mut Out, pair: &Pair) -> Result<(), InflateError> {
+    let (ll, d) = pair;
     loop {
-        let last = br.get(1)?;
-        let btype = br.get(2)?;
-        let start = out.len();
-        match btype {
-            0 => {
-                br.align();
-                let len = br.get(16)? as usize;
-                let nlen = br.get(16)? as usize;
-                if len != (!nlen & 0xffff) {
-                    return Err(InflateError::StoredLength);
+        out.room(0);
+        if out.stopped {
+            return Ok(());
+        }
+        // The usual way: while the input and the output both have more than one turn can use, two literals or a
+        // literal and a match a turn (at most 48 of the 56 bits at hand), when their codes are in the tables.
+        let end = out.buf.len().min(out.n.saturating_add(out.left())).saturating_sub(SLACK);
+        let buf = &mut out.buf[..];
+        let mut n = out.n;
+        while n < end && br.refill_word() {
+            let mut e = ll.at(br);
+            if e & WHAT == LITERAL {
+                br.consume(e & 15);
+                buf[n] = (e >> 16) as u8;
+                n += 1;
+                e = ll.at(br);
+                if e & WHAT == LITERAL {
+                    br.consume(e & 15);
+                    buf[n] = (e >> 16) as u8;
+                    n += 1;
+                    continue;
                 }
-                let bytes = br.take_bytes(len)?;
-                if len > limit - gone - out.len() {
+            }
+            if e & WHAT != COPY {
+                break;
+            }
+            let mut far = *br;
+            far.consume(e & 15);
+            let len = (e >> 16) + far.take(e >> 4 & 15);
+            let e = d.at(&far);
+            if e & WHAT != COPY {
+                break;
+            }
+            far.consume(e & 15);
+            let dist = ((e >> 16) + far.take(e >> 4 & 15)) as usize;
+            if dist > n {
+                break;
+            }
+            *br = far;
+            copy(buf, n, dist, len as usize);
+            n += len as usize;
+        }
+        out.n = n;
+        if out.buf.len() < n + SLACK {
+            continue;
+        }
+        // The rest one symbol at a time: near the ends, long codes, the end of the block, errors.
+        match symbol(br, pair)? {
+            Symbol::End => return Ok(()),
+            Symbol::Literal(b) => {
+                if out.left() == 0 {
                     return Err(InflateError::TooLarge);
                 }
-                out.extend_from_slice(bytes);
+                out.buf[n] = b;
+                out.n += 1;
             }
-            1 => {
-                let (ll, d) = fixed_decoders();
-                codes(&mut br, &mut out, ll, d, limit - gone)?;
+            Symbol::Copy(len, dist) => {
+                if dist > n {
+                    return Err(InflateError::TooFarBack);
+                }
+                if len > out.left() {
+                    return Err(InflateError::TooLarge);
+                }
+                copy(&mut out.buf, n, dist, len);
+                out.n += len;
             }
-            2 => {
-                let (ll, d) = dynamic_tables(&mut br)?;
-                codes(&mut br, &mut out, &ll, &d, limit - gone)?;
-            }
-            _ => return Err(InflateError::BadBlockType),
-        }
-        if out.len() > start && !sink(&out[start..]) {
-            return Ok(None);
-        }
-        if out.len() >= 2 * WINDOW {
-            let drop = out.len() - WINDOW;
-            out.drain(..drop);
-            gone += drop;
-        }
-        if last == 1 {
-            break;
         }
     }
-    Ok(Some((gone + out.len(), br.byte_pos())))
 }
 
 #[cfg(test)]
@@ -585,13 +602,12 @@ mod tests {
 
     #[test]
     #[cfg(feature = "archive")]
-    fn pieces_are_the_whole_output_cut_at_block_ends() {
+    fn pieces_are_the_whole_output() {
         for (p, raw, d) in streams() {
             let w = same(&raw, usize::MAX).unwrap();
             assert_eq!(w.data, d);
-            // A block of zlib's has at most 2^(mem_level + 6) - 1 symbols of at most 258 bytes each.
             let (_, _, largest) = in_pieces(&raw, usize::MAX).unwrap();
-            assert!(largest <= ((1 << (p.mem_level + 6)) - 1) * 258, "{p:?}: {largest}");
+            assert!(largest <= SLIDE_AT + WINDOW + MAX_MATCH, "{p:?}: {largest}");
             // Exactly at the limit, and one byte short of it.
             same(&raw, d.len()).unwrap();
             if !d.is_empty() {
@@ -648,13 +664,26 @@ mod tests {
     }
 
     #[test]
+    fn copies_repeat_what_lies_before_them() {
+        for dist in 1..=40 {
+            for len in 3..=MAX_MATCH {
+                let mut buf: Vec<u8> = (0..dist + len + 32).map(|k| (k * 7) as u8).collect();
+                let mut want = buf[..dist + len].to_vec();
+                (dist..dist + len).for_each(|k| want[k] = want[k - dist]);
+                copy(&mut buf, dist, dist, len);
+                assert_eq!(buf[..dist + len], want, "{dist} {len}");
+            }
+        }
+    }
+
+    #[test]
     fn crafted_streams_give_the_same_results() {
         let mut s = 3u64;
-        let noise: Vec<u8> = (0..70_000).map(|_| rng(&mut s) as u8).collect();
+        let noise: Vec<u8> = (0..140_000).map(|_| rng(&mut s) as u8).collect();
         // Stored blocks, then a fixed block whose match reaches back exactly 32 KiB (distance code 29 with
-        // all 13 extra bits set), before the window moves, just as it moves (at 64 KiB) and after: restored
+        // all 13 extra bits set), before the window moves, just as it moves (at `SLIDE_AT`) and after: restored
         // the same both ways.
-        for n in [32_768, 65_533, 65_534, 65_535, 65_536, 65_537, 65_538, 70_000] {
+        for n in [32_768, 65_535, 65_536, 70_000].into_iter().chain(SLIDE_AT - 3..SLIDE_AT + 3).chain([140_000]) {
             let mut w = BitWriter::new();
             stored(&mut w, &noise[..n]);
             w.put(0b011, 3);
@@ -697,6 +726,33 @@ mod tests {
         w.put(0, 16);
         w.put(0xffff, 16);
         assert!(same(&w.finish(), 0).unwrap().data.is_empty());
+    }
+
+    #[test]
+    fn a_sink_keeps_the_buffer_small() {
+        // Matches until just before the window moves, then a stored block, which asks for the most room. The buffer
+        // starts at four times the input: some of these outgrow it once, some twice.
+        for n in (0..=WINDOW).step_by(1024) {
+            let mut w = BitWriter::new();
+            for last in [0, 1] {
+                w.put(last | 2, 3);
+                fixed(&mut w, 0);
+                for _ in 0..(SLIDE_AT - 2) / MAX_MATCH {
+                    fixed(&mut w, 285);
+                    code(&mut w, 0, 5);
+                }
+                fixed(&mut w, 256);
+                if last == 0 {
+                    stored(&mut w, &vec![0; n]);
+                }
+            }
+            let raw = w.finish();
+            let mut sink = |_: &[u8]| true;
+            let mut out = Out::new(&raw, usize::MAX, SLIDE_AT, Some(&mut sink));
+            run(&raw, &mut out).unwrap();
+            // It never shrinks, so this is the most it was.
+            assert!(out.buf.capacity() <= MOST_HELD, "{n} stored bytes: {}", out.buf.capacity());
+        }
     }
 
     #[test]

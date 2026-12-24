@@ -20,7 +20,7 @@
 //! written from bit 0 of its own buffer and spliced into the stream at the right bit; stored blocks depend
 //! on byte alignment, so they are written in that final pass.
 //!
-//! Memory per segment in flight: the match finder's tables (at most 640 KiB), the symbols of one block (at
+//! Memory per segment in flight: the match finder's tables (at most 320 KiB), the symbols of one block (at
 //! most 1.3 MB), for levels 8 to 12 the candidate matches and the parse arrays of one block (at most 8 MB),
 //! and the segment's output.
 //!
@@ -55,8 +55,8 @@
 
 use super::bits::BitWriter;
 use super::block::{
-    data_bits, fixed_bits, patch_distances, smallest, stored_bits, write_dynamic, write_fixed, write_stored, BlockType,
-    DynCode, Header,
+    data_bits, fixed_bits, greedy_header, patch_distances, patch_litlen, smallest, stored_bits, write_dynamic,
+    write_fixed, write_stored, BlockType, DynCode,
 };
 use super::huffman::lengths_into;
 use super::lz::{Hist, Sym};
@@ -71,18 +71,22 @@ pub const LEVELS: u8 = 12;
 /// Matches reach back at most this far: one less than Deflate allows, so that the table slot of the
 /// position being added never belongs to one still in reach.
 const MAX_DIST: usize = WINDOW - 1;
-/// An empty table entry: as a position it is always out of reach.
-const NIL: u32 = u32::MAX;
 
-/// How far back position `c`, read from a table, lies from `p`. An empty entry (`NIL`) gives `usize::MAX`, so
-/// the window test rejects it whatever the width of usize: on a 32-bit target (WebAssembly) `p - NIL` wraps
-/// round to `p + 1` and would pass for a match.
-#[inline(always)]
-fn back(p: usize, c: usize) -> usize {
-    if c == NIL as usize {
-        usize::MAX
-    } else {
-        p.wrapping_sub(c)
+/// Positions as the match finders' tables hold them, in 16 bits: `p - base + WINDOW`, with `base` moved on by
+/// `WINDOW` whenever that would no longer fit, and every table entry moved with it. A position that falls below 0
+/// stays there, and so does an empty entry: `MAX_DIST` is less than any position's distance from 0.
+#[derive(Default)]
+struct Base(usize);
+
+impl Base {
+    /// Position `p` (which only ever grows) as the `tables` hold it.
+    #[inline(always)]
+    fn at(&mut self, p: usize, tables: [&mut Vec<u16>; 3]) -> usize {
+        if p - self.0 >= WINDOW {
+            self.0 += WINDOW;
+            tables.into_iter().flatten().for_each(|e| *e = e.saturating_sub(WINDOW as u16));
+        }
+        p - self.0 + WINDOW
     }
 }
 
@@ -276,10 +280,9 @@ impl Out {
         }
     }
 
-    /// Writes the block of `syms` (counted in `h`, end-of-block included) for input `a..b` as the smallest
-    /// of dynamic, fixed and stored (see `block::smallest`).
-    fn block(&mut self, syms: &[Sym], h: &Hist, a: usize, b: usize, last: bool) {
-        let code = dynamic_code(h);
+    /// Writes the block of `syms` (counted in `h`, end-of-block included; `code` is their `dynamic_code`) for
+    /// input `a..b` as the smallest of dynamic, fixed and stored (see `block::smallest`).
+    fn block(&mut self, syms: &[Sym], h: &Hist, code: &DynCode, a: usize, b: usize, last: bool) {
         let dyn_bits = 3 + code.bits;
         let fix_bits = 3 + fixed_bits(h);
         let here = self.before + self.w.bit_len();
@@ -292,7 +295,7 @@ impl Out {
                 self.pieces.push(Piece::Stored(a, b));
             }
             BlockType::Fixed => write_fixed(&mut self.w, syms, last),
-            BlockType::Dynamic => write_dynamic(&mut self.w, syms, &code, last),
+            BlockType::Dynamic => write_dynamic(&mut self.w, syms, code, last),
         }
     }
 
@@ -343,54 +346,15 @@ impl Stream {
     }
 }
 
-/// `k` bits (at most 8) of `src` from bit `pos`.
-fn bits_at(src: &[u8], pos: u64, k: u32) -> u32 {
-    let i = (pos / 8) as usize;
-    let s = (pos % 8) as u32;
-    let mut v = (src[i] as u32) >> s;
-    if s + k > 8 {
-        v |= (src[i + 1] as u32) << (8 - s);
-    }
-    v & ((1u32 << k) - 1)
-}
-
 /// Appends the first `nbits` bits of `src` to `w`.
 fn splice(w: &mut BitWriter, src: &[u8], nbits: u64) {
-    let mut done = 0u64;
-    let r = (w.bit_len() % 8) as u32;
-    if r != 0 {
-        // Complete the writer's partial byte.
-        let k = (8 - r as u64).min(nbits) as u32;
-        w.put(bits_at(src, 0, k), k);
-        done = k as u64;
-    }
-    if done == nbits {
-        return;
-    }
-    // The writer is on a byte boundary (nothing pending), so whole bytes go straight to its buffer, shifted
-    // by the bits already taken.
-    let whole = ((nbits - done) / 8) as usize;
-    let s = done as u32;
-    if s == 0 {
-        w.out.extend_from_slice(&src[..whole]);
-    } else {
-        w.out.reserve(whole);
-        let mut j = 0;
-        while j + 8 < src.len() && j + 8 <= whole {
-            let v = u64::from_le_bytes(src[j..j + 8].try_into().unwrap());
-            let o = (v >> s) | ((src[j + 8] as u64) << (64 - s));
-            w.out.extend_from_slice(&o.to_le_bytes());
-            j += 8;
-        }
-        while j < whole {
-            let hi = src.get(j + 1).map_or(0, |&x| x << (8 - s));
-            w.out.push((src[j] >> s) | hi);
-            j += 1;
-        }
-    }
-    let tail = ((nbits - done) % 8) as u32;
+    let (whole, rest) = src.split_at((nbits / 8) as usize);
+    let (words, bytes) = whole.as_chunks::<4>();
+    words.iter().for_each(|x| w.put(u32::from_le_bytes(*x), 32));
+    bytes.iter().for_each(|&x| w.put(x as u32, 8));
+    let tail = (nbits % 8) as u32;
     if tail > 0 {
-        w.put(bits_at(src, done + whole as u64 * 8, tail), tail);
+        w.put(rest[0] as u32 & ((1 << tail) - 1), tail);
     }
 }
 
@@ -402,85 +366,11 @@ fn dynamic_code(h: &Hist) -> DynCode {
     let mut d = vec![0u8; DIST_SYMS];
     lengths_into(&h.ll, 15, &mut ll);
     lengths_into(&h.d, 15, &mut d);
-    // A code with one symbol (end-of-block alone) is incomplete: give it a partner.
-    if ll.iter().filter(|&&l| l != 0).count() == 1 {
-        let other = if ll[0] == 0 { 0 } else { 1 };
-        ll[other] = 1;
-    }
+    patch_litlen(&mut ll);
     patch_distances(&mut d);
-    let header = header(&ll, &d);
+    let header = greedy_header(&ll, &d);
     let bits = header.bits + data_bits(h, &ll, &d);
     DynCode { ll, d, header, bits }
-}
-
-fn token_extra(sym: u8) -> u64 {
-    match sym {
-        16 => 2,
-        17 => 3,
-        18 => 7,
-        _ => 0,
-    }
-}
-
-/// The header of a dynamic block: the code lengths as runs (16 repeats the previous length 3 to 6 times,
-/// 17 and 18 give 3 to 10 and 11 to 138 zeros), and the code-length code for those tokens.
-fn header(ll: &[u8], d: &[u8]) -> Header {
-    let hlit = ll.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1).max(257);
-    let hdist = d.iter().rposition(|&l| l != 0).map_or(0, |p| p + 1).max(1);
-    let mut all = [0u8; LITLEN_SYMS + DIST_SYMS];
-    all[..hlit].copy_from_slice(&ll[..hlit]);
-    all[hlit..hlit + hdist].copy_from_slice(&d[..hdist]);
-    let seq = &all[..hlit + hdist];
-    let mut tokens: Vec<(u8, u8)> = Vec::with_capacity(seq.len());
-    let mut i = 0;
-    while i < seq.len() {
-        let v = seq[i];
-        let mut run = 1;
-        while i + run < seq.len() && seq[i + run] == v {
-            run += 1;
-        }
-        i += run;
-        if v == 0 {
-            while run >= 11 {
-                let k = run.min(138);
-                tokens.push((18, (k - 11) as u8));
-                run -= k;
-            }
-            if run >= 3 {
-                tokens.push((17, (run - 3) as u8));
-                run = 0;
-            }
-        } else {
-            tokens.push((v, 0));
-            run -= 1;
-            while run >= 3 {
-                let k = run.min(6);
-                tokens.push((16, (k - 3) as u8));
-                run -= k;
-            }
-        }
-        for _ in 0..run {
-            tokens.push((v, 0));
-        }
-    }
-    let mut f = [0u32; 19];
-    for &(s, _) in &tokens {
-        f[s as usize] += 1;
-    }
-    let mut cl = [0u8; 19];
-    lengths_into(&f, 7, &mut cl);
-    // The code-length code must be complete too.
-    if cl.iter().filter(|&&x| x != 0).count() == 1 {
-        if let Some(&other) = CL_ORDER.iter().find(|&&s| cl[s] == 0) {
-            cl[other] = 1;
-        }
-    }
-    let hclen = CL_ORDER.iter().rposition(|&s| cl[s] != 0).map_or(0, |p| p + 1).max(4);
-    let mut bits = 14 + 3 * hclen as u64;
-    for &(s, _) in &tokens {
-        bits += cl[s as usize] as u64 + token_extra(s);
-    }
-    Header { hlit, hdist, hclen, cl, tokens, bits }
 }
 
 fn zero_hist() -> Hist {
@@ -604,8 +494,8 @@ struct Seg<'a> {
 }
 
 impl Seg<'_> {
-    fn block(&mut self, syms: &[Sym], h: &Hist, a: usize, b: usize, last: bool) {
-        self.out.block(syms, h, self.base + a, self.base + b, last);
+    fn block(&mut self, syms: &[Sym], h: &Hist, code: &DynCode, a: usize, b: usize, last: bool) {
+        self.out.block(syms, h, code, self.base + a, self.base + b, last);
     }
 }
 
@@ -687,12 +577,13 @@ fn floor_log2(x: usize) -> i32 {
 // ---------------------------------------------------------------- hash chains (levels 1 to 7)
 
 struct Chains {
-    head4: Vec<u32>,
+    base: Base,
+    head4: Vec<u16>,
     shift4: u32,
-    head3: Vec<u32>,
+    head3: Vec<u16>,
     shift3: u32,
     /// The previous position with the same 4-byte hash, per window slot.
-    prev: Vec<u32>,
+    prev: Vec<u16>,
     wmask: usize,
     short: bool,
 }
@@ -704,11 +595,12 @@ impl Chains {
         let b3 = if short { table_bits(len, lv.hash3_bits) } else { 1 };
         let w = window_slots(len);
         Chains {
-            head4: vec![NIL; 1 << b4],
+            base: Base::default(),
+            head4: vec![0; 1 << b4],
             shift4: 32 - b4,
-            head3: vec![NIL; 1 << b3],
+            head3: vec![0; 1 << b3],
             shift3: 32 - b3,
-            prev: vec![NIL; w],
+            prev: vec![0; w],
             wmask: w - 1,
             short,
         }
@@ -718,12 +610,13 @@ impl Chains {
     #[inline(always)]
     fn insert(&mut self, buf: &[u8], p: usize) {
         let x = load4(buf, p);
+        let at = self.base.at(p, [&mut self.head4, &mut self.head3, &mut self.prev]);
         if self.short {
-            self.head3[hash3(x, self.shift3)] = p as u32;
+            self.head3[hash3(x, self.shift3)] = at as u16;
         }
         let h = hash4(x, self.shift4);
-        self.prev[p & self.wmask] = self.head4[h];
-        self.head4[h] = p as u32;
+        self.prev[at & self.wmask] = self.head4[h];
+        self.head4[h] = at as u16;
     }
 
     /// Adds position `p` and returns the longest match there longer than `best`, with its distance (or
@@ -732,53 +625,53 @@ impl Chains {
     #[inline(always)]
     fn find(&mut self, buf: &[u8], p: usize, max: usize, nice: usize, depth: u32, best: usize) -> (usize, usize) {
         let x = load4(buf, p);
+        let at = self.base.at(p, [&mut self.head4, &mut self.head3, &mut self.prev]);
         let mut best = best;
         let mut dist = 0;
         if self.short {
             let h = hash3(x, self.shift3);
-            let c = self.head3[h] as usize;
-            self.head3[h] = p as u32;
-            let d = back(p, c);
-            if best < 3 && d.wrapping_sub(1) < MAX_DIST && (load4(buf, c) ^ x) << 8 == 0 {
+            let d = at - self.head3[h] as usize;
+            self.head3[h] = at as u16;
+            if best < 3 && d <= MAX_DIST && (load4(buf, p - d) ^ x) << 8 == 0 {
                 best = 3;
                 dist = d;
             }
         }
         let h = hash4(x, self.shift4);
-        let mut c = self.head4[h] as usize;
-        self.head4[h] = p as u32;
-        self.prev[p & self.wmask] = c as u32;
+        let mut c = self.head4[h];
+        self.head4[h] = at as u16;
+        self.prev[at & self.wmask] = c;
         let nice = nice.min(max);
         if best >= nice {
             return (best, dist);
         }
         let mut left = depth;
+        // A longer match must agree on the four bytes ending at `best` (when that is at least 4) and on the first
+        // four.
+        let ends = |best: usize| (best.max(3) - 3, load4(buf, p + best.max(3) - 3));
+        let (mut tail, mut want) = ends(best);
         loop {
-            let d = back(p, c);
-            if d.wrapping_sub(1) >= MAX_DIST {
+            let d = at - c as usize;
+            if d > MAX_DIST {
                 break;
             }
-            // A longer match must agree on the four bytes ending at `best` and on the first four.
-            let maybe = if best >= 4 {
-                load4(buf, c + best - 3) == load4(buf, p + best - 3) && load4(buf, c) == x
-            } else {
-                load4(buf, c) == x
-            };
-            if maybe {
-                let len = 4 + common(buf, c + 4, p + 4, max - 4);
+            let m = p - d;
+            if load4(buf, m + tail) == want && load4(buf, m) == x {
+                let len = 4 + common(buf, m + 4, p + 4, max - 4);
                 if len > best {
                     best = len;
                     dist = d;
                     if len >= nice {
                         break;
                     }
+                    (tail, want) = ends(best);
                 }
             }
             left -= 1;
             if left == 0 {
                 break;
             }
-            c = self.prev[c & self.wmask] as usize;
+            c = self.prev[c as usize & self.wmask];
         }
         (best, dist)
     }
@@ -855,7 +748,7 @@ impl<'a> Blocks<'a> {
         // (Never at the end of the segment, which would leave an empty last block.)
         if p - self.start >= self.max_block && p < seg.buf.len() {
             take_into(&mut self.seen, &mut self.now);
-            seg.block(&self.syms, &self.seen, self.start, p, false);
+            seg.block(&self.syms, &self.seen, &dynamic_code(&self.seen), self.start, p, false);
             self.syms.clear();
             self.seen = Hist::empty();
             self.split = Split::new();
@@ -865,7 +758,8 @@ impl<'a> Blocks<'a> {
             && self.split.changed(self.mark - self.start, self.lv)
         {
             // The block ends where the batch began; the batch starts the next one.
-            seg.block(&self.syms[..self.mark_sym], &self.seen, self.start, self.mark, false);
+            let code = dynamic_code(&self.seen);
+            seg.block(&self.syms[..self.mark_sym], &self.seen, &code, self.start, self.mark, false);
             self.syms.drain(..self.mark_sym);
             self.seen = std::mem::replace(&mut self.now, zero_hist());
             self.seen.ll[END_OF_BLOCK] = 1;
@@ -883,7 +777,7 @@ impl<'a> Blocks<'a> {
         let end = seg.buf.len();
         if self.start < end || seg.last {
             take_into(&mut self.seen, &mut self.now);
-            seg.block(&self.syms, &self.seen, self.start, end, seg.last);
+            seg.block(&self.syms, &self.seen, &dynamic_code(&self.seen), self.start, end, seg.last);
         }
     }
 }
@@ -959,12 +853,13 @@ fn hashed(seg: &mut Seg, lv: &Level) {
 // ---------------------------------------------------------------- binary trees (levels 8 to 12)
 
 struct Tree {
-    head4: Vec<u32>,
+    base: Base,
+    head4: Vec<u16>,
     shift4: u32,
-    head3: Vec<u32>,
+    head3: Vec<u16>,
     shift3: u32,
     /// Per window slot: the roots of the subtrees with smaller and with larger text.
-    son: Vec<u32>,
+    son: Vec<u16>,
     wmask: usize,
     /// `Level::max_cands`.
     max_cands: usize,
@@ -976,11 +871,12 @@ impl Tree {
         let b3 = table_bits(len, lv.hash3_bits);
         let w = window_slots(len);
         Tree {
-            head4: vec![NIL; 1 << b4],
+            base: Base::default(),
+            head4: vec![0; 1 << b4],
             shift4: 32 - b4,
-            head3: vec![NIL; 1 << b3],
+            head3: vec![0; 1 << b3],
             shift3: 32 - b3,
-            son: vec![NIL; 2 * w],
+            son: vec![0; 2 * w],
             wmask: w - 1,
             max_cands: lv.max_cands,
         }
@@ -1000,43 +896,45 @@ impl Tree {
         out: &mut Vec<(u16, u16)>,
     ) -> usize {
         let x = load4(buf, p);
+        let at = self.base.at(p, [&mut self.head4, &mut self.head3, &mut self.son]);
         let first = out.len();
         let mut best = 2;
         let h3 = hash3(x, self.shift3);
         let c3 = self.head3[h3] as usize;
-        self.head3[h3] = p as u32;
+        self.head3[h3] = at as u16;
         if RECORD {
-            let d = back(p, c3);
-            if d.wrapping_sub(1) < MAX_DIST && (load4(buf, c3) ^ x) << 8 == 0 {
+            let d = at - c3;
+            if d <= MAX_DIST && (load4(buf, p - d) ^ x) << 8 == 0 {
                 out.push((3, d as u16));
                 best = 3;
             }
         }
         let h4 = hash4(x, self.shift4);
-        let mut c = self.head4[h4] as usize;
-        self.head4[h4] = p as u32;
+        let mut c = self.head4[h4];
+        self.head4[h4] = at as u16;
         let nice = nice.min(max);
         // Comparisons go no further than needed: the tree only asks whether a match reaches `nice`, the
         // recorded matches want their full length.
         let reach = if RECORD { max } else { nice };
         let m = self.wmask;
         // Where the next node with smaller (larger) text than `p` attaches, and how much of `p` it shares.
-        let mut lt = 2 * (p & m);
+        let mut lt = 2 * (at & m);
         let mut gt = lt + 1;
         let (mut lt_len, mut gt_len) = (0usize, 0usize);
         let mut left = depth;
         loop {
-            let d = back(p, c);
-            if d.wrapping_sub(1) >= MAX_DIST || left == 0 {
-                self.son[lt] = NIL;
-                self.son[gt] = NIL;
+            let d = at - c as usize;
+            if d > MAX_DIST || left == 0 {
+                self.son[lt] = 0;
+                self.son[gt] = 0;
                 break;
             }
             left -= 1;
-            let pair = 2 * (c & m);
+            let pair = 2 * (c as usize & m);
+            let q = p - d;
             let mut len = lt_len.min(gt_len);
-            if buf[c + len] == buf[p + len] {
-                len += 1 + common(buf, c + len + 1, p + len + 1, reach - len - 1);
+            if buf[q + len] == buf[p + len] {
+                len += 1 + common(buf, q + len + 1, p + len + 1, reach - len - 1);
                 if RECORD && len > best {
                     best = len;
                     if out.len() - first < self.max_cands {
@@ -1052,15 +950,15 @@ impl Tree {
                     break;
                 }
             }
-            if buf[c + len] < buf[p + len] {
-                self.son[lt] = c as u32;
+            if buf[q + len] < buf[p + len] {
+                self.son[lt] = c;
                 lt = pair + 1;
-                c = self.son[lt] as usize;
+                c = self.son[lt];
                 lt_len = len;
             } else {
-                self.son[gt] = c as u32;
+                self.son[gt] = c;
                 gt = pair;
-                c = self.son[gt] as usize;
+                c = self.son[gt];
                 gt_len = len;
             }
         }
@@ -1073,14 +971,21 @@ impl Tree {
 }
 
 /// Bit costs (in sixteenths of a bit) of literals, of lengths (symbol and extra bits) and of distance
-/// codes (symbol and extra bits).
+/// codes (symbol and extra bits), each as a `step`.
 struct Costs {
-    lit: [u32; 256],
-    len: [u32; MAX_MATCH + 1],
-    dist: [u32; DIST_SYMS],
+    lit: [u64; 256],
+    len: [u64; MAX_MATCH + 1],
+    dist: [u64; DIST_SYMS],
 }
 
 const BIT: u32 = 16;
+
+/// A step of the parse in one word: its cost in the top half, then its length (1 for a literal) and its distance
+/// (0 for a literal), 16 bits each. Costs add up, and the smallest word is the cheapest step, the shortest of
+/// equally cheap ones.
+const fn step(cost: u32, len: usize, dist: usize) -> u64 {
+    (cost as u64) << 32 | (len << 16 | dist) as u64
+}
 
 impl Costs {
     /// Costs from the code lengths a histogram would get; a symbol it doesn't have costs `lv.unused` (11 bits a
@@ -1094,14 +999,14 @@ impl Costs {
         let or = |l: u8, none: u32| if l == 0 { none } else { l as u32 };
         let mut c = Costs { lit: [0; 256], len: [0; MAX_MATCH + 1], dist: [0; DIST_SYMS] };
         for i in 0..256 {
-            c.lit[i] = or(ll[i], lit_nostat) * BIT;
+            c.lit[i] = step(or(ll[i], lit_nostat) * BIT, 1, 0);
         }
         for l in MIN_MATCH..=MAX_MATCH {
             let s = LEN_CODE[l] as usize;
-            c.len[l] = (or(ll[257 + s], len_nostat) + LEN_EXTRA[s] as u32) * BIT;
+            c.len[l] = step((or(ll[257 + s], len_nostat) + LEN_EXTRA[s] as u32) * BIT, l, 0);
         }
         for k in 0..DIST_SYMS {
-            c.dist[k] = (or(d[k], dist_nostat) + DIST_EXTRA[k] as u32) * BIT;
+            c.dist[k] = step((or(d[k], dist_nostat) + DIST_EXTRA[k] as u32) * BIT, 0, 0);
         }
         c
     }
@@ -1110,9 +1015,11 @@ impl Costs {
 /// Working arrays of the parse.
 #[derive(Default)]
 struct Parse {
-    cost: Vec<u32>,
-    choice: Vec<(u16, u16)>,
+    /// For each position the cheapest step from it, with the cost of the whole path from there to the end.
+    steps: Vec<u64>,
     syms: Vec<Sym>,
+    /// The symbols of the pass before.
+    before: Vec<Sym>,
     prev: Option<Hist>,
 }
 
@@ -1129,81 +1036,63 @@ fn parse(
     nice: usize,
     o: &mut Parse,
 ) -> Hist {
-    let n = b - a;
-    o.cost.clear();
-    o.cost.resize(n + 1, 0);
-    o.choice.clear();
-    o.choice.resize(n, (1, 0));
-    let mut k = cands.len();
+    const COST: u64 = u64::MAX << 32;
+    let text = &buf[a..b];
+    let n = text.len();
+    // From the end on, nothing is left to pay. (After it `MAX_MATCH` steps, never read, so that every position has as
+    // many ahead.)
+    o.steps.resize(n + 1 + MAX_MATCH, 0);
+    o.steps[n] = 0;
+    let mut cands = cands;
     // The cost from the position after this one (kept at hand rather than read back).
     let mut next = 0;
     // From the end back: the cheapest way to finish from each position (among equals the shortest step).
-    for i in (0..n).rev() {
-        let cnt = counts[i] as usize;
-        k -= cnt;
-        let mut best = next + c.lit[buf[a + i] as usize];
-        let mut pick = (1u16, 0u16);
-        let room = (n - i).min(MAX_MATCH);
-        if cnt > 0 && room >= MIN_MATCH {
+    for (i, (&x, &cnt)) in text.iter().zip(counts).enumerate().rev() {
+        let mut best = next + c.lit[x as usize];
+        let ahead: &mut [u64; MAX_MATCH + 1] = o.steps[i..].first_chunk_mut().unwrap();
+        if cnt > 0 {
+            let (before, here) = cands.split_at(cands.len() - cnt as usize);
+            cands = before;
             // Each length uses the closest candidate that reaches it.
+            let room = (n - i).min(MAX_MATCH);
             let mut l = MIN_MATCH;
-            let ahead = &o.cost[i..=i + room];
-            for &(ml, md) in &cands[k..k + cnt] {
+            for &(ml, md) in here {
                 let top = (ml as usize).min(room);
                 if top < l {
                     break;
                 }
-                let dc = c.dist[dist_code(md as usize)];
+                let dist = c.dist[dist_code(md as usize)] + md as u64;
                 // Past `nice` only the full length: the positions it covers were not searched, so stopping
                 // short of its end could only continue with literals.
                 let upto = top.min(nice.max(l));
-                let mut bl = 0;
-                for (j, (&lc, &rest)) in c.len[l..=upto].iter().zip(&ahead[l..=upto]).enumerate() {
-                    let x = lc + dc + rest;
-                    if x < best {
-                        best = x;
-                        bl = l + j;
-                    }
+                for l in l..upto + 1 {
+                    best = best.min((ahead[l] & COST) + c.len[l] + dist);
                 }
                 if top > upto {
-                    let x = c.len[top] + dc + ahead[top];
-                    if x < best {
-                        best = x;
-                        bl = top;
-                    }
-                }
-                if bl != 0 {
-                    pick = (bl as u16, md);
+                    best = best.min((ahead[top] & COST) + c.len[top] + dist);
                 }
                 l = top + 1;
             }
         }
-        o.cost[i] = best;
-        o.choice[i] = pick;
-        next = best;
+        ahead[0] = best;
+        next = best & COST;
     }
     o.syms.clear();
     let mut h = Hist::empty();
     let mut i = 0;
     while i < n {
-        let (l, d) = o.choice[i];
+        let (l, d) = (o.steps[i] as u32 as usize >> 16, o.steps[i] as u16 as usize);
         if d == 0 {
-            let x = buf[a + i];
+            let x = text[i];
             o.syms.push(Sym::lit(x));
             h.ll[x as usize] += 1;
-            i += 1;
         } else {
-            o.syms.push(Sym::mat(l as usize, d as usize));
-            count_match(&mut h, l as usize, d as usize);
-            i += l as usize;
+            o.syms.push(Sym::mat(l, d));
+            count_match(&mut h, l, d);
         }
+        i += l;
     }
     h
-}
-
-/// Size in bits of a block with these counts (the cheaper of dynamic and fixed).
-fn block_bits(h: &Hist) -> u64 {
-    dynamic_code(h).bits.min(fixed_bits(h))
 }
 
 /// Parses `buf[a..b]` (passes as the level says) and writes it.
@@ -1228,24 +1117,18 @@ fn optimal_block(
         None => Costs::of(greedy, lv),
     };
     let mut h = parse(buf, a, b, counts, cands, &first, nice, o);
-    if passes > 1 {
-        let mut bits = block_bits(&h);
-        let mut syms = std::mem::take(&mut o.syms);
-        for _ in 1..passes {
-            let h2 = parse(buf, a, b, counts, cands, &Costs::of(&h, lv), nice, o);
-            let bits2 = block_bits(&h2);
-            if bits2 >= bits {
-                break;
-            }
-            bits = bits2;
-            h = h2;
-            std::mem::swap(&mut syms, &mut o.syms);
+    let mut code = dynamic_code(&h);
+    for _ in 1..passes {
+        std::mem::swap(&mut o.syms, &mut o.before);
+        let h2 = parse(buf, a, b, counts, cands, &Costs::of(&h, lv), nice, o);
+        let code2 = dynamic_code(&h2);
+        if code2.bits.min(fixed_bits(&h2)) >= code.bits.min(fixed_bits(&h)) {
+            std::mem::swap(&mut o.syms, &mut o.before);
+            break;
         }
-        seg.block(&syms, &h, a, b, last);
-        o.syms = syms;
-    } else {
-        seg.block(&o.syms, &h, a, b, last);
+        (h, code) = (h2, code2);
     }
+    seg.block(&o.syms, &h, &code, a, b, last);
     o.prev = Some(h);
 }
 
@@ -1522,13 +1405,15 @@ mod tests {
     #[test]
     fn every_size_round_trips() {
         let d = mixed(70_001, 21);
-        // Every size in an optimised build; a stride keeps debug builds quick.
+        // In an optimised build every size up to 4,096, then one in 13 (13 shares no factor with a word or a block, so
+        // every remainder comes up); a stride keeps debug builds quick.
         let stride = if cfg!(debug_assertions) { 997 } else { 1 };
         let pool = Pool::new(4);
         // A fast level and the first optimal one (the most involved block handling).
         for level in [1, 8] {
             par::map(Some(&pool), 16, None, |c| {
-                for n in (c * stride..=70_000).step_by(16 * stride) {
+                let few = (c * stride..=4096).step_by(16 * stride);
+                for n in few.chain((4097 + 13 * c * stride..=70_000).step_by(16 * 13 * stride)) {
                     round_trip(&d[..n], level, None);
                 }
             });
@@ -1551,6 +1436,16 @@ mod tests {
             for level in [2, 8] {
                 round_trip(&d[..n], level, None);
             }
+        }
+    }
+
+    #[test]
+    fn the_farthest_matches_are_found_all_through_a_segment() {
+        // The same random bytes again and again, as far apart as a match reaches: only the first copy costs much.
+        let d = random(MAX_DIST, 17).repeat(20);
+        for level in 1..=LEVELS {
+            let z = round_trip(&d, level, None);
+            assert!(z.len() < MAX_DIST + 5000, "level {level}: {}", z.len());
         }
     }
 
@@ -1621,7 +1516,7 @@ mod tests {
             }
             splice(&mut a, &src, nbits);
             for i in 0..nbits {
-                b.put(bits_at(&src, i, 1), 1);
+                b.put(src[i as usize / 8] as u32 >> (i % 8) & 1, 1);
             }
             assert_eq!(a.bit_len(), b.bit_len());
             assert_eq!(a.finish(), b.finish());

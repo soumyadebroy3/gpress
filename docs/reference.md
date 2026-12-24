@@ -56,8 +56,8 @@ largest tables, peaked at 147 MiB, against 20.5 MiB with the defaults). A decode
 history: its zlib stream is made again from there, with one copy of the part only for PNG or TIFF predictor rows
 or a JPEG, and up to three while a Type 1 font is closed again (each at most `max_decoded` and 2 GiB). Compress
 holds the input and its archive. Its encoder holds the
-same history and tables and no copy of the file: a stream is inflated again as it is coded, a Deflate block at
-a time (a Type 1 font whole; for PNG predictor rows also their row types, a byte a row, and about 64 KiB of
+same history and tables and no copy of the file: a stream is inflated again as it is coded, at most about 160
+KiB at a time (a Type 1 font whole; for PNG predictor rows also their row types, a byte a row, and about 64 KiB of
 rows, or one row if longer). The planner keeps no decoded Flate data, only each stream's zlib settings and
 Lepton data, a fax stream's image and an encrypted stream's decrypted bytes. Every pack ends with a restore
 check, which is an expand as above: after the encoder with one thread, beside it with two (two histories and
@@ -369,6 +369,7 @@ budget. The engine's levels 0 to 19 (effort 0) are the fast encoder:
 | `flate_split_step_div` | 160 | 1 | 640 | The distance between candidate boundaries: the segment's symbols divided by this ... |
 | `flate_split_step_min` | 32 | 1 | 65,536 | ... and at least this many. |
 | `flate_split_span` | 96 | 1 | 192 | The most candidates one block may span. |
+| `flate_split_skip_margin` | 128 | 0 | 1,073,741,824 | How many bits too high the lowest estimate of a block may be: a block that can't win by it is not priced (the highest value: every block that could still win is priced). |
 | `flate_split_stored_extra_bits` | 40 | 0 | 4,096 | The bits an uncompressed block is priced at over 8 a byte. |
 | `flate_split_tune_reach` | 1 | 0 | 2 | How far each chosen boundary is fine-tuned, in candidate distances either side (0: not at all). |
 | `flate_split_tune_div` | 8 | 1 | 16 | The steps of that tuning: the candidate distance divided by this. |

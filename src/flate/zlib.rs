@@ -1,20 +1,9 @@
 //! The zlib wrapper (RFC 1950) that PDF's FlateDecode uses around Deflate data.
 
-use super::inflate::{inflate, inflate_len, inflate_pieces, InflateError};
+use super::inflate::{inflate, inflate_pieces, InflateError};
 
 pub fn adler32(data: &[u8]) -> u32 {
-    const MOD: u32 = 65521;
-    const NMAX: usize = 5552;
-    let (mut a, mut b) = (1u32, 0u32);
-    for chunk in data.chunks(NMAX) {
-        for &x in chunk {
-            a += x as u32;
-            b += a;
-        }
-        a %= MOD;
-        b %= MOD;
-    }
-    (b << 16) | a
+    adler32_more(1, data)
 }
 
 /// Wraps raw Deflate data: header 78 DA (32K window, "maximum compression") and the Adler-32 of `original`.
@@ -53,13 +42,10 @@ pub fn unwrap(input: &[u8], limit: usize) -> Result<Unwrapped, ZlibError> {
     Ok(Unwrapped { trailing: input.len() - end, data: inf.data })
 }
 
-/// The length of the data `unwrap` gives, with the same checks and the same errors, but at most 160 KiB of
-/// the data held at any time (see `inflate_len`).
+/// The length of the data `unwrap` gives, with the same checks and the same errors, but at most about
+/// 160 KiB of the data held at any time (see `inflate_pieces`).
 pub fn unwrapped_len(input: &[u8], limit: usize) -> Result<usize, ZlibError> {
-    header(input)?;
-    let (len, adler, consumed) = inflate_len(&input[2..], limit).map_err(ZlibError::Inflate)?;
-    checksum_at(input, 2 + consumed, adler)?;
-    Ok(len)
+    Ok(unwrap_pieces(input, limit, |_| true)?.map_or(0, |(len, _)| len))
 }
 
 /// The two header bytes: Deflate, a window zlib accepts, the header check, no preset dictionary.
@@ -99,12 +85,25 @@ fn checksum_at(input: &[u8], end: usize, adler: u32) -> Result<usize, ZlibError>
 /// stream handed over in pieces is worked out as they come; `adler32(d) == adler32_more(1, d)`.
 pub fn adler32_more(adler: u32, data: &[u8]) -> u32 {
     const MOD: u32 = 65521;
-    // As in `adler32`: the sums are reduced every 5552 bytes, the most they take without overflowing from
-    // any start below 2^16.
+    // The sums are reduced every 5552 bytes, the most they take without overflowing from any start below 2^16.
     const NMAX: usize = 5552;
     let (mut a, mut b) = (adler & 0xffff, adler >> 16);
     for chunk in data.chunks(NMAX) {
-        for &x in chunk {
+        // Four bytes at a time, each place with sums of its own (which the compiler turns into vectors).
+        let (blocks, rest) = chunk.as_chunks::<4>();
+        let (mut sa, mut sb) = ([0u32; 4], [0u32; 4]);
+        for x in blocks {
+            for k in 0..4 {
+                sb[k] += sa[k];
+                sa[k] += x[k] as u32;
+            }
+        }
+        b += a * (4 * blocks.len() as u32);
+        for k in 0..4 {
+            a += sa[k];
+            b += 4 * sb[k] + (4 - k as u32) * sa[k];
+        }
+        for &x in rest {
             a += x as u32;
             b += a;
         }
