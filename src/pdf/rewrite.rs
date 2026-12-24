@@ -874,7 +874,7 @@ fn samples<'a>(
     rules: &RewriteRules,
 ) -> Option<(images::Geometry, Cow<'a, [u8]>)> {
     let g = images::geometry(&s.dict, resolve)?;
-    let (row, bpp) = (g.row(), g.bpp());
+    let row = g.row();
     // Without a predictor the samples are the decoded data itself: it is not copied.
     let px: Cow<[u8]> = match carried {
         None => Cow::Borrowed(data),
@@ -886,13 +886,12 @@ fn samples<'a>(
             if (pc, pb, pcol) != (g.colors, g.bpc, g.columns) {
                 return None; // predictor geometry differs from the image's: leave it
             }
-            if pred >= 10 {
-                images::png_unfilter(data, row, bpp)?
-            } else if pred == 2 && g.bpc == 8 {
-                images::tiff_unfilter(data, row, bpp)
-            } else {
+            // PNG rows must be whole, a type byte each; whole rows of samples are checked below.
+            if !(pred >= 10 && data.len().is_multiple_of(row + 1) || pred == 2) {
                 return None;
             }
+            let st = Stage { name: b"FlateDecode".to_vec(), parms: Some(p.clone()) };
+            super::filters::unpredict(&st, data).ok()?
         }),
     };
     if px.is_empty() || !px.len().is_multiple_of(row) || px.len() < rules.size(R::min_predictor_image) {

@@ -125,11 +125,13 @@ fn memory_follows_the_file_not_every_encode() {
             // Without the store (0) and with the default one, whose 2 MiB hold every encode of these files.
             for store_budget in [0, Options::default().store_budget] {
                 let opt = Options { threads, store_budget, ..Options::effort(effort) };
+                // The highest of three runs: the threads do not always work at the same time.
                 let peak = |pdf: &[u8]| {
-                    peak_during(|| {
+                    let run = || {
                         let r = optimize(pdf, &opt);
                         assert!(matches!(r.outcome, Outcome::Smaller(_)), "{:?}", r.outcome);
-                    })
+                    };
+                    (0..3).map(|_| peak_during(run)).max().unwrap()
                 };
                 let (p_few, p_many) = (peak(&few), peak(&many));
                 // Each image is held a few times: parsed, written, in the output and read back for the check

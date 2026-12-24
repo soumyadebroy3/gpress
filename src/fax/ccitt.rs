@@ -121,6 +121,28 @@ pub fn row_changes(px: &[u8], out: &mut Vec<u32>) {
     }
 }
 
+/// `row_changes` of the first `w` pixels of `row`, stored eight to a byte with the first in the high bit (1 is
+/// black).
+pub fn packed_row_changes(row: &[u8], w: usize, out: &mut Vec<u32>) {
+    out.clear();
+    let mut last = 0;
+    for (x, p) in (0u32..).step_by(64).zip(row.chunks(8)) {
+        let mut word = [0; 8];
+        word[..p.len()].copy_from_slice(p);
+        let word = u64::from_be_bytes(word);
+        // 1 at each pixel that is not the colour of the one before it.
+        let mut change = word ^ (word >> 1 | last << 63);
+        last = word & 1;
+        while change != 0 {
+            let at = change.leading_zeros();
+            out.push(x + at);
+            change ^= 1 << (63 - at);
+        }
+    }
+    // The bits that fill the last byte are no pixels.
+    out.truncate(out.partition_point(|&x| (x as usize) < w));
+}
+
 /// What comes before a row, or one code after the last row: zero fill bits, then an EOL code or not, then for
 /// 2-D Group 3 the tag bit (1: the row that follows is coded one-dimensionally).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -975,6 +997,30 @@ mod tests {
         assert_eq!(img.work(), 4 + 1000 + 4 + 1000);
         assert_eq!(row_work(100, true), 1);
         assert_eq!(row_work(131072, true), 513);
+    }
+
+    #[test]
+    fn packed_rows_have_the_changes_of_their_pixels() {
+        let mut s = 21;
+        let (mut want, mut got) = (Vec::new(), Vec::new());
+        for w in 1..=300usize {
+            for skew in [1u64, 2, 9, 200] {
+                // Bytes of all 0s or 1s among mixed ones; the bits that fill the last byte are set or not too.
+                let row: Vec<u8> = (0..w.div_ceil(8))
+                    .map(|_| {
+                        if rng(&mut s).is_multiple_of(skew) {
+                            rng(&mut s) as u8
+                        } else {
+                            0u8.wrapping_sub((rng(&mut s) & 1) as u8)
+                        }
+                    })
+                    .collect();
+                let px: Vec<u8> = (0..w).map(|x| row[x / 8] >> (7 - x % 8) & 1).collect();
+                row_changes(&px, &mut want);
+                packed_row_changes(&row, w, &mut got);
+                assert_eq!(got, want, "{w} pixels of {row:?}");
+            }
+        }
     }
 
     #[test]

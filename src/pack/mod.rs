@@ -23,6 +23,7 @@ use crate::cm::model::{Geom, Kind, Model};
 use crate::cm::{Coder, Decoder, Encoder};
 use crate::flate::{zlib, zlibexact};
 use crate::par;
+use crate::pdf::images::{residuals, unfilter_row};
 use crate::pdf::object::{Dict, Obj};
 use crate::pdf::parse::Lexer;
 use crate::Feature;
@@ -465,56 +466,13 @@ fn looks_like_content(s: &[u8], r: &ArchiveRules) -> bool {
 
 // ---------------------------------------------------------------- PNG predictor rows
 
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let p = a as i16 + b as i16 - c as i16;
-    let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
-    } else {
-        c
-    }
-}
-
-/// Undoes PNG filter type `ft` (0 to 4) on one row in place: `cur` holds the filtered bytes and becomes the
-/// pixels; `prev` is the row above (pixels), None for the first row.
-#[inline]
-fn unfilter_row(ft: u8, cur: &mut [u8], prev: Option<&[u8]>, bpp: usize) {
-    for i in 0..cur.len() {
-        let a = if i >= bpp { cur[i - bpp] } else { 0 };
-        let b = prev.map_or(0, |p| p[i]);
-        let c = if i >= bpp { prev.map_or(0, |p| p[i - bpp]) } else { 0 };
-        let x = cur[i];
-        cur[i] = match ft {
-            0 => x,
-            1 => x.wrapping_add(a),
-            2 => x.wrapping_add(b),
-            3 => x.wrapping_add(((a as u16 + b as u16) / 2) as u8),
-            _ => x.wrapping_add(paeth(a, b, c)),
-        };
-    }
-}
-
 fn refilter(types: &[u8], px: &[u8], row: usize, bpp: usize) -> Vec<u8> {
-    let rows = types.len();
-    let mut out = Vec::with_capacity(rows * (row + 1));
-    for r in 0..rows {
-        let ft = types[r];
-        out.push(ft);
-        for i in 0..row {
-            let x = px[r * row + i];
-            let a = if i >= bpp { px[r * row + i - bpp] } else { 0 };
-            let b = if r > 0 { px[(r - 1) * row + i] } else { 0 };
-            let c = if r > 0 && i >= bpp { px[(r - 1) * row + i - bpp] } else { 0 };
-            out.push(match ft {
-                0 => x,
-                1 => x.wrapping_sub(a),
-                2 => x.wrapping_sub(b),
-                3 => x.wrapping_sub(((a as u16 + b as u16) / 2) as u8),
-                _ => x.wrapping_sub(paeth(a, b, c)),
-            });
-        }
+    let mut out = Vec::with_capacity(types.len() * (row + 1));
+    for (r, &t) in types.iter().enumerate() {
+        out.push(t);
+        let start = out.len();
+        out.resize(start + row, 0);
+        residuals(px, row, bpp, r, t, &mut out[start..]);
     }
     out
 }
@@ -1234,12 +1192,12 @@ fn png_pixels<C: Coder>(io: &mut Io<C>, feed: &Feed, row: usize, bpp: usize) -> 
             let at = px.len() - row;
             let (before, cur) = px.split_at_mut(at);
             let above = if first {
-                None
+                &vec![0; row][..]
             } else if at >= row {
-                Some(&before[at - row..])
+                &before[at - row..]
             } else {
                 match io.m.hist_len().checked_sub(row).and_then(|a| io.m.history(a, row)) {
-                    Some(h) => Some(h),
+                    Some(h) => h,
                     None => return false,
                 }
             };
