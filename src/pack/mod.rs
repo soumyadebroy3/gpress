@@ -1913,6 +1913,9 @@ pub fn pack(input: &[u8]) -> (Vec<u8>, PackStats) {
 
 /// `pack` with the encoder's choices set by `opt`; any file it makes restores with `unpack`.
 pub fn pack_with(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
+    // A small file at the default thread count gets the calling thread alone (rule `one_thread_below`).
+    let small = opt.threads == 0 && (input.len() as u64) < opt.rules.one_thread_below();
+    let opt = &PackOptions { threads: if small { 1 } else { opt.threads }, ..opt.clone() };
     let (out, stats) = pack_pass(input, opt);
     // Storing encrypted streams decrypted costs the file key and each stream's settings. The encrypted bytes
     // can't be compressed, so a pack well below their size can only win; otherwise (above 98% of it, the rule

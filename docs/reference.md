@@ -509,6 +509,7 @@ version, and of them `expand` reads `archive_deadline_step` only.
 | `archive_zlib_mem_levels` | 511 | 0 | 511 | The zlib memory levels tried, as bits (1 is memory level 1, 256 is 9). |
 | `archive_zlib_filtered` | 1 | 0 | 1 | zlib's "filtered" strategy is tried too: 1 yes, 0 no. |
 | `archive_deadline_step` | 65,536 | 1 | 2,147,483,648 | Bytes coded between two looks at the time budget, in `compress` and `expand` (a look comes at the next 4 KiB of a part). Never changes the output. Lowest 1: a look every 4 KiB; highest 2^31 (2 GiB, the largest part): in effect a look only where a run of coded bytes starts. |
+| `archive_one_thread_below` | 65,536 | 0 | 1,099,511,627,776 | At the default thread count (`threads` 0) a file shorter than this many bytes is packed on one thread, its restore check after the encoder rather than beside it: for so little work, threads cost more than they save. 0: never. Never changes the output. |
 
 ### `rewrite_`: the lossless rewrite
 
