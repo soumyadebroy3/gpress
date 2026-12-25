@@ -21,6 +21,8 @@ pub struct Pool {
     threads: usize,
     /// Set when the system refused a thread: the job goes on with the threads it has.
     refused: AtomicBool,
+    /// Pieces of the job's maps not started yet (see `spare`).
+    waiting: AtomicUsize,
     /// Callers waiting for the slot they lent (see `map`), and slots handed to them.
     lent: Mutex<(usize, usize)>,
     back: Condvar,
@@ -34,6 +36,7 @@ impl Pool {
             free: AtomicUsize::new(threads - 1),
             threads,
             refused: AtomicBool::new(false),
+            waiting: AtomicUsize::new(0),
             lent: Mutex::new((0, 0)),
             back: Condvar::new(),
         })
@@ -180,6 +183,14 @@ impl Pool {
     pub fn threads(&self) -> usize {
         self.threads
     }
+
+    /// Whether a thread of the pool would sit idle now: a slot is free and no piece of the job's maps waits for
+    /// one.
+    pub fn spare(&self) -> bool {
+        !self.refused.load(Ordering::Relaxed)
+            && self.free.load(Ordering::Acquire) > 0
+            && self.waiting.load(Ordering::Acquire) == 0
+    }
 }
 
 /// `f(i)` for every `i` in `0..n`, results in index order. Indices are started in the order given by
@@ -206,7 +217,9 @@ pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: i
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let results: Vec<Mutex<Option<R>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    pool.waiting.fetch_add(n, Ordering::AcqRel);
     let run = |k: usize| {
+        pool.waiting.fetch_sub(1, Ordering::AcqRel);
         #[cfg(test)]
         jitter::pause();
         let i = at(k);
@@ -426,6 +439,18 @@ pub(crate) mod tests {
         }
         assert_eq!(map(None, 3, None, |i| i), vec![0, 1, 2]);
         assert!(map(None, 0, None, |i| i).is_empty());
+    }
+
+    #[test]
+    fn a_spare_thread_is_a_free_slot_no_piece_waits_for() {
+        assert!(!Pool::new(1).spare());
+        let pool = Pool::new(2);
+        assert!(pool.spare());
+        // Two threads on eight pieces: while piece k < 6 runs, at most k + 2 have started, so some wait.
+        let seen = map(Some(&pool), 8, None, |_| pool.spare());
+        assert!(seen[..6].iter().all(|&s| !s), "{seen:?}");
+        // Done, every piece started and every slot back.
+        assert!(pool.spare());
     }
 
     #[test]

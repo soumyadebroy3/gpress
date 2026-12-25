@@ -677,6 +677,8 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
     let skip_stored = ranked.as_ref().is_some_and(|r| r.stored_loses);
     // The length of our Flate over `data` as it is, once made (repredict() compares with it).
     let mut flate_len = None;
+    // The ranking's winner when it was encoded beside our Flate over `data` (below), None when it is `data` itself.
+    let mut made_beside = None;
     if !skip_stored && !(adds_layer && shape_matters) && !(over_jpeg && !opt.flate_over_jpeg) {
         // What the image takes without a general filter: the JPEG with its new tables, or the stored data.
         let bare_len = if jpeg_alone { best_len } else { s.data.len() };
@@ -684,7 +686,27 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         with_flate.extend_from_slice(rest);
         let mut d = s.dict.clone();
         set_chain(&mut d, &with_flate);
-        let z = flate::deflate_zlib(jpeg.as_deref().unwrap_or(&data), &opt.flate);
+        let input = jpeg.as_deref().unwrap_or(&data);
+        // Both full encodes of a ranked image are made. When a thread of the pool would otherwise sit idle (no
+        // other work waits for it), they run side by side, up to the rule `rank_together`, so that no more than
+        // two copies of the image are alive.
+        let beside = ranked.as_ref().filter(|_| {
+            opt.flate.pool.as_ref().is_some_and(|p| p.spare()) && data.len() <= opt.rewrite_rules.size(R::rank_together)
+        });
+        let z = match beside.map(|r| winner_bytes(s, &data, r.winner, carried.as_ref(), resolve, &opt.rewrite_rules)) {
+            Some(Some((d, bytes))) => {
+                let two = par::map(opt.flate.pool.as_deref(), 2, None, |i| {
+                    flate::deflate_zlib(if i == 0 { input } else { &bytes }, &opt.flate)
+                });
+                let [z, w]: [Vec<u8>; 2] = two.try_into().ok()?;
+                made_beside = Some(Some((d, w)));
+                z
+            }
+            other => {
+                made_beside = other.map(|_| None);
+                flate::deflate_zlib(input, &opt.flate)
+            }
+        };
         flate_len = jpeg.is_none().then_some(z.len());
         let again = opt.effort as u64 >= opt.rewrite_rules.at(R::full_from)
             && jpeg.as_ref().is_some_and(|j| second_pass(z.len(), j.len(), data.len(), &opt.rewrite_rules));
@@ -717,7 +739,11 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
     // above, unless the ranking left it out.)
     match ranked {
         Some(r) => {
-            if let Some((d, z)) = repredict(s, &data, r.winner, flate_len, carried.as_ref(), opt, resolve) {
+            let made = match made_beside {
+                Some(made) => made.filter(|(d, z)| kept(s, r.winner, flate_len, carried.as_ref(), d, z)),
+                None => repredict(s, &data, r.winner, flate_len, carried.as_ref(), opt, resolve),
+            };
+            if let Some((d, z)) = made {
                 if z.len() < best_len {
                     best = Some((d, z));
                     best_retabled = false;
@@ -1074,7 +1100,21 @@ fn repredict(
     opt: &Options,
     resolve: Lookup,
 ) -> Option<(Dict, Vec<u8>)> {
-    let (g, px) = samples(s, data, carried, resolve, &opt.rewrite_rules)?;
+    let (d, bytes) = winner_bytes(s, data, winner, carried, resolve, &opt.rewrite_rules)?;
+    let z = flate::deflate_zlib(&bytes, &opt.flate);
+    kept(s, winner, flate_len, carried, &d, &z).then_some((d, z))
+}
+
+/// The ranking's winner as it would be stored, its dictionary and bytes; None when that is `data` itself.
+fn winner_bytes<'a>(
+    s: &Stream,
+    data: &'a [u8],
+    winner: Option<images::Choice>,
+    carried: Option<&Dict>,
+    resolve: Lookup,
+    rules: &RewriteRules,
+) -> Option<(Dict, Cow<'a, [u8]>)> {
+    let (g, px) = samples(s, data, carried, resolve, rules)?;
     let parms = winner.map(|_| png_parms(&g));
     let bytes = match winner {
         None => px,
@@ -1085,18 +1125,26 @@ fn repredict(
     if *bytes == *data {
         return None;
     }
-    let d = flate_dict(&s.dict, parms);
-    let z = flate::deflate_zlib(&bytes, &opt.flate);
-    // Without a predictor before, `data` is the plain samples: a predictor that saves fewer bytes than its
-    // parameters take is not kept. When the ranking left the plain samples' full encode out (`stored_rank_margin`)
-    // there is nothing to weigh it against, and the winner stands alone: that is the size the rule trades.
-    if let Some(flate_len) = flate_len {
-        let plain = || flate_len + dict_len(&flate_dict(&s.dict, None));
-        if winner.is_some() && carried.is_none() && z.len() + dict_len(&d) >= plain() {
-            return None;
-        }
-    }
-    Some((d, z))
+    Some((flate_dict(&s.dict, parms), bytes))
+}
+
+/// Whether the winner's full encode `z` (dictionary `d`) is kept. Without a predictor before, `data` is the plain
+/// samples: a predictor that saves fewer bytes than its parameters take is not kept. When the ranking left the plain
+/// samples' full encode out (`stored_rank_margin`) there is nothing to weigh it against, and the winner stands alone:
+/// that is the size the rule trades.
+fn kept(
+    s: &Stream,
+    winner: Option<images::Choice>,
+    flate_len: Option<usize>,
+    carried: Option<&Dict>,
+    d: &Dict,
+    z: &[u8],
+) -> bool {
+    flate_len.is_none_or(|flate_len| {
+        !(winner.is_some()
+            && carried.is_none()
+            && z.len() + dict_len(d) >= flate_len + dict_len(&flate_dict(&s.dict, None)))
+    })
 }
 
 /// Below this effort the fast encoder is used (`flate::fast`): effort 0 is the fast path, 1 to 19 bridge to
