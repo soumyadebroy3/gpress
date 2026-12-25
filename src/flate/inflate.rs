@@ -217,7 +217,13 @@ fn fixed_decoders() -> &'static Pair {
 
 /// Inflates a raw Deflate stream. `limit` caps the output size (protection against decompression bombs).
 pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
-    let mut out = Out::new(input, limit, 1 << 26, None);
+    inflate_to(input, limit, input.len().saturating_mul(4).min(1 << 26))
+}
+
+/// `inflate` with room for `expected` bytes of output taken at the start: a caller that has counted the output
+/// (`inflate_pieces`) gets a buffer of that size, which never grows. The result does not depend on `expected`.
+pub fn inflate_to(input: &[u8], limit: usize, expected: usize) -> Result<Inflated, InflateError> {
+    let mut out = Out::new(expected, limit, None);
     let consumed = run(input, &mut out)?;
     out.buf.truncate(out.n);
     Ok(Inflated { data: out.buf, consumed })
@@ -232,7 +238,7 @@ pub fn inflate_pieces(
     limit: usize,
     mut sink: impl FnMut(&[u8]) -> bool,
 ) -> Result<Option<(usize, usize)>, InflateError> {
-    let mut out = Out::new(input, limit, SLIDE_AT, Some(&mut sink));
+    let mut out = Out::new(input.len().saturating_mul(4).min(SLIDE_AT), limit, Some(&mut sink));
     let consumed = run(input, &mut out)?;
     out.hand_over();
     Ok((!out.stopped).then_some((out.gone + out.n, consumed)))
@@ -266,8 +272,8 @@ struct Out<'a> {
 }
 
 impl<'a> Out<'a> {
-    fn new(input: &[u8], limit: usize, most: usize, sink: Option<Sink<'a>>) -> Out<'a> {
-        let cap = input.len().saturating_mul(4).min(limit).min(most) + SLACK;
+    fn new(expected: usize, limit: usize, sink: Option<Sink<'a>>) -> Out<'a> {
+        let cap = expected.min(limit) + SLACK;
         Out { buf: Vec::with_capacity(cap), n: 0, gone: 0, limit, sink, handed: 0, stopped: false }
     }
 
@@ -748,7 +754,7 @@ mod tests {
             }
             let raw = w.finish();
             let mut sink = |_: &[u8]| true;
-            let mut out = Out::new(&raw, usize::MAX, SLIDE_AT, Some(&mut sink));
+            let mut out = Out::new(raw.len().saturating_mul(4).min(SLIDE_AT), usize::MAX, Some(&mut sink));
             run(&raw, &mut out).unwrap();
             // It never shrinks, so this is the most it was.
             assert!(out.buf.capacity() <= MOST_HELD, "{n} stored bytes: {}", out.buf.capacity());

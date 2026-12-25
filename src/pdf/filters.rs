@@ -88,8 +88,14 @@ pub fn is_general(name: &[u8]) -> bool {
 /// Decodes one general stage. For Flate and LZW the predictor is NOT undone: the result is what the
 /// compressor saw, so re-encoding it with the same DecodeParms gives the same data back.
 pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
+    decode_stage_to(st, data, limit, None)
+}
+
+/// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): Flate then takes its
+/// buffer once, at that size. The result is the same.
+pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<usize>) -> Result<Vec<u8>, FilterError> {
     match st.name.as_slice() {
-        b"FlateDecode" => match zlib::unwrap(data, limit) {
+        b"FlateDecode" => match zlib::unwrap_to(data, limit, expected) {
             Ok(u) => Ok(u.data),
             Err(zlib::ZlibError::Inflate(crate::flate::InflateError::TooLarge)) => Err(FilterError::TooLarge),
             Err(_) => Err(FilterError::Bad("flate")),
