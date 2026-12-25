@@ -13,6 +13,11 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 gpress = { path = ".." }
+# C zlib, the judge of the inflate_diff target, for this package only. flate2 reaches it through libz-sys, whose
+# "static" feature builds the zlib sources that crate carries, so the judge is the version Cargo.lock pins and
+# not whatever zlib the machine has.
+flate2 = { version = "1", default-features = false, features = ["zlib"] }
+libz-sys = { version = "1", features = ["static"] }
 
 [[bin]]
 name = "expand"
@@ -23,6 +28,12 @@ doc = false
 [[bin]]
 name = "inflate"
 path = "fuzz_targets/inflate.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "inflate_diff"
+path = "fuzz_targets/inflate_diff.rs"
 test = false
 doc = false
 
