@@ -9,6 +9,7 @@
   "types": "./dist/gpress.d.ts",
   "exports": {
     ".": { "types": "./dist/gpress.d.ts", "import": "./dist/gpress.js" },
+    "./worker": { "types": "./dist/worker.d.ts", "import": "./dist/worker.js" },
     "./gpress.wasm": "./dist/gpress.wasm",
     "./gpress-web.wasm": "./dist/gpress-web.wasm"
   },

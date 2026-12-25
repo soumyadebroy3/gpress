@@ -230,15 +230,24 @@ export class Gpress {
   /** Set once the module has trapped: its memory and state can no longer be trusted. */
   private dead: GpressError | null = null;
 
-  /** Every rule's place in the module's list, by name: read from the module, so there is no list to keep here. */
-  private readonly ruleIndex = new Map<string, number>();
+  /**
+   * Every rule's place in the module's list, by name: read from the module, so there is no list to keep here.
+   * Read at the first call that sets a rule (most calls set none, and the names are several hundred).
+   */
+  private ruleIndex: Map<string, number> | null = null;
 
-  private constructor(private readonly ex: Exports) {
-    const text = new TextDecoder();
-    for (let i = 0; i < ex.gpress_rule_count(); i++) {
-      const name = new Uint8Array(ex.memory.buffer, ex.gpress_rule_name(i), ex.gpress_rule_name_len(i));
-      this.ruleIndex.set(text.decode(name), i);
+  private constructor(private readonly ex: Exports) {}
+
+  private ruleNumber(name: string): number | undefined {
+    if (!this.ruleIndex) {
+      this.ruleIndex = new Map();
+      const text = new TextDecoder();
+      for (let i = 0; i < this.ex.gpress_rule_count(); i++) {
+        const bytes = new Uint8Array(this.ex.memory.buffer, this.ex.gpress_rule_name(i), this.ex.gpress_rule_name_len(i));
+        this.ruleIndex.set(text.decode(bytes), i);
+      }
     }
+    return this.ruleIndex.get(name);
   }
 
   /**
@@ -274,7 +283,13 @@ export class Gpress {
    * Each instance has its own memory and runs one call at a time.
    */
   static async load(source: Source): Promise<Gpress> {
-    const instance = await WebAssembly.instantiate(await Gpress.compile(source), {});
+    return Gpress.fromModule(await Gpress.compile(source));
+  }
+
+  /** A new instance from a compiled Module only: anything else is refused, never compiled. */
+  static async fromModule(module: WebAssembly.Module): Promise<Gpress> {
+    if (tagOf(module) !== "WebAssembly.Module") throw new TypeError(`the module is ${tagOf(module)}, not a compiled WebAssembly.Module`);
+    const instance = await WebAssembly.instantiate(module, {});
     return new Gpress(instance.exports as unknown as Exports);
   }
 
@@ -282,6 +297,14 @@ export class Gpress {
   get version(): string {
     const n = this.ex.gpress_version_number();
     return `${Math.floor(n / 1_000_000)}.${Math.floor(n / 1000) % 1000}.${n % 1000}`;
+  }
+
+  /**
+   * The bytes of memory this instance holds. WebAssembly memory never shrinks, so this is the most any call
+   * so far took: to give it back, drop the instance and load a fresh one from the compiled module.
+   */
+  get memoryBytes(): number {
+    return this.ex.memory.buffer.byteLength;
   }
 
   /**
@@ -315,7 +338,7 @@ export class Gpress {
     if (this.dead) throw this.dead;
     this.ex.gpress_rules_reset();
     for (const [name, value] of Object.entries(rules)) {
-      const index = this.ruleIndex.get(name);
+      const index = this.ruleNumber(name);
       if (index === undefined) {
         throw new GpressError(GpressError.INVALID_OPTIONS, `invalid options: there is no rule called ${name}`);
       }
