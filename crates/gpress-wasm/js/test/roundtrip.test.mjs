@@ -2,6 +2,8 @@
 // dist/gpress-web.wasm with GPRESS_WASM) after `npm run build`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { deflateSync as zlibSync } from "node:zlib";
 import { Gpress, GpressError, GpressFeatureError } from "../dist/gpress.js";
 import { modulePath } from "./module.mjs";
@@ -133,6 +135,16 @@ archiveTest("an image row past 2^32 bits packs as on 64 bits", () => {
   pdf.set(head, 0); pdf.set(z, head.length); pdf.set(tail, head.length + z.length);
   assert.deepEqual(g.compress(pdf).data, native);
   assert.deepEqual(g.expand(native), pdf);
+});
+
+test("optimize at effort 40 writes the bytes the native library writes", () => {
+  // The SHA-256 of what effort 40 makes of tests/data/format-v9.pdf (a content stream, an image, long repeats
+  // and noise) is pinned in the file next to it. tests/pack_format.rs holds the native library to the same
+  // hash, so the two cannot drift apart; a change that is meant to alter the output puts the new hash there.
+  const data = new URL("../../../../tests/data/", import.meta.url);
+  const want = readFileSync(new URL("format-v9.effort40.sha256", data), "utf8").trim();
+  const r = g.optimize(readFileSync(new URL("format-v9.pdf", data)), { effort: 40 });
+  assert.equal(createHash("sha256").update(r.data).digest("hex"), want, `${r.data.length} bytes`);
 });
 
 test("optimize makes a page smaller at every engine level, the fast path too", () => {

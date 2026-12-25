@@ -61,8 +61,19 @@ g.close();                                                          // a call st
   engine rule. On the calling thread, a `Gpress` instance's `memoryBytes` is the memory it holds, and
   `Gpress.load(module)` with the module from `Gpress.compile` makes a fresh instance without compiling again.
 - In a browser the worker is a module worker, loaded from `worker-thread.js` next to `worker.js`. With module
-  workers and `AbortSignal.throwIfAborted` (for a signal) it needs Chrome 100, Firefox 114 or Safari 15.4. In
-  Node a worker keeps the process running until `close()`.
+  workers, `AbortSignal.throwIfAborted` (for a signal) and the modules' SIMD (below) it needs Chrome 100,
+  Firefox 114 or Safari 16.4. In Node a worker keeps the process running until `close()`.
+
+## Browsers and Node
+
+Both modules use WebAssembly's fixed-width SIMD, which the strong Flate encoder (efforts 20 and above) is built
+on there. They need Chrome 91, Firefox 89 or Safari 16.4, or newer; on an iPhone or iPad every browser needs
+iOS 16.4. An older engine refuses to compile them: `Gpress.load` and `Gpress.compile` reject with a
+`WebAssembly.CompileError`, and the package has no module without SIMD. Node has had it since 16.4; this package
+asks for Node 20.
+
+That is the floor of the modules as the package builds them, with binaryen's `wasm-opt`. A module built
+without it (`npm run build` when `wasm-opt` is not on `PATH`) also needs reference types: Chrome 96, Node 17.2.
 
 The options, the effort levels, the outcomes and the error codes are in the project's
 [README](https://github.com/soumyadebroy3/gpress#use-it-from-code) and

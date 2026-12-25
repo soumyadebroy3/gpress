@@ -56,12 +56,22 @@ const features = [
   "--enable-nontrapping-float-to-int",
   "--enable-reference-types",
   "--enable-sign-ext",
+  "--enable-simd",
 ];
+
+// Fixed-width SIMD (Chrome 91, Firefox 89, Safari 16.4, Node 16.4): the engine's vector parse
+// (src/flate/parse.rs, NO_VECTORS) is compiled in only with it. An engine without it refuses the module.
+// The flag goes after the caller's own, which cargo takes from CARGO_ENCODED_RUSTFLAGS (separated by 0x1f)
+// when that is set, even if empty, and from RUSTFLAGS (separated by spaces) otherwise. As with either of
+// them set, cargo then leaves out the rustflags of its configuration files.
+const callersFlags =
+  process.env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? (process.env.RUSTFLAGS ?? "").split(" ").map((flag) => flag.trim());
+const rustflags = [...callersFlags.filter(Boolean), "-C", "target-feature=+simd128"].join("\x1f");
 
 const cargo = spawnSync(
   "cargo",
   ["build", "--profile", "wasm", "-p", "gpress-wasm", "--target", "wasm32-unknown-unknown", "--message-format=json-render-diagnostics", ...args],
-  { cwd: here, stdio: ["inherit", "pipe", "inherit"], encoding: "utf8", maxBuffer: 1 << 28 },
+  { cwd: here, stdio: ["inherit", "pipe", "inherit"], encoding: "utf8", maxBuffer: 1 << 28, env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: rustflags } },
 );
 if (cargo.error) {
   console.error(`build-wasm: cannot run cargo: ${cargo.error.message}`);

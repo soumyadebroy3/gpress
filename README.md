@@ -21,14 +21,14 @@
 </p>
 
 <p align="center">
-  <a href="#benchmarks"><img src="docs/assets/hero.svg" width="880" alt="gpress archive: 60.9% of the original size on 907 public test PDFs, against 76.3% for the best of xz, Brotli and Zstandard. Normal PDF: 73.3% of the input on the 730 of those files gpress rewrites, against 77.7% for qpdf 12.4.2 with zopfli, the smallest of the other tools; on all 907 files, 81.4% against 79.6% for qpdf with zopfli. Web module: 353 KB of gzipped WebAssembly for normal PDFs, 476 KB with the archive, the same output as the native library."></a>
+  <a href="#benchmarks"><img src="docs/assets/hero.svg" width="880" alt="gpress archive: 60.9% of the original size on 907 public test PDFs, against 76.3% for the best of xz, Brotli and Zstandard. Normal PDF: 73.3% of the input on the 730 of those files gpress rewrites, against 77.7% for qpdf 12.4.2 with zopfli, the smallest of the other tools; on all 907 files, 81.4% against 79.6% for qpdf with zopfli. Web module: 337 KB of gzipped WebAssembly for normal PDFs, 468 KB with the archive, the same output as the native library."></a>
 </p>
 
 <p align="center">
   <strong>Archives about 20% smaller than the best of xz, Brotli and Zstandard</strong><br>
   <strong>Normal PDFs: the smallest total of six tools on the 730 files gpress rewrites, second on all 907</strong><br>
-  <strong>Efforts 0 to 40 lossless &middot; 353 KB gzipped in the browser for normal PDFs, 476 KB with the archive</strong><br>
-  <sub>Archive: 907 public test PDFs, format 9, effort 100, built with Lepton. Normal PDF: the same 907 files, build 2d3bf64 at its default effort, one thread, against qpdf 12.4.2, mutool 1.28.6, cpdf 2.9.3, pdfsizeopt 2023-04-18 and Ghostscript 10.08.0, an output counting only when PDFium, Poppler and pdf.js draw it the same: 73.3% of the input against 77.7% for qpdf with zopfli on the 730 files (all but the 173 gpress declines and the 4 where it keeps a stream over 64 MiB as it is), 81.4% against 79.6% on all 907. Browser: the gzip sizes of the two WebAssembly modules, as recorded in bench/sizes.json on 2026-11-15. <a href="#benchmarks">Details</a>.</sub>
+  <strong>Efforts 0 to 40 lossless &middot; 337 KB gzipped in the browser for normal PDFs, 468 KB with the archive</strong><br>
+  <sub>Archive: 907 public test PDFs, format 9, effort 100, built with Lepton. Normal PDF: the same 907 files, build 2d3bf64 at its default effort, one thread, against qpdf 12.4.2, mutool 1.28.6, cpdf 2.9.3, pdfsizeopt 2023-04-18 and Ghostscript 10.08.0, an output counting only when PDFium, Poppler and pdf.js draw it the same: 73.3% of the input against 77.7% for qpdf with zopfli on the 730 files (all but the 173 gpress declines and the 4 where it keeps a stream over 64 MiB as it is), 81.4% against 79.6% on all 907. Browser: the gzip sizes of the two WebAssembly modules, as recorded in bench/sizes.json on 2026-12-25. <a href="#benchmarks">Details</a>.</sub>
 </p>
 
 <p align="center">
@@ -175,7 +175,8 @@ npm run build                    # dist/: gpress.js, gpress.d.ts, gpress.wasm, g
 ```
 
 The build runs binaryen's `wasm-opt` on the modules when it is on `PATH`; install binaryen for the smallest
-modules.
+modules, and for the oldest engines: a module built without it needs Chrome 96 or Node 17.2 (reference types),
+where the package's needs Chrome 91 or Node 16.4.
 
 </details>
 
@@ -407,6 +408,11 @@ panic anyway), so the panic guard that turns a bug into `Error::Internal` native
 or a failed memory growth in the engine, traps the module, and the wrapper turns the trap into a `GpressError` with code 4 and
 marks the instance dead (load a fresh one). Sizes are 32-bit inside it: the wrapper refuses inputs of 2 GiB and
 more. Pages with a Content Security Policy need `'wasm-unsafe-eval'` in its `script-src`.
+
+Both modules use WebAssembly's fixed-width SIMD, which the strong Flate encoder (efforts 20 and above) is
+built on there: they need Chrome 91, Firefox 89, Safari 16.4 (on an iPhone or iPad, iOS 16.4 in every browser)
+or Node 16.4, or newer. An older engine refuses to compile them (`Gpress.load` rejects with a
+`WebAssembly.CompileError`); there is no module without SIMD.
 
 A first load compiles the module (4 to 9 ms in Node for the module of [PR #8](https://github.com/soumyadebroy3/gpress/pull/8),
 [bench/RESULTS.md](bench/RESULTS.md#start-up-the-webassembly-module-in-node), Start-up; CI's WebAssembly job measures it

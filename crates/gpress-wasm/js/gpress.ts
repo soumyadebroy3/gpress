@@ -23,7 +23,9 @@
  * The package has two modules: dist/gpress.wasm with every part of the engine, and dist/gpress-web.wasm, the
  * web compressor's (everything optimize uses, without the archive; smaller to download). A call that needs a
  * part the loaded module leaves out throws GpressFeatureError, whose `feature` names it ("archive" for
- * compress and expand in the web module); `features` lists the parts a module has.
+ * compress and expand in the web module); `features` lists the parts a module has. Both modules use
+ * WebAssembly's fixed-width SIMD: they need Chrome 91, Firefox 89, Safari 16.4 or Node 16.4, or newer, and an
+ * older engine refuses to compile them (a WebAssembly.CompileError from load and compile).
  */
 
 export type Outcome = "smaller" | "untouched";
