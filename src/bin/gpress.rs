@@ -47,7 +47,7 @@
 //! 3 archive version, 4 internal error (a caught panic: a bug), 5 invalid options, 6 time budget, 7 declared
 //! length over the limit or memory, 8 needs the existing library, 9 decoded bytes over the limit, 10 needs a
 //! feature this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use gpress::{flate, par};
 use std::ffi::{OsStr, OsString};
@@ -170,7 +170,26 @@ fn most_arguments(command: &str) -> usize {
 /// The flags that fine-tune the strong encoder's settings in the deflate tools.
 const TUNING: [&str; 8] = ["--iter", "--exact", "--chain", "--nice", "--nosplit", "--noalt", "--nomulti", "--nopolish"];
 
+/// glibc's malloc with its mmap threshold held at its starting value (128 KiB). Left alone, glibc raises the
+/// threshold to the size of each large block freed (up to 32 MiB), and from then on the encoders' buffers of that
+/// size come out of the heaps instead of mappings of their own: a freed one goes back to the system only when it
+/// is at a heap's end, so several threads leave the peak about a fifth higher on large files. Setting the value,
+/// to anything, is what stops glibc moving it. The library never does this: the allocator is its caller's.
+/// The program's only unsafe code, allowed here alone (`#![deny(unsafe_code)]`).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn pin_mmap_threshold() {
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+    // SAFETY: mallopt takes two integers and only sets a tunable of the allocator; called before any thread starts.
+    unsafe { mallopt(M_MMAP_THRESHOLD, 128 << 10) };
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pin_mmap_threshold();
     // A file's name need not be text: optimize, pack and unpack open IN and OUT by the argument itself (`file`) and only
     // show it as text. The other commands open it by the text, so an argument that is not UTF-8 is refused there.
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();

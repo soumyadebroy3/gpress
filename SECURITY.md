@@ -53,7 +53,11 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   candidates are ranked side by side only up to this size, and one after another above it.
 
 It is an estimate: memory the allocator keeps after a free, and jobs whose peaks fall at the same time, come
-on top. The case that holds the most per job of those measured, a file of eight RGB images of 8.3 MB of
+on top. On Linux with glibc the command line holds glibc's mmap threshold at 128 KiB (`pin_mmap_threshold` in
+`src/bin/gpress.rs`), so a large buffer freed goes back to the system at once instead of staying in a thread's
+heap: over the 907 corpus files at effort 40 with 4 threads the highest peak went from 217.5 to 168.1 MiB and
+the sum down 11.5%. A program using the library sets the same with the environment variable
+`MALLOC_MMAP_THRESHOLD_=131072`. The case that holds the most per job of those measured, a file of eight RGB images of 8.3 MB of
 samples each (44.9 MB) at effort 40, took 193 MiB with 1 thread, 335 to 352 MiB with 2, 566 to 569 with 4
 and 953 with 8: up to about 10% over the formula with 2 threads, under it with 4 and 8. On the 120-file
 sample it holds by a wide margin.
