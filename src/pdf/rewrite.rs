@@ -985,14 +985,15 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     // ranked side by side when threads are free.
     // On the fast path the candidates are ranked with the fast encoder's level of the rule
     // `predictor_rank_level` (the level effort 0 gives images); from `full_from` on, where they are ranked on the
-    // whole image, with the level of `full_rank_level`; else, and where that rule is 0, with the quick settings.
+    // whole image, with the level of `full_rank_level`; else, on a sample, with that of `sampled_rank_level`. Where
+    // the rule is 0, with the quick settings.
     let full = opt.effort as u64 >= rules.at(R::full_from);
     let level = if opt.flate.fast > 0 {
         rules.at(R::predictor_rank_level) as u8
     } else if full {
         rules.at(R::full_rank_level) as u8
     } else {
-        0
+        rules.at(R::sampled_rank_level) as u8
     };
     let rank =
         flate::Options { fast: level, deadline: opt.flate.deadline, ..flate::Options::quick_with(&opt.flate.rules) };
@@ -2966,14 +2967,14 @@ mod effort_tests {
         // effort 100 the data is a sample of rows across the image, so the dictionary counts in proportion. The
         // first of equal sizes wins. Only their sizes count, so their outputs are not remembered.
         // On the fast path the candidates are ranked with the level effort 0 gives images, at effort 100 with the
-        // level of `full_rank_level`, else with the quick settings.
+        // level of `full_rank_level`, else with that of `sampled_rank_level`.
         let rank = flate::Options {
             fast: if opt.flate.fast > 0 {
                 image_level(0, &rules)
             } else if opt.effort >= 100 {
                 rules.at(R::full_rank_level) as u8
             } else {
-                0
+                rules.at(R::sampled_rank_level) as u8
             },
             ..flate::Options::quick()
         };

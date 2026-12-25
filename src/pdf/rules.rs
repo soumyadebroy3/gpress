@@ -1,10 +1,11 @@
 //! The values the lossless rewrite decides by, as rules a caller can set.
 //!
 //! A rule is one value with a name, a default (the value that was fixed in the code before), a lowest and a highest
-//! value. Two came later, with the cheaper ranking at full effort (`full_rank_level`, `stored_rank_margin`); 0 and
-//! 101 turn that off. Any value in a rule's range is safe: a rule only moves which candidates are tried or kept,
-//! how much work a stream gets, or how the output is laid out. Whatever the rules say, the output is read back and
-//! compared with the input before it is returned, and it is returned only when it is smaller than the input.
+//! value. Three came later, with the cheaper ranking (`full_rank_level`, `sampled_rank_level`,
+//! `stored_rank_margin`); 0, 0 and 101 turn that off. Any value in a rule's range is safe: a rule only moves which
+//! candidates are tried or kept, how much work a stream gets, or how the output is laid out. Whatever the rules
+//! say, the output is read back and compared with the input before it is returned, and it is returned only when it
+//! is smaller than the input.
 //!
 //! What stays fixed: the facts of the formats, the bounds on hostile input, the rules kept for other PDF
 //! readers (the gate), and the scale of the effort itself (0 to 100, in bands of 20, the fast encoder below
@@ -91,12 +92,15 @@ rules! {
     predictor_sample_60 = 512 << 10, 0, ANY;
     predictor_sample_80 = 1 << 20, 0, ANY;
     // The fast encoder's level the candidates are ranked with on the fast path (0: the strong encoder's quick
-    // settings, as from effort 20).
+    // settings).
     predictor_rank_level = 7, 0, TOP;
     // From `full_from` on, where the candidates are ranked on the whole image: the fast encoder's level they are
     // ranked with (0: the strong encoder's quick settings, as before). On the fast path `predictor_rank_level`
     // decides, also where `full_from` is lowered into it.
     full_rank_level = 10, 0, TOP;
+    // The same from effort 20 up to `full_from`, where the candidates are ranked on a sample of rows (0: the strong
+    // encoder's quick settings, as before).
+    sampled_rank_level = 12, 0, TOP;
     // From `full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only
     // when the ranking puts it at most this percentage above the winner (101: always, as before).
     stored_rank_margin = 10, 0, 101;

@@ -517,12 +517,12 @@ version, and of them `expand` reads `archive_deadline_step` only.
 ### `rewrite_`: the lossless rewrite
 
 The values the lossless rewrite of a normal PDF decides by (`RewriteRules`, `src/pdf/rules.rs`; the field
-`rewrite_rules`). Making the values rules changed no output (#55); `rewrite_full_rank_level` 0 and
-`rewrite_stored_rank_margin` 101 turn off the cheaper ranking at full effort that came later. Any value in a rule's range
-is safe: the output is still read back and compared with the input, returned only when smaller, and the same
-for any thread count. The rewrite works at an engine level, which the effort decides (0, 20 and 100 for
-efforts 0, 20 and 40 and up, see [Effort levels](#effort-levels)); the levels in between are reached only with
-`engine_effort`. The rules of a table (`rewrite_image_level_`, `rewrite_big_level_`,
+`rewrite_rules`). Making the values rules changed no output (#55); `rewrite_full_rank_level` 0,
+`rewrite_sampled_rank_level` 0 and `rewrite_stored_rank_margin` 101 turn off the cheaper ranking that came later.
+Any value in a rule's range is safe: the output is still read back and compared with the input, returned only
+when smaller, and the same for any thread count. The rewrite works at an engine level, which the effort
+decides (0, 20 and 100 for efforts 0, 20 and 40 and up, see [Effort levels](#effort-levels)); the levels in
+between are reached only with `engine_effort`. The rules of a table (`rewrite_image_level_`, `rewrite_big_level_`,
 `rewrite_predictor_sample_`, `rewrite_work_cost_`) are one rule per engine level or band of 20 levels. From
 engine level 20 on, a stream over the level's budget gets the quick settings, which count as engine level 0
 (`rewrite_predictor_sample_0`, for one). The lossy step (efforts 60 to 100) stores an image it changes as the
@@ -553,8 +553,9 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_predictor_sample_40` | 262,144 | 0 | 1,099,511,627,776 | The same at engine levels 40 to 59. |
 | `rewrite_predictor_sample_60` | 524,288 | 0 | 1,099,511,627,776 | The same at engine levels 60 to 79. |
 | `rewrite_predictor_sample_80` | 1,048,576 | 0 | 1,099,511,627,776 | The same at engine levels 80 to 99. |
-| `rewrite_predictor_rank_level` | 7 | 0 | 12 | The fast encoder's level the predictors are ranked with on the fast path (0: the strong encoder's quick settings, as from engine level 20). |
+| `rewrite_predictor_rank_level` | 7 | 0 | 12 | The fast encoder's level the predictors are ranked with on the fast path (0: the strong encoder's quick settings). |
 | `rewrite_full_rank_level` | 10 | 0 | 12 | From `rewrite_full_from` on, where the predictors are ranked on the whole image: the fast encoder's level they are ranked with (0: the strong encoder's quick settings, as before). On the fast path `rewrite_predictor_rank_level` decides, also where `rewrite_full_from` is lowered into it. |
+| `rewrite_sampled_rank_level` | 12 | 0 | 12 | The same from engine level 20 up to `rewrite_full_from`, where the predictors are ranked on a sample of rows (0: the strong encoder's quick settings, as before). |
 | `rewrite_stored_rank_margin` | 10 | 0 | 101 | From `rewrite_full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only when the ranking puts it at most this percent above the winner (101: always, as before). |
 | `rewrite_rank_together` | 8,388,608 | 0 | 8,388,608 | Predictor candidates whose input is up to this size are ranked side by side, bigger ones one after another. Speed and memory only. |
 | `rewrite_object_streams` | 1 | 0 | 1 | Small objects are packed into object streams (1) or written one by one (0). |
@@ -644,8 +645,8 @@ Why the ranges end where they do:
   `rewrite_bridge_start` (4,096 times the file's size), `rewrite_quick_budget_factor` (about a million decoded
   bytes a byte of the file) and `rewrite_work_budget_start`.
 - `rewrite_fast_predictor_min_bits` runs over the bit depths an image can have (1 to 16), and the levels over
-  the fast encoder's (1 to 12; `rewrite_predictor_rank_level` and `rewrite_full_rank_level` 0 are the strong
-  encoder's quick settings).
+  the fast encoder's (1 to 12; `rewrite_predictor_rank_level`, `rewrite_full_rank_level` and
+  `rewrite_sampled_rank_level` 0 are the strong encoder's quick settings).
 - `rewrite_stored_rank_margin` is a percent from 0 to 100; 101 means "always".
 - `rewrite_bridge_growth` is at least 100%, so the bridge's budget does not shrink as the level grows, and
   `rewrite_work_cost_` at least 100%, so no step of 20 costs less than the quick settings. Larger budgets cost
