@@ -10,5 +10,5 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["gpress.ts"]
+  "include": ["gpress.ts", "worker.ts", "worker-thread.ts"]
 }

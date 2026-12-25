@@ -230,15 +230,24 @@ export class Gpress {
   /** Set once the module has trapped: its memory and state can no longer be trusted. */
   private dead: GpressError | null = null;
 
-  /** Every rule's place in the module's list, by name: read from the module, so there is no list to keep here. */
-  private readonly ruleIndex = new Map<string, number>();
+  /**
+   * Every rule's place in the module's list, by name: read from the module, so there is no list to keep here.
+   * Read at the first call that sets a rule (most calls set none, and the names are several hundred).
+   */
+  private ruleIndex: Map<string, number> | null = null;
 
-  private constructor(private readonly ex: Exports) {
-    const text = new TextDecoder();
-    for (let i = 0; i < ex.gpress_rule_count(); i++) {
-      const name = new Uint8Array(ex.memory.buffer, ex.gpress_rule_name(i), ex.gpress_rule_name_len(i));
-      this.ruleIndex.set(text.decode(name), i);
+  private constructor(private readonly ex: Exports) {}
+
+  private ruleNumber(name: string): number | undefined {
+    if (!this.ruleIndex) {
+      this.ruleIndex = new Map();
+      const text = new TextDecoder();
+      for (let i = 0; i < this.ex.gpress_rule_count(); i++) {
+        const bytes = new Uint8Array(this.ex.memory.buffer, this.ex.gpress_rule_name(i), this.ex.gpress_rule_name_len(i));
+        this.ruleIndex.set(text.decode(bytes), i);
+      }
     }
+    return this.ruleIndex.get(name);
   }
 
   /**
@@ -285,6 +294,14 @@ export class Gpress {
   }
 
   /**
+   * The bytes of memory this instance holds. WebAssembly memory never shrinks, so this is the most any call
+   * so far took: to give it back, drop the instance and load a fresh one from the compiled module.
+   */
+  get memoryBytes(): number {
+    return this.ex.memory.buffer.byteLength;
+  }
+
+  /**
    * The archive format version the module writes and reads (it reads the next one too, which carries changed
    * archive rules), 0 for a module without the archive.
    */
@@ -315,7 +332,7 @@ export class Gpress {
     if (this.dead) throw this.dead;
     this.ex.gpress_rules_reset();
     for (const [name, value] of Object.entries(rules)) {
-      const index = this.ruleIndex.get(name);
+      const index = this.ruleNumber(name);
       if (index === undefined) {
         throw new GpressError(GpressError.INVALID_OPTIONS, `invalid options: there is no rule called ${name}`);
       }
