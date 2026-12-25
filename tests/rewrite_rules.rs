@@ -458,9 +458,9 @@ fn case(rule: &str, value: u64, effort: u8, doc: Doc, with: &'static [(&'static 
 /// at the same time, and where a new stream is compared with the old one.
 const NEVER_SEEN: [&str; 2] = ["rank_together", "job_check_ratio"];
 
-/// Rules with a test of their own: three below, and in src/pdf/rewrite.rs the JPEG's second pass (it changes a
-/// file only when a JPEG's original bytes suit Flate better than its new ones, which no small JPEG made here
-/// does, so its decision is tested where it is made) and `stored_rank_margin` (it leaves out an encode that
+/// Rules with a test of their own: the first four below, and in src/pdf/rewrite.rs the JPEG's second pass (it
+/// changes a file only when a JPEG's original bytes suit Flate better than its new ones, which no small JPEG made
+/// here does, so its decision is tested where it is made) and `stored_rank_margin` (it leaves out an encode that
 /// loses by its margin, so it changes a file only when the ranking misjudges, which is tested where it decides).
 const TESTED_APART: [&str; 7] = [
     "xref_predictor",
@@ -685,7 +685,8 @@ fn the_ranking_level_decides_between_predictors_that_are_close() {
 fn the_ranking_levels_decide_between_predictors_that_are_close() {
     // The same at engine level 100, where the candidates are ranked on the whole image with `full_rank_level`, and
     // at 20, where they are ranked on a sample with `sampled_rank_level` (0: the strong encoder's quick settings).
-    for (effort, rule) in [(100, "full_rank_level"), (20, "sampled_rank_level")] {
+    // At 19 too: the bridge gives this image to the strong encoder.
+    for (effort, rule) in [(100, "full_rank_level"), (20, "sampled_rank_level"), (19, "sampled_rank_level")] {
         let differs = (0..32).any(|walk| {
             let doc = image_doc(128, &text_and_walk(walk));
             let out = |level: u64| {

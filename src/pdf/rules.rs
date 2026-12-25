@@ -98,7 +98,8 @@ rules! {
     // ranked with (0: the strong encoder's quick settings, as before). On the fast path `predictor_rank_level`
     // decides, also where `full_from` is lowered into it.
     full_rank_level = 10, 0, TOP;
-    // The same from effort 20 up to `full_from`, where the candidates are ranked on a sample of rows (0: the strong
+    // The same below `full_from`, where the candidates are ranked on a sample of rows, for the streams the strong
+    // encoder gets: every one from effort 20 on, and on the bridge those that take the most room (0: the strong
     // encoder's quick settings, as before).
     sampled_rank_level = 12, 0, TOP;
     // From `full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only
