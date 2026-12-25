@@ -482,7 +482,8 @@ pub enum Error {
     InvalidOptions(String),
     /// The time budget ran out before the work was done. The input is unchanged.
     TimeBudget(Duration),
-    /// Expand: the archive declares a restored size over `Options::max_len`. Nothing was decoded.
+    /// Expand: the archive declares a restored size over `Options::max_len` (nothing was decoded), or one that
+    /// memory had no room for (`limit`: the bytes restored by then).
     DeclaredTooLarge { declared: u64, limit: u64 },
     /// Expand: the archive has parts made with the existing library (Lepton) and this build doesn't have it.
     NeedsExistingLibrary,
@@ -514,7 +515,7 @@ impl std::fmt::Display for Error {
             Error::InvalidOptions(why) => write!(f, "invalid options: {why}"),
             Error::TimeBudget(budget) => write!(f, "the time budget of {} ms ran out", budget.as_millis()),
             Error::DeclaredTooLarge { declared, limit } => {
-                write!(f, "the archive restores to {declared} bytes, more than the limit of {limit}")
+                write!(f, "the archive restores to {declared} bytes, more than the length limit or memory has room for ({limit})")
             }
             Error::NeedsExistingLibrary => write!(
                 f,

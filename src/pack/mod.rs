@@ -19,7 +19,7 @@
 //! `UnpackOptions`).
 
 use crate::clock::{self, Deadline};
-use crate::cm::model::{Geom, Kind, Model};
+use crate::cm::model::{grown_room, Geom, Kind, Model};
 use crate::cm::{Coder, Decoder, Encoder};
 use crate::flate::{zlib, zlibexact};
 use crate::par;
@@ -501,6 +501,10 @@ struct Io<'m, C: Coder> {
 /// least the rule `deadline_step` of them were coded since the last look (64 KiB by default, a few milliseconds
 /// of model work), so at the next of these steps.
 const CHECK_STEP: usize = 1 << 12;
+/// Room in the model's history for the bytes the parts' headers code (tags, flags, lengths, settings), which are
+/// neither restored nor decoded: the archives of every 15th corpus file (61) needed at most 200 bytes of it.
+/// Past it the history grows by an eighth at a time.
+const HEADER_ROOM: usize = 1 << 16;
 
 /// Largest single part a file may declare (decoded stream, Lepton data): 2 GiB.
 const MAX_PART: usize = 1 << 31;
@@ -554,13 +558,17 @@ impl<'m, C: Coder> Io<'m, C> {
         }
     }
     fn bytes(&mut self, data: Option<&[u8]>, n: usize, out: &mut Vec<u8>) {
-        self.bytes_to(data, n, |b| out.push(b));
+        self.bytes_to(data, n, |b| {
+            out.push(b);
+            true
+        });
     }
-    /// Codes `n` bytes (those of `data`, which holds them, when encoding) and hands each to `keep`.
-    fn bytes_to(&mut self, data: Option<&[u8]>, n: usize, mut keep: impl FnMut(u8)) {
+    /// Codes `n` bytes (those of `data`, which holds them, when encoding) and hands each to `keep`, which says
+    /// whether to go on: once it says no (the decoder's file had no room), the coding stops at the next step.
+    fn bytes_to(&mut self, data: Option<&[u8]>, n: usize, mut keep: impl FnMut(u8) -> bool) {
         let step = usize::try_from(self.rules.deadline_step()).unwrap_or(usize::MAX);
-        let (mut i, mut look) = (0, 0);
-        while i < n {
+        let (mut i, mut look, mut more) = (0, 0, true);
+        while i < n && more {
             // Before every CHECK_STEP bytes a look for a damaged file, and at the deadline every `step`.
             if self.c.exhausted() {
                 self.damaged = true;
@@ -573,14 +581,14 @@ impl<'m, C: Coder> Io<'m, C> {
                 look = i.saturating_add(step);
             }
             let end = n.min(i + CHECK_STEP);
-            self.m.code_bytes(&mut self.c, data.map(|d| &d[i..end]), end - i, &mut keep);
+            self.m.code_bytes(&mut self.c, data.map(|d| &d[i..end]), end - i, |b| more &= keep(b));
             i = end;
         }
     }
     /// Codes `n` bytes without keeping them. Not inlined: one copy of the coding loop serves every caller.
     #[inline(never)]
     fn skip(&mut self, data: Option<&[u8]>, n: usize) {
-        self.bytes_to(data, n, |_| ());
+        self.bytes_to(data, n, |_| true);
     }
     /// Codes `n` bytes the decoder makes a stream again from, which it keeps in `out`. The encoder makes
     /// nothing again (see `Restored`), so it keeps none.
@@ -933,8 +941,15 @@ pub fn crafted_claim(input: &[u8], claim: u64) -> Vec<u8> {
     let zeros = Plan::Rebuilt { params, src, dlen: claim, tail: Vec::new(), lep: None, looks: false, plain: false };
     let plans = vec![Plan::Syntax(0, input.len()), zeros];
     let mut stats = PackStats::default();
-    let (_, enc) =
-        run(Encoder::new(), Some(input), Some(plans), input.len(), &PackOptions::default(), &mut stats, claim as u64);
+    let (_, enc) = run(
+        Encoder::new(),
+        Restored::Counted(input, 0),
+        Some(plans),
+        input.len(),
+        &PackOptions::default(),
+        &mut stats,
+        claim as u64,
+    );
     let mut out = header(VERSION, input, claim as u64);
     out.extend_from_slice(&enc.finish());
     out
@@ -1066,48 +1081,104 @@ fn unlepton(_data: &[u8]) -> Option<Vec<u8>> {
 /// an encrypted payload, encrypted again from the bytes it was given. Within the turn of an encrypted stream's
 /// payload it counts the decrypted bytes, which are replaced by the encrypted ones before anything looks back.
 enum Restored<'a> {
-    Built(Vec<u8>),
+    /// The decoder's file; the length its header declares; whether memory had no room for more (then nothing
+    /// more is kept, and the restore stops); and whether that can be (`unpack`), or no room is an abort as
+    /// anywhere else (pack's own restore check, so that what `pack` writes never depends on the memory it had).
+    Built {
+        file: Vec<u8>,
+        declared: usize,
+        short: bool,
+        fallible: bool,
+    },
     Counted(&'a [u8], usize),
 }
 
+/// Room in the decoder's file for `more` bytes: twice what it has, as a vector takes, but not past the length
+/// the header declares (a 128 MiB file takes 128 MiB, not 256). Where `fallible`, asked for with
+/// `try_reserve_exact`, so that no memory is an error (`UnpackError::TooLong`), not an abort. False: there was
+/// none.
+fn room(file: &mut Vec<u8>, more: usize, declared: usize, fallible: bool) -> bool {
+    let need = file.len().saturating_add(more);
+    if need <= file.capacity() {
+        return true;
+    }
+    let want = grown_room(file.capacity(), need, declared);
+    if !fallible {
+        file.reserve_exact(want - file.len());
+        return true;
+    }
+    #[cfg(test)]
+    if tests::no_room(declared, want) {
+        return false;
+    }
+    file.try_reserve_exact(want - file.len()).is_ok()
+}
+
 impl Restored<'_> {
+    /// The decoder's file, empty, for a header that declares `declared` bytes.
+    fn file(declared: usize, fallible: bool) -> Self {
+        Restored::Built { file: Vec::with_capacity(reserve(declared)), declared, short: false, fallible }
+    }
     fn len(&self) -> usize {
         match self {
-            Restored::Built(v) => v.len(),
+            Restored::Built { file, .. } => file.len(),
             Restored::Counted(_, n) => *n,
         }
     }
     /// The bytes restored so far, for looking back (at the dictionary before a stream, say).
     fn view(&self) -> &[u8] {
         match self {
-            Restored::Built(v) => v,
+            Restored::Built { file, .. } => file,
             Restored::Counted(d, n) => &d[..(*n).min(d.len())],
         }
     }
-    fn keep(&mut self, b: u8) {
+    /// Keeps `b`; false once memory had no room for the decoder's file (nothing more is kept then).
+    fn keep(&mut self, b: u8) -> bool {
         match self {
-            Restored::Built(v) => v.push(b),
-            Restored::Counted(_, n) => *n += 1,
+            Restored::Built { file, declared, short, fallible } => {
+                *short = *short || !room(file, 1, *declared, *fallible);
+                if !*short {
+                    file.push(b);
+                }
+                !*short
+            }
+            Restored::Counted(_, n) => {
+                *n += 1;
+                true
+            }
         }
     }
-    fn keep_all(&mut self, x: &[u8]) {
+    fn keep_all(&mut self, x: &[u8]) -> bool {
         match self {
-            Restored::Built(v) => v.extend_from_slice(x),
-            Restored::Counted(_, n) => *n += x.len(),
+            Restored::Built { file, declared, short, fallible } => {
+                *short = *short || !room(file, x.len(), *declared, *fallible);
+                if !*short {
+                    file.extend_from_slice(x);
+                }
+                !*short
+            }
+            Restored::Counted(_, n) => {
+                *n += x.len();
+                true
+            }
         }
     }
     fn truncate(&mut self, len: usize) {
         match self {
-            Restored::Built(v) => v.truncate(len),
+            Restored::Built { file, .. } => file.truncate(len),
             Restored::Counted(_, n) => *n = len.min(*n),
         }
     }
     /// The decoder's file (the encoder keeps none).
     fn into_file(self) -> Vec<u8> {
         match self {
-            Restored::Built(v) => v,
+            Restored::Built { file, .. } => file,
             Restored::Counted(..) => Vec::new(),
         }
+    }
+    /// Whether memory had no room for the decoder's file.
+    fn short(&self) -> bool {
+        matches!(self, Restored::Built { short: true, .. })
     }
 }
 
@@ -1285,14 +1356,15 @@ impl Decoded {
     }
 }
 
-/// One pass of the format: encoding `d` with its `plans` (Some) or rebuilding it (None). The same code runs
-/// both ways so the model sees exactly the same sequence of events. `opt` only guides the encoder's choices,
+/// One pass of the format: encoding the input `out` counts (`Restored::Counted`) with its `plans` (Some), or
+/// rebuilding the file into `out` (`Restored::file`, `plans` None). The same code runs both ways so the model
+/// sees exactly the same sequence of events. `opt` only guides the encoder's choices,
 /// which are stored (among them whether encrypted streams are stored decrypted, see `sealed`), and gives
 /// the deadline. `budget` is what the parts may claim in all: what the plans claim for the encoder, what the
 /// header declares for the decoder.
 fn run<'d, C: Coder>(
     c: C,
-    d: Option<&'d [u8]>,
+    mut out: Restored<'d>,
     plans: Option<Vec<Plan>>,
     total_len: usize,
     opt: &PackOptions,
@@ -1300,6 +1372,10 @@ fn run<'d, C: Coder>(
     budget: u64,
 ) -> (Restored<'d>, C) {
     let mut model = primed(table_bits(total_len, &opt.rules), &opt.rules);
+    // The history holds the bytes restored, the decoded ones (each part's within what the file claims) and
+    // what the parts' headers code.
+    let claimed = usize::try_from(budget).unwrap_or(usize::MAX);
+    model.bound_history(model.hist_len().saturating_add(total_len).saturating_add(claimed).saturating_add(HEADER_ROOM));
     let mut io = Io {
         m: &mut model,
         rules: &opt.rules,
@@ -1310,9 +1386,9 @@ fn run<'d, C: Coder>(
         deadline: opt.deadline,
         timed_out: false,
     };
-    let mut out = match d {
-        Some(d) => Restored::Counted(d, 0),
-        None => Restored::Built(Vec::with_capacity(reserve(total_len))),
+    let d = match out {
+        Restored::Counted(d, _) => Some(d),
+        Restored::Built { .. } => None,
     };
     // Encrypted files: the file key, and the settings of the stream whose decrypted payload comes next with
     // where that payload starts in `out`.
@@ -1339,7 +1415,7 @@ fn run<'d, C: Coder>(
             #[cfg(feature = "fax")]
             Some(Plan::Fax { .. }) => T_FAX,
         });
-        if io.damaged || out.len() > total_len || io.c.exhausted() || io.out_of_time() {
+        if io.damaged || out.short() || out.len() > total_len || io.c.exhausted() || io.out_of_time() {
             io.damaged = true;
             break;
         }
@@ -1483,7 +1559,9 @@ fn run<'d, C: Coder>(
                         given = Cow::Borrowed(j);
                     }
                     None => match io.m.history(at, n).and_then(unlepton) {
-                        Some(j) => out.keep_all(&j),
+                        Some(j) => {
+                            out.keep_all(&j);
+                        }
                         None => {
                             io.damaged = true;
                             break;
@@ -1551,7 +1629,7 @@ fn run<'d, C: Coder>(
         if tag != T_CRYPT {
             if let Some((s, mark)) = sealing.take() {
                 let plain = match &out {
-                    Restored::Built(v) => &v[mark..],
+                    Restored::Built { file, .. } => &file[mark..],
                     Restored::Counted(..) => &given[..],
                 };
                 match crypt_key
@@ -1585,6 +1663,8 @@ fn run<'d, C: Coder>(
     }
     stats.timed_out = io.timed_out;
     stats.bypassed = io.m.bypassed;
+    #[cfg(test)]
+    tests::HISTORY.set((io.m.hist_len(), io.m.hist_room()));
     let Io { c, .. } = io;
     (out, c)
 }
@@ -1727,6 +1807,7 @@ fn payload<C: Coder>(
                     if feed.is_none() {
                         made.extend_from_slice(x)
                     }
+                    true
                 };
                 type1::code(io, font_in.flatten().as_deref(), dlen, dict.as_ref(), inf.kind, keep, stats);
                 decoded = Decoded::Bytes(made);
@@ -1955,11 +2036,26 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
         std::thread::scope(|s| {
             let check = par::spawn(s, move || {
                 let mut st = PackStats::default();
-                let (restored, _) = run(pipe::stream_decoder(rx), None, None, input.len(), &back, &mut st, claimed);
+                let (restored, _) = run(
+                    pipe::stream_decoder(rx),
+                    Restored::file(input.len(), false),
+                    None,
+                    input.len(),
+                    &back,
+                    &mut st,
+                    claimed,
+                );
                 !st.damaged && restored.view() == input
             })?;
-            let (copy, enc) =
-                run(pipe::TeeEncoder::new(tx), Some(input), plans.take(), input.len(), opt, &mut stats, claimed);
+            let (copy, enc) = run(
+                pipe::TeeEncoder::new(tx),
+                Restored::Counted(input, 0),
+                plans.take(),
+                input.len(),
+                opt,
+                &mut stats,
+                claimed,
+            );
             debug_assert!(stats.timed_out || copy.len() == input.len());
             let mut out = head();
             out.extend_from_slice(&enc.finish());
@@ -1969,13 +2065,14 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
     let (out, restored) = match alongside.flatten() {
         Some(r) => r,
         None => {
-            let (copy, enc) = run(Encoder::new(), Some(input), plans.take(), input.len(), opt, &mut stats, claimed);
+            let (copy, enc) =
+                run(Encoder::new(), Restored::Counted(input, 0), plans.take(), input.len(), opt, &mut stats, claimed);
             debug_assert!(stats.timed_out || copy.len() == input.len());
             let mut out = head();
             out.extend_from_slice(&enc.finish());
             // The check accepts exactly what this pack declares, whatever the caller's budget was.
             let check_opt = UnpackOptions { max_decoded: claimed, ..UnpackOptions::default() };
-            let restored = !stats.timed_out && matches!(unpack_with(&out, &check_opt), Ok(back) if back == input);
+            let restored = !stats.timed_out && matches!(restore(&out, &check_opt, false), Ok(back) if back == input);
             (out, restored)
         }
     };
@@ -2013,7 +2110,8 @@ pub enum UnpackError {
     NotAnArchive,
     /// An archive version this build doesn't read (`VERSION`, `VERSION_PROFILE` and 2 are read).
     UnknownVersion(u8),
-    /// The header declares more than `UnpackOptions::max_len` bytes (nothing was decoded for it).
+    /// The header declares more than `UnpackOptions::max_len` bytes (nothing was decoded for it), or more than
+    /// memory had room for (`limit`: the bytes restored when it had no more).
     TooLong { declared: u64, limit: u64 },
     /// The header declares parts claiming more than `UnpackOptions::max_decoded` bytes in all (nothing was
     /// decoded for it).
@@ -2040,7 +2138,7 @@ impl std::fmt::Display for UnpackError {
                 )
             }
             UnpackError::TooLong { declared, limit } => {
-                write!(f, "the archive restores to {declared} bytes, more than the limit of {limit}")
+                write!(f, "the archive restores to {declared} bytes, more than the length limit or memory has room for ({limit})")
             }
             UnpackError::TooMuchDecoded { declared, limit } => {
                 write!(f, "the archive's parts claim {declared} decoded bytes, more than the limit of {limit}")
@@ -2070,6 +2168,11 @@ pub fn unpack(a: &[u8]) -> Result<Vec<u8>, UnpackError> {
 /// or parts claiming more than `opt.max_decoded` decoded bytes in all, is refused before anything is decoded
 /// or reserved for it.
 pub fn unpack_with(a: &[u8], opt: &UnpackOptions) -> Result<Vec<u8>, UnpackError> {
+    restore(a, opt, true)
+}
+
+/// `unpack_with`; where not `fallible` (pack's own check), no room for the file is an abort, as anywhere else.
+fn restore(a: &[u8], opt: &UnpackOptions, fallible: bool) -> Result<Vec<u8>, UnpackError> {
     use UnpackError::*;
     if a.len() < 6 || &a[..4] != MAGIC {
         return Err(NotAnArchive);
@@ -2102,7 +2205,11 @@ pub fn unpack_with(a: &[u8], opt: &UnpackOptions) -> Result<Vec<u8>, UnpackError
         VERSION | VERSION_PROFILE => {
             let mut stats = PackStats::default();
             let dec_opt = PackOptions { deadline: opt.deadline, rules, ..PackOptions::default() };
-            let (out, _) = run(Decoder::new(body), None, None, len, &dec_opt, &mut stats, claimed);
+            let (out, _) =
+                run(Decoder::new(body), Restored::file(len, fallible), None, len, &dec_opt, &mut stats, claimed);
+            if out.short() {
+                return Err(TooLong { declared: len as u64, limit: out.len() as u64 });
+            }
             let out = out.into_file();
             if stats.timed_out {
                 return Err(TimedOut);
@@ -2212,8 +2319,15 @@ mod tests {
     /// the file, and stops; the pack ends there).
     fn pack_declaring(d: &[u8], plans: Vec<Plan>, declared: u64) -> Vec<u8> {
         let mut stats = PackStats::default();
-        let (_, enc) =
-            run(Encoder::new(), Some(d), Some(plans), d.len(), &PackOptions::default(), &mut stats, u64::MAX);
+        let (_, enc) = run(
+            Encoder::new(),
+            Restored::Counted(d, 0),
+            Some(plans),
+            d.len(),
+            &PackOptions::default(),
+            &mut stats,
+            u64::MAX,
+        );
         let mut out = header(VERSION, d, declared);
         out.extend_from_slice(&enc.finish());
         out
@@ -2278,6 +2392,64 @@ mod tests {
         let (packed, st) = pack(d);
         assert!(!st.damaged && !st.fallback);
         assert_eq!(unpack(&packed).unwrap(), &d[..]);
+    }
+
+    /// As if memory ended at `.1` bytes for a decoder's file whose header declares `.0` (only one test's file:
+    /// tests run side by side, and a pack's restore check may run on another thread).
+    static NO_ROOM: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((usize::MAX, usize::MAX));
+
+    pub(super) fn no_room(declared: usize, want: usize) -> bool {
+        let (d, up_to) = *NO_ROOM.lock().unwrap_or_else(|e| e.into_inner());
+        declared == d && want > up_to
+    }
+
+    thread_local! {
+        /// The length and the room of the model's history at the end of the last `run` on this thread.
+        pub(super) static HISTORY: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    #[test]
+    fn the_restored_file_takes_the_room_it_declares_or_is_refused() {
+        // 9 MiB of zeros, a 300-byte archive: the file starts with room for 4 MiB and grows to 8 and then to its
+        // own length, not to 16. The model's history grows to that and its header bytes, not to 16 either.
+        let n = 9 << 20;
+        let d = vec![0u8; n];
+        let one = PackOptions { threads: 1, ..PackOptions::default() };
+        let (packed, _) = pack_with(&d, &one);
+        let back = unpack(&packed).unwrap();
+        assert!(back == d && back.capacity() == n, "{}", back.capacity());
+        let (full, hist_room) = HISTORY.get();
+        assert!(full > n && hist_room < n + 2 * HEADER_ROOM, "{full} {hist_room}");
+        // Where memory has no room for 8 MiB: an error with the bytes restored by then, not an abort, and the
+        // restore stops at the end of that step: the history lacks the rest of the part and the end tag.
+        *NO_ROOM.lock().unwrap() = (n, 6 << 20);
+        let short = unpack(&packed);
+        let (len, _) = HISTORY.get();
+        // Pack's own restore check, on this thread or alongside the encoder, takes the room it needs: what pack
+        // writes never depends on the memory it had.
+        let again = [1, 2].map(|threads| pack_with(&d, &PackOptions { threads, ..PackOptions::default() }));
+        *NO_ROOM.lock().unwrap() = (usize::MAX, usize::MAX);
+        assert_eq!(short, Err(UnpackError::TooLong { declared: n as u64, limit: 4 << 20 }));
+        assert_eq!(full - len, n - (4 << 20) - CHECK_STEP + 1);
+        for (a, st) in again {
+            assert!(a == packed && !st.fallback);
+        }
+        // Once there was no room, nothing more is kept, a whole slice or a byte, even where it would fit.
+        *NO_ROOM.lock().unwrap() = (n, 6 << 20);
+        let mut f = Restored::file(n, true);
+        let kept = [f.keep_all(&[0; 4 << 20]), f.keep_all(&[0])];
+        let held = f.len();
+        f.truncate(1);
+        let one = f.keep(0);
+        *NO_ROOM.lock().unwrap() = (usize::MAX, usize::MAX);
+        assert_eq!((kept, held, one, f.len(), f.short()), ([true, false], 4 << 20, false, 1, true));
+        // Twice the room up to the declared length; past it (a damaged file), an eighth more.
+        let mut v = vec![0u8; 4];
+        assert!(room(&mut v, 1, 6, true) && v.capacity() == 6, "{}", v.capacity());
+        let mut v = vec![0u8; 64];
+        assert!(room(&mut v, 1, 6, true) && v.capacity() == 72, "{}", v.capacity());
+        // More than any memory: no room, not a panic.
+        assert!(!room(&mut v, usize::MAX, usize::MAX, true));
     }
 
     #[test]
@@ -2405,7 +2577,15 @@ mod tests {
                 };
                 let mut st = PackStats::default();
                 let plans = vec![Plan::Syntax(0, a), plan, Plan::Syntax(b, d.len())];
-                run(Encoder::new(), Some(&d), Some(plans), d.len(), &PackOptions::default(), &mut st, u64::MAX);
+                run(
+                    Encoder::new(),
+                    Restored::Counted(&d, 0),
+                    Some(plans),
+                    d.len(),
+                    &PackOptions::default(),
+                    &mut st,
+                    u64::MAX,
+                );
                 assert!(st.damaged, "{dict}, {dlen} bytes planned");
             }
         }
@@ -2437,7 +2617,15 @@ mod tests {
         let (len, i) = read_varint(&packed, 5).unwrap();
         let (claimed, i) = read_varint(&packed, i).unwrap();
         let mut st = PackStats::default();
-        run(Decoder::new(&packed[i + HASH_LEN..]), None, None, len as usize, &PackOptions::default(), &mut st, claimed);
+        run(
+            Decoder::new(&packed[i + HASH_LEN..]),
+            Restored::file(len as usize, true),
+            None,
+            len as usize,
+            &PackOptions::default(),
+            &mut st,
+            claimed,
+        );
         assert!(st.damaged && st.decoded_bytes == 0 && st.rebuilt == 0, "{st:?}");
     }
 
