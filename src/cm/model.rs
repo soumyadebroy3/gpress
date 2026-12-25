@@ -248,8 +248,18 @@ fn num_class(v: i32) -> u32 {
     (32 - v.unsigned_abs().leading_zeros()).min(15) | ((v < 0) as u32) << 4
 }
 
+/// The room a buffer that has `cap` and needs `need` grows to: twice what it has, as a vector's does, but not past
+/// `bound` while `need` is within it; past `bound`, an eighth more each time (still few steps, and never twice the
+/// size for a few bytes over).
+pub(crate) fn grown_room(cap: usize, need: usize, bound: usize) -> usize {
+    let room = if need <= bound { cap.saturating_mul(2).max(8).min(bound) } else { cap.saturating_add(cap / 8) };
+    room.max(need)
+}
+
 pub struct Model {
     hist: Vec<u8>,
+    /// The history's room grows to at most this before it is that long (see `bound_history`).
+    hist_bound: usize,
     /// For residual-coded images: the residuals (byte less its prediction) of the last positions before
     /// `rh_end`, in the current segment only (a residual is never read across a segment boundary, nor more than
     /// a row and a pixel back). A ring: position `p` is at `(p - seg_start) & rmask`, and `rmask + 1` is a power
@@ -441,6 +451,7 @@ impl Model {
         let smap: [Counter; 128] = std::array::from_fn(|st| Counter((states.init_p[st] as u32) << 20));
         let mut m = Model {
             hist: Vec::new(),
+            hist_bound: usize::MAX,
             rhist: Vec::new(),
             rmask: 0,
             rh_end: 0,
@@ -847,6 +858,9 @@ impl Model {
     /// The history, the image column, the last bytes and the word follow the byte.
     #[inline(always)]
     fn push_byte(&mut self, b: u8) {
+        if self.hist.len() == self.hist.capacity() {
+            self.grow_history();
+        }
         self.hist.push(b);
         if self.geom.stride > 0 {
             self.col += 1;
@@ -1486,6 +1500,19 @@ impl Model {
         }
     }
 
+    /// The history's room stays within `n` bytes while it is shorter (an archive's declared bytes): a history of
+    /// 128 MiB takes 128 MiB, not the 256 MiB that doubling gives. Past `n` it grows as a vector does.
+    pub fn bound_history(&mut self, n: usize) {
+        self.hist_bound = n;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_history(&mut self) {
+        let want = grown_room(self.hist.capacity(), self.hist.len() + 1, self.hist_bound);
+        self.hist.reserve_exact(want - self.hist.len());
+    }
+
     /// The number of bytes coded so far: the history's length.
     pub fn hist_len(&self) -> usize {
         self.hist.len()
@@ -1507,6 +1534,21 @@ mod tests {
         fn code16(&mut self, bit: Option<u32>, _p: u32) -> u32 {
             bit.unwrap_or(0)
         }
+    }
+
+    #[test]
+    fn the_history_takes_the_room_it_is_bounded_to() {
+        // 10,000 bytes under a bound of 10,000 take room for 10,000, where doubling gives 16,384; a byte past the
+        // bound adds an eighth.
+        let mut m = Model::new(12, &ArchiveRules::default());
+        m.bound_history(10_000);
+        let mut n = Null;
+        for k in 0..10_000u32 {
+            m.code_byte(&mut n, Some((k % 251) as u8));
+        }
+        assert_eq!(m.hist.capacity(), 10_000);
+        m.code_byte(&mut n, Some(0));
+        assert_eq!(m.hist.capacity(), 11_250);
     }
 
     #[test]

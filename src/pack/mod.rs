@@ -19,7 +19,7 @@
 //! `UnpackOptions`).
 
 use crate::clock::{self, Deadline};
-use crate::cm::model::{Geom, Kind, Model};
+use crate::cm::model::{grown_room, Geom, Kind, Model};
 use crate::cm::{Coder, Decoder, Encoder};
 use crate::flate::{zlib, zlibexact};
 use crate::par;
@@ -1066,48 +1066,80 @@ fn unlepton(_data: &[u8]) -> Option<Vec<u8>> {
 /// an encrypted payload, encrypted again from the bytes it was given. Within the turn of an encrypted stream's
 /// payload it counts the decrypted bytes, which are replaced by the encrypted ones before anything looks back.
 enum Restored<'a> {
-    Built(Vec<u8>),
+    /// The decoder's file, the length its header declares, and whether memory had no room for more (then
+    /// nothing more is kept, and the restore stops).
+    Built(Vec<u8>, usize, bool),
     Counted(&'a [u8], usize),
+}
+
+/// Room in the decoder's file for `more` bytes: twice what it has, as a vector takes, but not past the length
+/// the header declares (a 128 MiB file takes 128 MiB, not 256), and asked for with `try_reserve_exact`, so that
+/// no memory is an error (`UnpackError::TooLong`), not an abort. False: there was none.
+fn room(file: &mut Vec<u8>, more: usize, declared: usize) -> bool {
+    let need = file.len().saturating_add(more);
+    if need <= file.capacity() {
+        return true;
+    }
+    let want = grown_room(file.capacity(), need, declared);
+    #[cfg(test)]
+    if want > tests::ROOM_UP_TO.get() {
+        return false;
+    }
+    file.try_reserve_exact(want - file.len()).is_ok()
 }
 
 impl Restored<'_> {
     fn len(&self) -> usize {
         match self {
-            Restored::Built(v) => v.len(),
+            Restored::Built(v, ..) => v.len(),
             Restored::Counted(_, n) => *n,
         }
     }
     /// The bytes restored so far, for looking back (at the dictionary before a stream, say).
     fn view(&self) -> &[u8] {
         match self {
-            Restored::Built(v) => v,
+            Restored::Built(v, ..) => v,
             Restored::Counted(d, n) => &d[..(*n).min(d.len())],
         }
     }
     fn keep(&mut self, b: u8) {
         match self {
-            Restored::Built(v) => v.push(b),
+            Restored::Built(v, declared, short) => {
+                *short = *short || !room(v, 1, *declared);
+                if !*short {
+                    v.push(b);
+                }
+            }
             Restored::Counted(_, n) => *n += 1,
         }
     }
     fn keep_all(&mut self, x: &[u8]) {
         match self {
-            Restored::Built(v) => v.extend_from_slice(x),
+            Restored::Built(v, declared, short) => {
+                *short = *short || !room(v, x.len(), *declared);
+                if !*short {
+                    v.extend_from_slice(x);
+                }
+            }
             Restored::Counted(_, n) => *n += x.len(),
         }
     }
     fn truncate(&mut self, len: usize) {
         match self {
-            Restored::Built(v) => v.truncate(len),
+            Restored::Built(v, ..) => v.truncate(len),
             Restored::Counted(_, n) => *n = len.min(*n),
         }
     }
     /// The decoder's file (the encoder keeps none).
     fn into_file(self) -> Vec<u8> {
         match self {
-            Restored::Built(v) => v,
+            Restored::Built(v, ..) => v,
             Restored::Counted(..) => Vec::new(),
         }
+    }
+    /// Whether memory had no room for the decoder's file.
+    fn short(&self) -> bool {
+        matches!(self, Restored::Built(_, _, true))
     }
 }
 
@@ -1300,6 +1332,10 @@ fn run<'d, C: Coder>(
     budget: u64,
 ) -> (Restored<'d>, C) {
     let mut model = primed(table_bits(total_len, &opt.rules), &opt.rules);
+    // The history holds the bytes restored and the decoded ones (each part's within what the file claims).
+    model.bound_history(
+        model.hist_len().saturating_add(total_len).saturating_add(usize::try_from(budget).unwrap_or(usize::MAX)),
+    );
     let mut io = Io {
         m: &mut model,
         rules: &opt.rules,
@@ -1312,7 +1348,7 @@ fn run<'d, C: Coder>(
     };
     let mut out = match d {
         Some(d) => Restored::Counted(d, 0),
-        None => Restored::Built(Vec::with_capacity(reserve(total_len))),
+        None => Restored::Built(Vec::with_capacity(reserve(total_len)), total_len, false),
     };
     // Encrypted files: the file key, and the settings of the stream whose decrypted payload comes next with
     // where that payload starts in `out`.
@@ -1339,7 +1375,7 @@ fn run<'d, C: Coder>(
             #[cfg(feature = "fax")]
             Some(Plan::Fax { .. }) => T_FAX,
         });
-        if io.damaged || out.len() > total_len || io.c.exhausted() || io.out_of_time() {
+        if io.damaged || out.short() || out.len() > total_len || io.c.exhausted() || io.out_of_time() {
             io.damaged = true;
             break;
         }
@@ -1551,7 +1587,7 @@ fn run<'d, C: Coder>(
         if tag != T_CRYPT {
             if let Some((s, mark)) = sealing.take() {
                 let plain = match &out {
-                    Restored::Built(v) => &v[mark..],
+                    Restored::Built(v, ..) => &v[mark..],
                     Restored::Counted(..) => &given[..],
                 };
                 match crypt_key
@@ -2010,7 +2046,8 @@ pub enum UnpackError {
     NotAnArchive,
     /// An archive version this build doesn't read (`VERSION`, `VERSION_PROFILE` and 2 are read).
     UnknownVersion(u8),
-    /// The header declares more than `UnpackOptions::max_len` bytes (nothing was decoded for it).
+    /// The header declares more than `UnpackOptions::max_len` bytes (nothing was decoded for it), or more than
+    /// memory had room for (`limit`: the bytes restored when it had no more).
     TooLong { declared: u64, limit: u64 },
     /// The header declares parts claiming more than `UnpackOptions::max_decoded` bytes in all (nothing was
     /// decoded for it).
@@ -2100,6 +2137,9 @@ pub fn unpack_with(a: &[u8], opt: &UnpackOptions) -> Result<Vec<u8>, UnpackError
             let mut stats = PackStats::default();
             let dec_opt = PackOptions { deadline: opt.deadline, rules, ..PackOptions::default() };
             let (out, _) = run(Decoder::new(body), None, None, len, &dec_opt, &mut stats, claimed);
+            if out.short() {
+                return Err(TooLong { declared: len as u64, limit: out.len() as u64 });
+            }
             let out = out.into_file();
             if stats.timed_out {
                 return Err(TimedOut);
@@ -2275,6 +2315,33 @@ mod tests {
         let (packed, st) = pack(d);
         assert!(!st.damaged && !st.fallback);
         assert_eq!(unpack(&packed).unwrap(), &d[..]);
+    }
+
+    thread_local! {
+        /// The most room `room` gives the decoder's file on this thread, as if memory ended there.
+        pub(super) static ROOM_UP_TO: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    }
+
+    #[test]
+    fn the_restored_file_takes_the_room_it_declares_or_is_refused() {
+        // 9 MiB of zeros, a 300-byte archive: the file starts with room for 4 MiB and grows to 8 and then to its
+        // own length, not to 16.
+        let d = vec![0u8; 9 << 20];
+        let (packed, _) = pack(&d);
+        let back = unpack(&packed).unwrap();
+        assert!(back == d && back.capacity() == d.len(), "{}", back.capacity());
+        // Where memory has no room for 8 MiB: an error with the bytes restored by then, not an abort.
+        ROOM_UP_TO.set(6 << 20);
+        let short = unpack(&packed);
+        ROOM_UP_TO.set(usize::MAX);
+        assert_eq!(short, Err(UnpackError::TooLong { declared: 9 << 20, limit: 4 << 20 }));
+        // Twice the room up to the declared length; past it (a damaged file), an eighth more.
+        let mut v = vec![0u8; 4];
+        assert!(room(&mut v, 1, 6) && v.capacity() == 6, "{}", v.capacity());
+        let mut v = vec![0u8; 64];
+        assert!(room(&mut v, 1, 6) && v.capacity() == 72, "{}", v.capacity());
+        // More than any memory: no room, not a panic.
+        assert!(!room(&mut v, usize::MAX, usize::MAX));
     }
 
     #[test]

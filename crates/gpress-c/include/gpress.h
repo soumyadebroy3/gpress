@@ -35,7 +35,8 @@ enum {
                                             gpress_optimize_to_size also effort_is_engine_level or
                                             a lossy override) */
   GPRESS_ERR_TIME_BUDGET = 6,            /* the time budget ran out; the input is unchanged */
-  GPRESS_ERR_DECLARED_TOO_LARGE = 7,     /* expand: the archive declares more than options.max_len bytes */
+  GPRESS_ERR_DECLARED_TOO_LARGE = 7,     /* expand: the archive declares more than options.max_len bytes,
+                                            or more than memory had room for */
   GPRESS_ERR_NEEDS_EXISTING_LIBRARY = 8, /* expand: the archive has parts made with the existing library
                                             (Lepton) and this build doesn't have it */
   GPRESS_ERR_DECODED_TOO_LARGE = 9,      /* expand: the archive declares more decoded bytes than
