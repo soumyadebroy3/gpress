@@ -16,7 +16,7 @@
 //! --max-stream BYTES (normal PDF), --max-stream-archive BYTES, --max-decoded BYTES (the archive's decoded-bytes
 //! budget, for pack and unpack), --max-len BYTES (unpack: a file declaring more is refused),
 //! --objects-per-stream N, --time-budget MS (give up after that long), --ignore-conformance,
-//! --no-flate-over-jpeg, --no-jpeg-tables, --no-jbig2, --palette, --keep-encrypted, --store-budget BYTES
+//! --no-flate-over-jpeg, --no-jpeg-tables, --no-jbig2, --palette, --keep-encrypted
 //! (normal PDF), --photo-ppi N, --art-ppi N, --jpeg-quality N (normal PDF: each sets one setting of the lossy
 //! image step, see `gpress::Lossy`, over the effort's; 0 leaves it as it is), --rule NAME=VALUE (one of the
 //! engine's tuning values by its name, such as lossy_min_saving=20; several with commas between or the flag
@@ -48,7 +48,7 @@
 //! length over the limit, 8 needs the existing library, 9 decoded bytes over the limit, 10 needs a feature
 //! this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
 
-use gpress::flate::{self, Options};
+use gpress::{flate, par};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{BufRead, Read, Write};
@@ -94,7 +94,7 @@ options: --effort N (0, 20, 40 lossless: fast .. smallest, default 40; 60, 80, 1
          --max-input BYTES   --max-stream BYTES (normal PDF)   --max-stream-archive BYTES   --max-decoded BYTES (archive,
          pack and unpack)   --max-len BYTES (unpack)   --objects-per-stream N   --time-budget MS   --ignore-conformance
          --no-flate-over-jpeg   --no-jpeg-tables   --no-jbig2   --palette   --keep-encrypted
-         --store-budget BYTES (normal PDF)   --photo-ppi N   --art-ppi N   --jpeg-quality N (one setting of the lossy
+         --photo-ppi N   --art-ppi N   --jpeg-quality N (one setting of the lossy
          image step each, over the effort's)
          --rule NAME=VALUE (a tuning value by name, such as lossy_min_saving=20; again, or with commas, for more;
          docs/reference.md, \"Rules\", has the names, defaults and ranges)
@@ -120,7 +120,6 @@ const WITH_VALUE: &[&str] = &[
     "--max-len",
     "--objects-per-stream",
     "--time-budget",
-    "--store-budget",
     "--photo-ppi",
     "--art-ppi",
     "--jpeg-quality",
@@ -260,9 +259,6 @@ fn main() {
     if let Some(ms) = num("--time-budget") {
         lib.time_budget = Some(Duration::from_millis(ms));
     }
-    if let Some(n) = size("--store-budget") {
-        lib.store_budget = n;
-    }
     lib.respect_conformance = !flag("--ignore-conformance");
     lib.flate_over_jpeg = !flag("--no-flate-over-jpeg");
     lib.jpeg_tables = !flag("--no-jpeg-tables");
@@ -319,7 +315,7 @@ fn main() {
         opt.fast = v as u8;
     }
     if threads > 0 {
-        opt.shared = Some(flate::deflate::Shared::new(threads));
+        opt.pool = Some(par::Pool::new(threads));
     }
     if let Some(f) = pos.first().and_then(|t| tool_needs(t)) {
         fail(&gpress::Error::NeedsFeature(f));
@@ -346,11 +342,6 @@ fn main() {
                     }
                 };
                 let t = Instant::now();
-                // A fresh pool (and memory of inputs) for each file.
-                let opt = Options {
-                    shared: opt.shared.as_ref().map(|_| flate::deflate::Shared::new(threads)),
-                    ..opt.clone()
-                };
                 let z = flate::deflate_zlib(&data, &opt);
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
                 let ok = flate::zlib::unwrap(&z, data.len() + 1).map(|u| u.data == data).unwrap_or(false);

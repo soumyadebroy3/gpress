@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""What the threads and the store of outputs do for the normal-PDF writer, file by file.
+"""What the threads do for the normal-PDF writer, file by file.
 
   p5.py run    NAME --engine BIN [--set S | --files F,G] [--efforts 0,20,100] [--threads 1,2,0] [--limit N]
-                    [--store-budget B] [--timeout S] [--corpus DIR]
+                    [--timeout S] [--corpus DIR]
   p5.py report NAME [--base OTHER]
 
 `run` optimizes every file at each effort and thread count, one process at a time, with PDFE_DEBUG set, and
@@ -11,22 +11,20 @@ soon as it is done, so a run that is stopped goes on where it left off. A row ho
 figures (wall and CPU time, peak resident set), the SHA-256 of its output and the engine's summary of the
 file, the line
 
-  plan: S streams, J jobs (I identical to an earlier one, H sharing their input); store: budget B, peak P
-  bytes, K kept, X hits, Y computed, about Z s saved; segments planned once: N
+  plan: S streams, J jobs (I identical to an earlier one)
 
-(on one line). A file the engine leaves as it is before its streams are planned has no such line. The output
+A file the engine leaves as it is before its streams are planned has no such line. The output
 is deleted before each run, and the child's standard error goes to a file, never to a pipe: the debug lines
 of a big file would fill one. --limit N takes the N smallest files of the list. The files of one effort are
 run in turn, each at every thread count before the next, so slow drifts of the machine hit every count alike.
 
 `report` prints, for each effort:
 - the files whose output is the same at every thread count;
-- the work saved: streams not encoded again (identical to an earlier one), encodes the store answered and
-  segments planned once (at the first thread count, one if it was run);
+- the work saved: streams not encoded again (identical to an earlier one);
 - CPU time at that count, and at each other count as a multiple of it;
 - wall time, the busy share CPU / (T x wall) and the mean idle share of a file, 1 - CPU / (T x wall); these
   mean something on a quiet machine only;
-- the store's peak and the peak resident set (with the floor this interpreter puts under it).
+- the peak resident set (with the floor this interpreter puts under it).
 With --base, also the CPU time saved against the other run on the files where repeats were found (the base
 may be an engine without the summary line; the repeats are this run's).
 
@@ -40,11 +38,8 @@ SETS = os.path.join(HERE, 'sets')
 CORPUS = os.environ.get('CORPUS') or os.path.join(HERE, 'corpus')
 
 SUMMARY = re.compile(
-    rb'^plan: (\d+) streams, (\d+) jobs \((\d+) identical to an earlier one, (\d+) sharing their input\); '
-    rb'store: budget (\d+), peak (\d+) bytes, (\d+) kept, (\d+) hits, (\d+) computed, about ([0-9.]+) s saved; '
-    rb'segments planned once: (\d+)\s*$')
-FIELDS = ['streams', 'jobs', 'identical', 'sharing', 'budget', 'peak', 'kept', 'hits', 'computed', 'saved',
-          'segments']
+    rb'^plan: (\d+) streams, (\d+) jobs \((\d+) identical to an earlier one\)\s*$')
+FIELDS = ['streams', 'jobs', 'identical']
 CONFIG = re.compile(r'^p5-e(\d+)-t(\d+)\.jsonl$')
 
 
@@ -94,8 +89,7 @@ def summary_of(err_path):
                     found = m
     if not found:
         return None
-    values = [float(x) if k == 'saved' else int(x) for k, x in zip(FIELDS, found.groups())]
-    return dict(zip(FIELDS, values))
+    return dict(zip(FIELDS, map(int, found.groups())))
 
 
 def tail(path, n=300):
@@ -105,15 +99,13 @@ def tail(path, n=300):
         return f.read().decode('utf-8', 'replace')
 
 
-def run_one(engine, src, out, err_path, effort, threads, budget, timeout):
+def run_one(engine, src, out, err_path, effort, threads, timeout):
     """One optimize: the child's return code, wall, CPU and peak memory, and what it wrote."""
     if os.path.exists(out):
         os.remove(out)
     # Both flags: a build from before the effort levels knows only --effort (it skips the other), and in a
     # later one --engine-effort decides.
     cmd = [engine, 'optimize', src, out, '--effort', str(effort), '--engine-effort', str(effort), '--threads', str(threads)]
-    if budget is not None:
-        cmd += ['--store-budget', str(budget)]
     env = dict(os.environ, PDFE_DEBUG='1')
     timed_out = []
     with open(err_path, 'wb') as err:
@@ -160,14 +152,14 @@ def cmd_run(a):
         files = sorted(files, key=lambda f: os.path.getsize(path_of(f)))[:a.limit]
     d = run_dir(a.name)
     os.makedirs(d, exist_ok=True)
-    meta = {'engine': os.path.abspath(a.engine), 'engine_sha256': sha256_file(a.engine), 'store_budget': a.store_budget,
+    meta = {'engine': os.path.abspath(a.engine), 'engine_sha256': sha256_file(a.engine),
             'cpus': len(os.sched_getaffinity(0)), 'parent_rss_kb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
     meta_path = os.path.join(d, 'p5-meta.json')
     if os.path.exists(meta_path):
         with open(meta_path) as f:
             old = json.load(f)
-        if (old.get('engine_sha256'), old.get('store_budget')) != (meta['engine_sha256'], meta['store_budget']):
-            sys.exit(f'{d} holds rows of another engine or store budget; give the run another name')
+        if old.get('engine_sha256') != meta['engine_sha256']:
+            sys.exit(f'{d} holds rows of another engine; give the run another name')
     else:
         with open(meta_path, 'w') as f:
             json.dump(meta, f, indent=1)
@@ -180,12 +172,11 @@ def cmd_run(a):
                     if rel in done[t]:
                         continue
                     row = {'file': rel, 'effort': e, 'threads': t, 'in_bytes': os.path.getsize(path_of(rel))}
-                    row.update(run_one(a.engine, path_of(rel), out, err, e, t, a.store_budget, a.timeout))
+                    row.update(run_one(a.engine, path_of(rel), out, err, e, t, a.timeout))
                     with open(os.path.join(d, f'p5-e{e}-t{t}.jsonl'), 'a') as w:
                         w.write(json.dumps(row, separators=(',', ':')) + '\n')
                     s = row['summary']
-                    what = (f"{s['jobs']} jobs, {s['hits']} store hits, {s['segments']} segments planned once" if s
-                            else 'no summary')
+                    what = f"{s['jobs']} jobs" if s else 'no summary'
                     print(f"e{e} t{t} {rel}: rc {row['rc']}, cpu {row['cpu']:.2f} s, wall {row['wall']:.2f} s, {what}",
                           flush=True)
 
@@ -235,14 +226,8 @@ def cmd_report(a):
         rows = [by_t[first][f] for f in common if by_t[first][f].get('summary')]
         sums = [r['summary'] for r in rows]
         tot = {k: sum(s[k] for s in sums) for k in FIELDS}
-        top = max(rows, key=lambda r: r['summary']['peak'], default=None)
         print(f'  at threads {first}: {len(sums)} files planned, {tot["streams"]} streams, {tot["jobs"]} jobs '
-              f'({tot["identical"]} identical to an earlier one, {tot["sharing"]} sharing their input)')
-        if sums:
-            asks = tot['hits'] + tot['computed']
-            print(f'  store: {tot["hits"]} hits of {asks} asks, about {tot["saved"]:.2f} s saved; segments planned once: '
-                  f'{tot["segments"]}; the highest peak {top["summary"]["peak"]} bytes of a budget of '
-                  f'{top["summary"]["budget"]} ({top["file"]})')
+              f'({tot["identical"]} identical to an earlier one)')
         base_cpu = sum(by_t[first][f]['cpu'] for f in common)
         for t in counts:
             cpu = sum(by_t[t][f]['cpu'] for f in common)
@@ -259,7 +244,7 @@ def cmd_report(a):
             if not b:
                 print(f'  {a.base}: no rows at effort {e}, threads {first}')
                 continue
-            repeats = lambda s: s is not None and s['identical'] + s['hits'] + s['segments'] > 0
+            repeats = lambda s: s is not None and s['identical'] > 0
             rep = [f for f in common if repeats(by_t[first][f].get('summary')) and ok(b.get(f))]
             old = sum(b[f]['cpu'] for f in rep)
             new = sum(by_t[first][f]['cpu'] for f in rep)
@@ -282,7 +267,6 @@ def main():
     r.add_argument('--efforts', default='0,20,100', help="the engine's own levels, --engine-effort (default 0,20,100)")
     r.add_argument('--threads', default='1,2,0')
     r.add_argument('--limit', type=int, default=0, help='only the N smallest files')
-    r.add_argument('--store-budget', type=int, default=None, help="the engine's --store-budget (default: its own)")
     r.add_argument('--timeout', type=float, default=1800.0, help='seconds per process')
     r.add_argument('--corpus', default=CORPUS, help='the corpus root (default: $CORPUS or bench/corpus)')
     q = sub.add_parser('report')

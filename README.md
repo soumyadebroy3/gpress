@@ -94,7 +94,7 @@ and benchmarks; the comments at the top of
 
 Refused, with nothing written, are a flag the tool doesn't know, a flag given twice (but `--rule`), `--target-size`
 without `optimize`, the deflate tools' own flags without them, an argument too many and a number outside its range.
-The exit status is 2, or 5 where the library checks the number (`--threads`, `--store-budget`,
+The exit status is 2, or 5 where the library checks the number (`--threads`,
 `--objects-per-stream`, `--time-budget`, `--rule`, and 0 for `--max-input`). An option the command has no use for,
 such as `--max-len` for `optimize`, does nothing. A value follows its flag after a space (`--max-input 1000`, not
 `--max-input=1000`). `--help` and `--version` do what they say.
@@ -598,7 +598,7 @@ PDF path, a secret scan of every commit (gitleaks) and a security audit of the w
 
 `tests/features.rs` checks each part's absence in the builds without it, and the other test files run in every
 build each test whose parts it has (`tests/bounds.rs`, `speed.rs` and `memory.rs` test the normal PDF in the web
-build too); `tests/api.rs` shows every option reaching the engine, one at a time, and that the thread count, the store budget and a time budget that doesn't run out never change the output; `tests/interaction.rs` runs
+build too); `tests/api.rs` shows every option reaching the engine, one at a time, and that the thread count and a time budget that doesn't run out never change the output; `tests/interaction.rs` runs
 every feature on an encrypted document (as RC4 and as AES) holding a JPEG, a fax image, a Type 1 font and a zlib
 stream, in both outputs; `tests/pack_format.rs` keeps an archive made by the first build of the format version
 (`tests/data/format-v9.*`), which must still restore and pack to the same bytes.

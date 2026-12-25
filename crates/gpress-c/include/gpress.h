@@ -31,9 +31,9 @@ enum {
   GPRESS_ERR_UNSUPPORTED_VERSION = 3,    /* an archive format version this build doesn't read */
   GPRESS_ERR_INTERNAL = 4,               /* a bug in gpress; the input is unchanged. Please report it. */
   GPRESS_ERR_BAD_ARGUMENT = 5,           /* null input with a non-zero length, or options the engine refuses
-                                            (threads over 64, store_budget over 1 GiB, a wrong rules
-                                            text; for gpress_optimize_to_size also
-                                            effort_is_engine_level or a lossy override) */
+                                            (threads over 64, a wrong rules text; for
+                                            gpress_optimize_to_size also effort_is_engine_level or
+                                            a lossy override) */
   GPRESS_ERR_TIME_BUDGET = 6,            /* the time budget ran out; the input is unchanged */
   GPRESS_ERR_DECLARED_TOO_LARGE = 7,     /* expand: the archive declares more than options.max_len bytes */
   GPRESS_ERR_NEEDS_EXISTING_LIBRARY = 8, /* expand: the archive has parts made with the existing library
@@ -120,9 +120,6 @@ typedef struct gpress_options {
                                      the rule's range, or a text without its NUL fails the call with
                                      GPRESS_ERR_BAD_ARGUMENT and a message that says which values the rule
                                      takes */
-  uint64_t store_budget;          /* normal PDF: bytes of encoded outputs one file keeps, so that a stream
-                                     another one repeats is encoded once; 0 = 2 MiB, at most 1 GiB. Never
-                                     changes the output. Last, so that no other field moved */
 } gpress_options;
 
 typedef struct gpress_buffer {

@@ -1,6 +1,6 @@
 //! The command-line tool's Flate flags: `--fast N`, the engine's level and the effort, the strong encoder's
 //! tuning flags and the thread count, each checked against the library's own output for the same settings;
-//! `--store-budget`; `--target-size`; and the earlier saves it drops. What it refuses: flags it doesn't know, numbers
+//! `--target-size`; and the earlier saves it drops. What it refuses: flags it doesn't know, numbers
 //! out of range, inputs over the limit; and how it writes its output, to a file and to standard output.
 
 use gpress::flate::{self, zlib, Options};
@@ -116,58 +116,6 @@ fn small_pdf() -> Vec<u8> {
         format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes(),
     );
     d
-}
-
-/// `--store-budget BYTES` is the library's `store_budget`: the engine's summary (`PDFE_DEBUG`) names it, the
-/// output is the same at any budget, and a budget past `MAX_STORE_BUDGET` is refused as the library refuses it.
-/// The summary's time saved has the form bench/p5.py reads.
-#[test]
-fn the_store_budget_flag_is_the_library_option() {
-    let dir = std::env::temp_dir().join(format!("gpress-cli-store-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (i, o) = (dir.join("in.pdf"), dir.join("out.pdf"));
-    std::fs::write(&i, small_pdf()).unwrap();
-    let run = |args: &[&str]| {
-        let _ = std::fs::remove_file(&o);
-        let r = Command::new(env!("CARGO_BIN_EXE_gpress"))
-            .arg("optimize")
-            .arg(&i)
-            .arg(&o)
-            .args(["--effort", "0", "--threads", "1"])
-            .args(args)
-            .env("PDFE_DEBUG", "1")
-            .output()
-            .unwrap();
-        (r.status.code(), String::from_utf8_lossy(&r.stderr).into_owned(), std::fs::read(&o).ok())
-    };
-    let (code, log, default) = run(&[]);
-    assert_eq!(code, Some(0), "{log}");
-    assert!(log.contains(&format!("store: budget {},", gpress::Options::default().store_budget)), "{log}");
-    // The time saved, in seconds with three decimals (whole milliseconds), as bench/p5.py reads it.
-    let summary = log.lines().find(|l| l.contains("store: budget")).unwrap_or_default();
-    let saved = summary.split(" computed, about ").nth(1).and_then(|t| t.split(" s saved").next()).unwrap_or_default();
-    let (secs, ms) = saved.split_once('.').unwrap_or_default();
-    assert!(
-        !secs.is_empty()
-            && secs.bytes().all(|b| b.is_ascii_digit())
-            && ms.len() == 3
-            && ms.bytes().all(|b| b.is_ascii_digit()),
-        "{log}"
-    );
-    let default = default.unwrap();
-    assert!(default.len() < std::fs::metadata(&i).unwrap().len() as usize);
-    for budget in ["0", "4096", &gpress::api::MAX_STORE_BUDGET.to_string()] {
-        let (code, log, out) = run(&["--store-budget", budget]);
-        assert_eq!(code, Some(0), "--store-budget {budget}: {log}");
-        assert!(log.contains(&format!("store: budget {budget},")), "--store-budget {budget}: {log}");
-        assert!(out.as_deref() == Some(&default[..]), "--store-budget {budget}");
-    }
-    let over = (gpress::api::MAX_STORE_BUDGET + 1).to_string();
-    let (code, log, out) = run(&["--store-budget", &over]);
-    let refused = gpress::Options::default().store_budget(gpress::api::MAX_STORE_BUDGET + 1).check().unwrap_err();
-    assert_eq!(code, Some(refused.code()), "{log}");
-    assert!(log.contains(&refused.to_string()) && out.is_none(), "{log}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `--target-size V` on `optimize` is the library's `optimize_to_size`: the end of the output line (there only

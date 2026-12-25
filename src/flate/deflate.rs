@@ -15,12 +15,9 @@ use super::parse::{greedy, optimal_nice, Costs, ParseScratch};
 use super::rules::{rule, FlateRules};
 use super::tables::*;
 use crate::clock::{self, Deadline};
-use crate::par::{self, Memo, Pool};
-use std::cell::Cell;
+use crate::par::{self, Pool};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -41,8 +38,8 @@ pub struct Options {
     pub nice: usize,
     /// Merge/split polishing of block boundaries.
     pub polish: bool,
-    /// Threads and earlier results shared by the encodes of one job. Never changes the output.
-    pub shared: Option<Arc<Shared>>,
+    /// The threads the encodes of one job share. Never changes the output.
+    pub pool: Option<Arc<Pool>>,
     /// Once this has passed, the segments still to do are written stored (cheap) so the job ends soon; the
     /// caller checks the deadline afterwards and never uses such an output. Never changes a finished output.
     pub deadline: Deadline,
@@ -105,20 +102,20 @@ impl Options {
             multi_start_limit: v(6),
             nice: v(7),
             polish: v(8) != 0,
-            shared: None,
+            pool: None,
             deadline: Deadline::NONE,
             fast: 0,
             rules: rules.clone(),
         }
     }
 
-    /// Whether two settings give the same output (`shared` and `deadline` never change it; the rules count as a
+    /// Whether two settings give the same output (`pool` and `deadline` never change it; the rules count as a
     /// whole, also those the settings do not use).
     pub fn same_output(&self, other: &Options) -> bool {
         self.fingerprint() == other.fingerprint()
     }
 
-    /// The settings that decide the output (everything but `shared` and `deadline`; the rules as their hash).
+    /// The settings that decide the output (everything but `pool` and `deadline`; the rules as their hash).
     fn fingerprint(&self) -> [usize; 11] {
         [
             self.iterations,
@@ -136,103 +133,11 @@ impl Options {
     }
 }
 
-/// The most bytes a store of outputs keeps, whatever it is asked for (see `Shared::with_store`).
-pub const MAX_STORE_BUDGET: usize = 1 << 30;
-
-/// What the encodes of one job share: a pool of threads, and (optionally) the output for inputs already
-/// encoded with the same settings, so that an input is encoded once. Neither changes any output.
-pub struct Shared {
-    pub pool: Arc<Pool>,
-    /// Kept as long as this `Shared` lives; None: nothing is remembered.
-    memo: Option<Memo<MemoKey, Arc<Done>>>,
-    /// The encoding time the remembered outputs saved, in nanoseconds (for the debug figures).
-    saved: AtomicU64,
-    /// Segments written from the plans of an earlier one like them (for the debug figures); shared with the
-    /// `without_store` of this one.
-    reused_segments: Arc<AtomicUsize>,
-}
-
-/// What an encoded input is remembered by: the hash and length of the data and the settings that matter.
-type MemoKey = (u64, usize, [usize; 11]);
-
-/// A remembered output, and how long it took to make (for the debug figures only).
-struct Done {
-    z: Vec<u8>,
-    took: Duration,
-}
-
-/// What a store of outputs has done and holds (debug figures; they never change an output).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StoreStats {
-    /// Outputs given again, and outputs made.
-    pub hits: usize,
-    pub computed: usize,
-    /// Outputs kept now, and the most bytes they ever took ([`par::ENTRY_COST`] each included).
-    pub kept: usize,
-    pub peak: usize,
-    /// About how much encoding time the outputs given again saved.
-    pub saved: Duration,
-    /// Segments written from the plans of an earlier segment like them, so not planned again (counted with or
-    /// without a store).
-    pub reused_segments: usize,
-}
-
-impl Shared {
-    /// A new pool of `threads` threads, remembering every output of an input small enough to remember (at most
-    /// the rule `remember_up_to` and one segment, see `deflate_zlib`).
-    pub fn new(threads: usize) -> Arc<Shared> {
-        Shared::with_pool(Pool::new(threads), true)
-    }
-
-    /// Encodes that use `pool`; with `remember`, every output of an input small enough to remember is kept for
-    /// later encodes of the same input while this `Shared` lives (one per stream, say, so memory doesn't grow
-    /// with the file).
-    pub fn with_pool(pool: Arc<Pool>, remember: bool) -> Arc<Shared> {
-        Shared::with_memo(pool, remember.then(Memo::new))
-    }
-
-    /// Encodes that use `pool` and one store of outputs (one per file, say): outputs are kept while they
-    /// take at most `budget` bytes in all (at most [`MAX_STORE_BUDGET`]), [`par::ENTRY_COST`] each included,
-    /// and the oldest go first. 0: no store at all.
-    pub fn with_store(pool: Arc<Pool>, budget: usize) -> Arc<Shared> {
-        let budget = budget.min(MAX_STORE_BUDGET);
-        Shared::with_memo(pool, (budget > 0).then(|| Memo::bounded(budget, |d: &Arc<Done>| d.z.len())))
-    }
-
-    fn with_memo(pool: Arc<Pool>, memo: Option<Memo<MemoKey, Arc<Done>>>) -> Arc<Shared> {
-        Arc::new(Shared { pool, memo, saved: AtomicU64::new(0), reused_segments: Arc::default() })
-    }
-
-    /// Encodes on the same pool that remember nothing (candidates ranked by their size alone, say); the
-    /// segments they plan once are counted in this one's figures.
-    pub fn without_store(&self) -> Arc<Shared> {
-        Arc::new(Shared {
-            pool: self.pool.clone(),
-            memo: None,
-            saved: AtomicU64::new(0),
-            reused_segments: self.reused_segments.clone(),
-        })
-    }
-
-    /// What the store of outputs has done and holds (zero without one), and how many segments were not
-    /// planned again.
-    pub fn stats(&self) -> StoreStats {
-        let m = self.memo.as_ref().map(|m| m.stats()).unwrap_or_default();
-        StoreStats {
-            hits: m.hits,
-            computed: m.computed,
-            kept: m.kept,
-            peak: m.peak,
-            saved: Duration::from_nanos(self.saved.load(Ordering::Relaxed)),
-            reused_segments: self.reused_segments.load(Ordering::Relaxed),
-        }
-    }
-}
-
-impl std::fmt::Debug for Shared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Shared({:?})", self.pool)
-    }
+#[cfg(test)]
+thread_local! {
+    /// The calls of `deflate_zlib` on this thread, and the segments written from an earlier one's plans.
+    pub(crate) static ENCODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Raw Deflate data for `data`.
@@ -258,7 +163,7 @@ fn same_segment(data: &[u8], (a, b): (usize, usize), (c, d): (usize, usize)) -> 
 /// `fast` set, the fast encoder, without reuse.
 fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
     if opt.fast > 0 {
-        return super::fast::deflate(data, opt.fast, opt.shared.as_ref().map(|s| &*s.pool), opt.deadline, &opt.rules);
+        return super::fast::deflate(data, opt.fast, opt.pool.as_deref(), opt.deadline, &opt.rules);
     }
     let mut w = BitWriter::with_capacity(data.len() / 2 + 64);
     if data.is_empty() {
@@ -268,7 +173,7 @@ fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
     let seg = opt.segment.max(1);
     let bounds: Vec<(usize, usize)> = (0..data.len()).step_by(seg).map(|a| (a, (a + seg).min(data.len()))).collect();
     let dbg = std::env::var_os("PDFE_DEBUG").is_some();
-    let pool = opt.shared.as_ref().map(|s| &*s.pool);
+    let pool = opt.pool.as_deref();
     // Segments are optimised independently (in parallel when threads are free) and written in order, so the
     // output is the same whatever the number of threads. With more than one thread, a group's segments are
     // planned side by side (a thread that finishes one takes the next of the group instead of waiting for the
@@ -289,9 +194,8 @@ fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
         let todo: Vec<usize> = (0..group.len()).filter(|&k| first[k] == k).collect();
         let reused = group.len() - todo.len();
         if reused > 0 {
-            if let Some(sh) = &opt.shared {
-                sh.reused_segments.fetch_add(reused, Ordering::Relaxed);
-            }
+            #[cfg(test)]
+            REUSED.set(REUSED.get() + reused);
             if dbg {
                 let (a, b) = (group[0].0, group[group.len() - 1].1);
                 eprintln!("segments {a}..{b}: {reused} like an earlier one, planned once");
@@ -360,36 +264,11 @@ fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
     w.finish()
 }
 
-/// Zlib-wrapped data, as PDF's FlateDecode expects. With a remembering `shared`, an input already encoded with
-/// the same settings is not encoded again: the earlier output is reused after checking that it decodes to
-/// this input. Only inputs up to the rule `remember_up_to` (256 KiB) and one segment are remembered, and never
-/// an output made after the deadline. Repeated inputs are small (the largest repeat in the sample corpus is
-/// 152,965 bytes), and one segment is encoded on one thread (as a memo's compute does, see `par::Memo`) at no
-/// cost in parallelism; freedom from deadlock does not need it.
+/// Zlib-wrapped data, as PDF's FlateDecode expects.
 pub fn deflate_zlib(data: &[u8], opt: &Options) -> Vec<u8> {
-    let encode = || super::zlib::wrap(&deflate(data, opt), data);
-    let Some(sh) = opt.shared.as_deref() else { return encode() };
-    let one_segment = if opt.fast > 0 { rule!(opt.rules, "fast_segment") } else { opt.segment.max(1) };
-    let memo = match &sh.memo {
-        Some(memo) if data.len() <= rule!(opt.rules, "remember_up_to").min(one_segment) => memo,
-        _ => return encode(),
-    };
-    let key = (par::hash64(data), data.len(), opt.fingerprint());
-    let fits =
-        |d: &Arc<Done>| super::zlib::unwrap(&d.z, data.len() + 1).is_ok_and(|u| u.data == data && u.trailing == 0);
-    let made = Cell::new(false);
-    let done = memo.get_kept(key, fits, || {
-        made.set(true);
-        let t = clock::now();
-        let z = encode();
-        // Past the deadline some segments may have gone out stored: such an output is never kept.
-        (Arc::new(Done { z, took: clock::since(t) }), !opt.deadline.passed())
-    });
-    if !made.get() {
-        let took = u64::try_from(done.took.as_nanos()).unwrap_or(u64::MAX);
-        sh.saved.fetch_add(took, Ordering::Relaxed);
-    }
-    done.z.to_vec()
+    #[cfg(test)]
+    ENCODES.set(ENCODES.get() + 1);
+    super::zlib::wrap(&deflate(data, opt), data)
 }
 
 struct Plan {
@@ -925,11 +804,11 @@ mod tests {
             assert_eq!(crate::flate::inflate(&want, data.len() + 1).unwrap().data, *data, "case {n}");
             // Threads and jitter seeds (0: no jitter).
             for (t, seed) in [(1, 0), (2, 1), (2, 2), (4, 3), (4, 4)] {
-                let sh = Shared::new(t);
-                let o = Options { shared: Some(sh.clone()), ..opt.clone() };
+                let o = Options { pool: Some(Pool::new(t)), ..opt.clone() };
+                REUSED.set(0);
                 let got = par::jitter::with(seed, || deflate_with(data, &o, true));
                 assert!(got == want, "case {n}, {t} threads, seed {seed}");
-                assert_eq!(sh.stats().reused_segments, *like, "case {n}");
+                assert_eq!(REUSED.get(), *like, "case {n}");
             }
         }
     }
@@ -1079,15 +958,5 @@ mod tests {
         }
         // Parses were skipped both without alternatives and with them.
         assert!(repeats[0] > 0 && repeats[1] > 0, "{repeats:?}");
-    }
-
-    #[test]
-    fn a_store_never_has_more_than_max_store_budget() {
-        let budget = |b: usize| Shared::with_store(Pool::new(1), b).memo.as_ref().map(|m| m.budget());
-        assert_eq!(budget(usize::MAX), Some(MAX_STORE_BUDGET));
-        assert_eq!(budget(MAX_STORE_BUDGET + 1), Some(MAX_STORE_BUDGET));
-        assert_eq!(budget(MAX_STORE_BUDGET), Some(MAX_STORE_BUDGET));
-        assert_eq!(budget(4096), Some(4096));
-        assert_eq!(budget(0), None);
     }
 }

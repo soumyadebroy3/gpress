@@ -323,15 +323,10 @@ archiveTest("an archive rule set by name changes the archive, which still expand
   assert.deepEqual(g.compress(pdf).data, plain);
 });
 
-test("a size in MiB rounds a fraction up, and the store budget is the caller's", () => {
+test("a size in MiB rounds a fraction up", () => {
   // Half a MiB is 1 MiB, not 0, which would be the 1 GiB default.
   const over = new Uint8Array((1 << 20) + 1);
   assert.throws(() => g.optimize(over, { maxInputMiB: 0.5 }), (e) => e instanceof GpressError && e.code === GpressError.TOO_LARGE);
-  // The store never changes the output; past 1 GiB it is refused.
-  const pdf = photoPdf();
-  assert.deepEqual(g.optimize(pdf, { storeBudgetMiB: 0.25 }).data, g.optimize(pdf).data);
-  assert.throws(() => g.optimize(pdf, { storeBudgetMiB: 1025 }), (e) => e instanceof GpressError && e.code === GpressError.INVALID_OPTIONS);
-  assert.throws(() => g.optimizeToSize(pdf, 1, { storeBudgetMiB: 1025 }), (e) => e instanceof GpressError && e.code === GpressError.INVALID_OPTIONS);
 });
 
 archiveTest("the archive's stream limit is maxStreamArchiveMiB, or maxStreamMiB when that is not given", () => {
@@ -390,7 +385,6 @@ test("a number outside its range is refused, not cut down to it", () => {
     [{ photoPpi: 65536 }, "photoPpi is 65536:"],
     [{ objectsPerStream: -1 }, "objectsPerStream is -1:"],
     [{ maxInputMiB: Infinity }, "maxInputMiB is Infinity:"],
-    [{ storeBudgetMiB: 1025 }, "storeBudgetMiB is 1025:"],
   ]) {
     refused(() => g.optimize(pdf, bad), said);
   }
