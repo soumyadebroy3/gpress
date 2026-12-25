@@ -252,13 +252,30 @@ class Pixels:
                 return None
             names = sorted(os.listdir(self.tmp.name), key=lambda n: int(re.sub(r'\D', '', n) or 0))
             rows = [l.split() for l in lst.splitlines()[2:] if l.strip()]
-            for row, name in zip(rows, names):
-                if len(row) > 11 and row[10].isdigit() and row[11].isdigit():
-                    self.poppler_files.setdefault((int(row[10]), int(row[11])), os.path.join(self.tmp.name, name))
+            with pikepdf.open(self.path) as pdf:
+                for row, name in zip(rows, names):
+                    if len(row) > 11 and row[10].isdigit() and row[11].isdigit():
+                        key = (int(row[10]), int(row[11]))
+                        if row[2] in ('mask', 'smask'):
+                            key = mask_of(pdf, key, row[2])
+                        if key:
+                            self.poppler_files.setdefault(key, os.path.join(self.tmp.name, name))
         f = self.poppler_files.get(tuple(objgen))
         if f is None:
             return None
         return pnm_pixels(f)
+
+
+def mask_of(pdf, objgen, kind):
+    """The object number of the mask pdfimages lists as `kind` ('mask' or 'smask') under the number of the image
+    `objgen` it belongs to: its /Mask or /SMask (Poppler draws an image /Mask that is no stencil as a soft mask)."""
+    try:
+        image = pdf.get_object(objgen)
+        keys = ('/Mask', '/SMask') if kind == 'mask' else ('/SMask', '/Mask')
+        mask = next(m for m in (image.get(k) for k in keys) if isinstance(m, pikepdf.Stream))
+        return tuple(mask.objgen)
+    except Exception:
+        return None
 
 
 def pnm_pixels(path):

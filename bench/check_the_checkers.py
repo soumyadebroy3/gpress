@@ -20,11 +20,14 @@ with the original JPEG:
   the same bytes with the tables moved to just before the scan (libjpeg decodes both alike)
                                          -> must be flagged
 
-Three from images made here:
+Five from images made here:
 
   an image of four greys, and the same pixels as an Indexed image: MuPDF alone scales the two differently
                                          -> must be flagged by MuPDF and by no other renderer
   a 1-bit image, and gpress's JBIG2 of it (its decoder leaves other bits after the last pixel of a row)
+                                         -> must pass
+  the same with one pixel flipped        -> must be flagged
+  that 1-bit image as the stencil mask of a grey image, and its JBIG2 there
                                          -> must pass
   the same with one pixel flipped        -> must be flagged
 
@@ -245,11 +248,15 @@ def one_image_pdfs(jpeg, other, w, h, work, name):
     return paths
 
 
-def one_stream_pdf(work, name, w, h, scale, data, **keys):
-    """A one-page PDF that shows this image stream at `scale` points a pixel."""
+def one_stream_pdf(work, name, w, h, scale, data, mask=None, **keys):
+    """A one-page PDF that shows this image stream at `scale` points a pixel; `mask`: the data and entries of a
+    stencil mask for it (its /Mask)."""
     p = pikepdf.new()
     page = p.add_blank_page(page_size=(w * scale, h * scale))
     img = pikepdf.Stream(p, data, Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image, Width=w, Height=h, **keys)
+    if mask:
+        img.Mask = pikepdf.Stream(p, mask[0], Type=pikepdf.Name.XObject, Subtype=pikepdf.Name.Image, Width=w,
+                                  Height=h, ImageMask=True, **mask[1])
     page.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im1=img))
     page.Contents = p.make_stream(f'q {w * scale} 0 0 {h * scale} 0 0 cm /Im1 Do Q'.encode())
     path = os.path.join(work, name)
@@ -379,6 +386,14 @@ def make(text_pdf, rle_pdf, jpeg_pdf, work, fax_pdf=None):
     for flip in (False, True):
         a = one_stream_pdf(work, f'ring-{int(flip)}.pdf', 99, 60, 1, ring(flip), ColorSpace=gray, BitsPerComponent=1)
         cases.append((f"a 1-bit image as JBIG2{', one pixel flipped' * flip}", a, b, flip))
+    # The same as an image's stencil mask: pdfimages lists a mask under its image's object number.
+    grey = bytes(random.Random(2).choices(range(256), k=99 * 60))
+    jbig2 = (RING_JBIG2, dict(BitsPerComponent=1, Filter=pikepdf.Name.JBIG2Decode))
+    b = one_stream_pdf(work, 'masked-jbig2.pdf', 99, 60, 1, grey, mask=jbig2, ColorSpace=gray, **depth)
+    for flip in (False, True):
+        a = one_stream_pdf(work, f'masked-{int(flip)}.pdf', 99, 60, 1, grey, mask=(ring(flip), dict(BitsPerComponent=1)),
+                           ColorSpace=gray, **depth)
+        cases.append((f"a stencil mask as JBIG2{', one pixel flipped' * flip}", a, b, flip))
     if fax_pdf:
         for flip in (False, True):
             with pikepdf.open(fax_pdf) as p:
