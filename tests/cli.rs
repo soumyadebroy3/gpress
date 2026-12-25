@@ -1,7 +1,8 @@
 //! The command-line tool's Flate flags: `--fast N`, the engine's level and the effort, the strong encoder's
 //! tuning flags and the thread count, each checked against the library's own output for the same settings;
 //! `--target-size`; and the earlier saves it drops. What it refuses: flags it doesn't know, numbers
-//! out of range, inputs over the limit; and how it writes its output, to a file and to standard output.
+//! out of range, inputs over the limit; how it writes its output, to a file and to standard output; and, on Linux
+//! with glibc, that its large buffers go back to the system.
 
 use gpress::flate::{self, zlib, Options};
 use std::path::{Path, PathBuf};
@@ -85,7 +86,12 @@ fn the_flate_flags_mean_what_the_library_means() {
 
 /// A one-page PDF with two content streams of the same text, unfiltered (a classic cross-reference table).
 fn small_pdf() -> Vec<u8> {
-    let text = input(20_000);
+    text_pdf(20_000)
+}
+
+/// `small_pdf` with `len` bytes of text in each stream.
+fn text_pdf(len: usize) -> Vec<u8> {
+    let text = input(len);
     let stream = |d: &[u8]| {
         let mut b = format!("<< /Length {} >>\nstream\n", d.len()).into_bytes();
         b.extend_from_slice(d);
@@ -452,6 +458,43 @@ fn standard_output_takes_the_file_alone() {
     assert!(std::fs::read(dir.join("out.pdf")).unwrap() == small);
     // The file itself, though, has to arrive.
     assert_eq!(run("/dev/stdout").stdout(full()).output().unwrap().status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On Linux with glibc the tool holds the allocator's mmap threshold (`pin_mmap_threshold`): a large buffer freed goes
+/// back to the system, so the heap the allocator keeps (`[heap]`) stays far under the megabyte of text encoded. With
+/// the threshold left to move, the buffers after the first large one freed come from that heap, which then holds
+/// several megabytes when the work is done.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn large_buffers_go_back_to_the_system() {
+    use std::io::Read;
+    let (dir, _) = folder("heap");
+    let pdf = text_pdf(500_000);
+    std::fs::write(dir.join("in.pdf"), &pdf).unwrap();
+    // Standard output is a pipe not read yet, and the file is more than a pipe holds: once its first byte is there the
+    // work is done and the tool waits in its last write, so its memory map can be read.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gpress"))
+        .current_dir(&dir)
+        .args(["optimize", "in.pdf", "/dev/stdout", "--effort", "0", "--threads", "1"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut file = vec![0; 1];
+    out.read_exact(&mut file).unwrap();
+    let maps = std::fs::read_to_string(format!("/proc/{}/maps", child.id())).unwrap();
+    out.read_to_end(&mut file).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(file == gpress::optimize(&pdf, &gpress::Options::new().effort(0)).unwrap().data);
+    let size = |l: &str| {
+        let (a, b) = l.split(' ').next().unwrap().split_once('-').unwrap();
+        usize::from_str_radix(b, 16).unwrap() - usize::from_str_radix(a, 16).unwrap()
+    };
+    let heap: usize = maps.lines().filter(|l| l.ends_with("[heap]")).map(size).sum();
+    // No heap at all would mean the tool was gone before its map was read.
+    assert!(heap > 0 && heap < 1 << 20, "{heap} bytes of heap; the file: {} bytes", file.len());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

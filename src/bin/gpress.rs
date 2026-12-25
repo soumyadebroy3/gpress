@@ -171,14 +171,17 @@ fn most_arguments(command: &str) -> usize {
 const TUNING: [&str; 8] = ["--iter", "--exact", "--chain", "--nice", "--nosplit", "--noalt", "--nomulti", "--nopolish"];
 
 /// glibc's malloc with its mmap threshold held at its starting value (128 KiB). Left alone, glibc raises the
-/// threshold to the size of each large block freed (up to 32 MiB), and from then on the encoders' buffers of that
-/// size come out of the heaps instead of mappings of their own: a freed one goes back to the system only when it
-/// is at a heap's end, so several threads leave the peak about a fifth higher on large files. Setting the value,
-/// to anything, is what stops glibc moving it. The library never does this: the allocator is its caller's.
-/// The program's only unsafe code, allowed here alone (`#![deny(unsafe_code)]`).
+/// threshold to the size of each large block freed (up to 32 MiB on a 64-bit system), and from then on the encoders'
+/// buffers of that size come out of the heaps instead of mappings of their own: a freed one goes back to the system
+/// only when it is at a heap's end, so several threads leave the peak about a fifth higher on large files. Setting
+/// the value, to anything, is what stops glibc moving it; it replaces one the host set (`MALLOC_MMAP_THRESHOLD_`,
+/// `GLIBC_TUNABLES`). The library never does this: the allocator is its caller's.
+/// The program's only unsafe code, allowed here alone (`#![deny(unsafe_code)]`). Called first in `main` only:
+/// `mallopt` is not safe beside other threads.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[allow(unsafe_code)]
 fn pin_mmap_threshold() {
+    // SAFETY: glibc's own declaration, `int mallopt(int param, int value)`.
     unsafe extern "C" {
         fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
     }
