@@ -426,7 +426,7 @@ the 907 files at effort 40 (6 larger, by 4 to 181 bytes) and 4 of the photo set 
 files came to 107,844,127, 106,584,006, 106,271,812, 104,700,129, 104,182,188 and 104,148,913 bytes at the six
 efforts, and the photo set to 20,900,345, 20,585,352, 20,439,269, 16,405,242, 15,887,301 and 15,747,319. The row of
 effort 20 is from 2026-12-25, after #85: an image's predictors are ranked with the fast encoder there too
-(`rewrite_sampled_rank_level`), and 7 of the 907 files change. Before it, they came to 106,568,239 bytes. No file of
+(`rewrite_sampled_rank_level`), and 7 of the 907 files change. Before it, the 907 came to 106,568,239. No file of
 the photo set changes, and none of the 907 at the other efforts.
 
 | Effort | | 907 test files | Photo set, 23 files |
