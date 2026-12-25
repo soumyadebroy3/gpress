@@ -1528,6 +1528,65 @@ mod tests {
     }
 
     #[test]
+    fn parting_agrees_with_comparing_byte_by_byte() {
+        // Period 5 with a byte in 12 changed: texts that part at once, within eight bytes, past them, or not at all.
+        let mut s = 5u64;
+        let buf: Vec<u8> = (0..80).map(|k| (k % 5) as u8 ^ rng(&mut s).is_multiple_of(12) as u8).collect();
+        for a in 0..buf.len() {
+            for b in a + 1..buf.len() {
+                for max in 0..=buf.len() - b {
+                    let (x, y) = (&buf[a..a + max], &buf[b..b + max]);
+                    let n = x.iter().zip(y).take_while(|(u, v)| u == v).count();
+                    assert_eq!(parting(&buf, a, b, max), (n, x < y), "{a} {b} {max}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_prices_every_length_of_every_candidate() {
+        // Candidates one to six bytes longer than the one before, so a candidate has one to six lengths of its own
+        // more often than not, and `nice` below some of them.
+        let (mut s, n) = (7u64, 3000);
+        for round in 0..20 {
+            let text = random(n, round);
+            let (mut counts, mut cands) = (Vec::new(), Vec::new());
+            for _ in 0..n {
+                let (mut len, mut k) = (2, 0);
+                while k < 4 && !rng(&mut s).is_multiple_of(3) {
+                    len += 1 + rng(&mut s) as usize % 6;
+                    cands.push((len as u16, 1 + (rng(&mut s) % 32_000) as u16));
+                    k += 1;
+                }
+                counts.push(k);
+            }
+            let mut h = Hist::empty();
+            h.ll.iter_mut().chain(&mut h.d).for_each(|x| *x = (rng(&mut s) % 40) as u32);
+            let c = Costs::of(&h, &Level::of(12, &FlateRules::default()));
+            let nice = 3 + rng(&mut s) as usize % 12;
+            let mut o = Parse::default();
+            parse(&text, 0, n, &counts, &cands, &c, nice, &mut o);
+            // Each length of a candidate in turn: up to `nice` (or the first it has), and its full length.
+            const COST: u64 = u64::MAX << 32;
+            let (mut want, mut at) = (vec![0u64; n + 1], cands.len());
+            for i in (0..n).rev() {
+                at -= counts[i] as usize;
+                want[i] = (want[i + 1] & COST) + c.lit[text[i] as usize];
+                let mut l = MIN_MATCH;
+                for &(ml, md) in &cands[at..at + counts[i] as usize] {
+                    let top = (ml as usize).min(n - i);
+                    let dist = c.dist[dist_code(md as usize)] + md as u64;
+                    for k in (l..=top).filter(|&k| k <= nice.max(l) || k == top) {
+                        want[i] = want[i].min((want[i + k] & COST) + c.len[k] + dist);
+                    }
+                    l = l.max(top + 1);
+                }
+            }
+            assert!(o.steps[..n] == want[..n], "round {round}");
+        }
+    }
+
+    #[test]
     fn splicing_matches_writing_bit_by_bit() {
         let mut s = 77u64;
         for _ in 0..200 {

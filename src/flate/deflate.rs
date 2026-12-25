@@ -304,7 +304,7 @@ fn optimize_segment(data: &[u8], a: usize, b: usize, m: &Matches, opt: &Options)
         greedy(data, a, b, m, &mut g);
         let mut second = Vec::new();
         optimal_nice(data, a, b, m, &Costs::entropy(&Hist::of(&g), r), false, opt.nice, &mut sc, &mut second);
-        // (Each start's price is the one its rounds ended on.)
+        // (Each start's price is that of the symbols its rounds return.)
         let (other, other_bits) = refine(data, a, b, m, opt, second, &mut sc);
         if other_bits < bits {
             syms = other;
