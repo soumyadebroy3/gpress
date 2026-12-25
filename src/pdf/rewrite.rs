@@ -1627,8 +1627,14 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     };
     stats.encryption = crypt.map(|c| c.describe()).unwrap_or_default();
 
-    // One pool of threads for everything this file needs.
-    let workers = par::Pool::new(if opt.threads == 0 { par::default_threads() } else { opt.threads });
+    // One pool of threads for everything this file needs. At the default count a small file on the fast path
+    // gets the calling thread alone: starting threads would cost it more than they save (rule
+    // `one_thread_below`).
+    let workers = par::Pool::new(match opt.threads {
+        0 if opt.effort < FAST_BELOW && input.len() < opt.rewrite_rules.size(R::one_thread_below) => 1,
+        0 => par::default_threads(),
+        n => n,
+    });
     let pool = Some(&*workers);
     let opt = &Options {
         flate: flate::Options { pool: Some(workers.clone()), deadline: opt.deadline, ..opt.flate.clone() },

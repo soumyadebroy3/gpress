@@ -455,8 +455,8 @@ fn case(rule: &str, value: u64, effort: u8, doc: Doc, with: &'static [(&'static 
 }
 
 /// Rules that decide how the work is done and never what comes out: how many predictor candidates are ranked
-/// at the same time, and where a new stream is compared with the old one.
-const NEVER_SEEN: [&str; 2] = ["rank_together", "job_check_ratio"];
+/// at the same time, where a new stream is compared with the old one, and which files get one thread.
+const NEVER_SEEN: [&str; 3] = ["rank_together", "job_check_ratio", "one_thread_below"];
 
 /// Rules with a test of their own: the first four below, and in src/pdf/rewrite.rs the JPEG's second pass (it
 /// changes a file only when a JPEG's original bytes suit Flate better than its new ones, which no small JPEG made

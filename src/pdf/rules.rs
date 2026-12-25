@@ -207,6 +207,11 @@ rules! {
     // numbers (1).
     budget_order = 0, 0, 1;
 
+    // With the default thread count, a file shorter than this is rewritten on the calling thread alone below
+    // engine level 20 (the fast encoder): starting threads for so little work costs more than they save. 0:
+    // never. Speed only.
+    one_thread_below = 32 << 10, 0, ANY;
+
     // A stream job checks its own new data only when the stream decodes to at least this many times its
     // stored size (the self-check then takes it by its hash). Speed only.
     job_check_ratio = 2, 1, ANY;

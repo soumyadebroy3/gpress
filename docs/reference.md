@@ -616,6 +616,7 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_work_cost_80` | 390 | 100 | 100,000 | The same for engine levels 80 to 99. |
 | `rewrite_step_down` | 1 | 0 | 1 | A stream too big for the level's settings is offered the lower steps of 20 before the quick settings (1), or the quick settings at once (0). |
 | `rewrite_budget_order` | 0 | 0 | 1 | The budgets go to the streams that take the most room first (0), or in the order of their object numbers (1). |
+| `rewrite_one_thread_below` | 32,768 | 0 | 1,099,511,627,776 | With the default thread count (`threads` 0), a file shorter than this many bytes is rewritten on one thread below engine level 20: starting threads for so little work costs more than they save. 0: never. Speed only. |
 | `rewrite_job_check_ratio` | 2 | 1 | 1,099,511,627,776 | A stream job checks its own new data only when the stream decodes to at least this many times its stored size (the self-check then finds it by its hash). Speed only. |
 | `rewrite_most_saves` | 64 | 1 | 64 | A file that keeps earlier saves (incremental updates) is left as it is when it has more saves than this. |
 | `rewrite_saves_length_factor` | 16 | 1 | 16 | The same when the lengths of its saves add up to more than this many times the file's length. |
