@@ -695,7 +695,7 @@ fn a_few_cross_reference_rows_are_stored_as_they_are_with_a_one_byte_third_field
 #[test]
 fn an_index_past_a_byte_keeps_the_two_byte_third_field() {
     // Some 300 small objects in one object stream: the last ones' indexes need two bytes anyway, so object 0 keeps
-    // its generation 65535.
+    // its generation 65535. Here Up-predicted rows are the smallest form.
     let mut objs = PAGES.iter().map(|o| o.to_vec()).collect::<Vec<_>>();
     objs.push(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Extra 4 0 R >>".to_vec());
     let n = objs.len() + 300;
@@ -706,6 +706,7 @@ fn an_index_past_a_byte_keeps_the_two_byte_third_field() {
     let w: Vec<usize> =
         d.get(b"W").and_then(Obj::as_array).unwrap().iter().map(|o| o.as_int().unwrap() as usize).collect();
     assert_eq!(w[2], 2, "{d:?}");
+    assert!(d.has(b"DecodeParms"), "{d:?}");
     let rows = chain(&d)
         .unwrap()
         .iter()

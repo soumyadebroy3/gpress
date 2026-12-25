@@ -1955,7 +1955,7 @@ fn objstm_body(
 fn write_xref(
     out: &mut Vec<u8>,
     xn: u32,
-    xd: Dict,
+    mut xd: Dict,
     (rows, cols): (Vec<u8>, usize),
     structure: &dyn Fn(usize) -> flate::Options,
     pool: Option<&par::Pool>,
@@ -1969,36 +1969,32 @@ fn write_xref(
     let mut p = Dict::default();
     p.set(b"Predictor", Obj::Int(12));
     p.set(b"Columns", Obj::Int(cols as i64));
+    let parms = dict_len(&p) + b"/DecodeParms".len();
     let choice = rules.at(R::xref_predictor);
-    // (Flate, Up, data); on a tie the first is kept.
+    // (Flate, Up, data); on a tie the first is kept. The entries a form adds each begin with '/', so the rest of the
+    // dictionary is written the same in every form and only their bytes and the digits of /Length are counted.
     let forms = [
         (choice != 2).then_some((true, false, z_plain)),
         (choice != 1).then_some((true, true, z_up)),
         (choice == 0).then_some((false, false, rows)),
     ];
-    // The dictionary as written and the stream's data, of the smallest object.
-    let mut best: Option<(Vec<u8>, Vec<u8>)> = None;
-    for (flate, up, data) in forms.into_iter().flatten() {
-        let mut d = xd.clone();
-        if flate {
-            d.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
-        }
-        if up {
-            d.set(b"DecodeParms", Obj::Dict(p.clone()));
-        }
-        d.set(b"Length", Obj::Int(data.len() as i64));
-        let mut head = Vec::new();
-        Writer { out: &mut head, hex: rules.on(R::string_form) }.dict(&d);
-        if best.as_ref().is_none_or(|(h, z)| head.len() + data.len() < h.len() + z.len()) {
-            best = Some((head, data));
-        }
-    }
-    let Some((head, zx)) = best else {
+    let filter = b"/Filter/FlateDecode".len();
+    let size = |&(flate, up, ref z): &(bool, bool, Vec<u8>)| {
+        z.len() + z.len().to_string().len() + if flate { filter } else { 0 } + if up { parms } else { 0 }
+    };
+    let Some((flate, up_wins, zx)) = forms.into_iter().flatten().min_by_key(size) else {
         return Err("cross-reference stream not encoded".into());
     };
+    if flate {
+        xd.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
+    }
+    if up_wins {
+        xd.set(b"DecodeParms", Obj::Dict(p));
+    }
+    xd.set(b"Length", Obj::Int(zx.len() as i64));
     let xref_off = out.len();
     out.extend_from_slice(format!("{xn} 0 obj\n").as_bytes());
-    out.extend_from_slice(&head);
+    Writer { out, hex: rules.on(R::string_form) }.dict(&xd);
     out.extend_from_slice(b"stream\n");
     out.extend_from_slice(&zx);
     out.extend_from_slice(b"\nendstream\nendobj\n");
