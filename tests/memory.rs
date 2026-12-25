@@ -68,12 +68,6 @@ fn pdf_with_images(k: usize, w: usize, h: usize) -> Vec<u8> {
     objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << {names}>> >> >>").into_bytes());
     let content: String =
         (0..k).map(|i| format!("q 50 0 0 50 {} {} cm /I{i} Do Q\n", i * 55 % 550, i * 60 % 700)).collect();
-    let stream = |dict: &str, data: &[u8]| -> Vec<u8> {
-        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
-        o.extend_from_slice(data);
-        o.extend_from_slice(b"\nendstream");
-        o
-    };
     let z = |d: &[u8]| flate::zlib(d, 1);
     objs.push(stream("/Filter /FlateDecode", &z(content.as_bytes())));
     let mut s = 0x9E37_79B9_7F4A_7C15u64;
@@ -91,6 +85,19 @@ fn pdf_with_images(k: usize, w: usize, h: usize) -> Vec<u8> {
         }
         objs.push(stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode"), &z(&px)));
     }
+    pdf_of(&objs)
+}
+
+/// A stream object with this dictionary (without its /Length) and data.
+fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+    o.extend_from_slice(data);
+    o.extend_from_slice(b"\nendstream");
+    o
+}
+
+/// A PDF of these objects, numbered from 1.
+fn pdf_of(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -141,6 +148,41 @@ fn memory_follows_the_file_not_every_encode() {
             );
         }
     }
+}
+
+#[test]
+fn a_stream_under_two_flate_filters_is_decoded_into_one_buffer_of_its_size() {
+    let _turn = ONE.lock();
+    // 18 MiB of page content under two Flate filters (a few KiB in the file), and 2 MiB of noise so that effort
+    // 0's budget, 16 times the file, takes it in. A predictor that PDFium reads its own way (a negative /Columns)
+    // has it kept once decoded, so its decode is what takes the most memory.
+    let content = b"0 0 m 100 100 l S\n".repeat(1 << 20);
+    let z = |d: &[u8]| gpress::flate::deflate_zlib(d, &gpress::flate::Options::quick());
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    let noise: Vec<u8> = (0..2 << 20)
+        .map(|_| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s as u8
+        })
+        .collect();
+    let pdf = pdf_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>".to_vec(),
+        stream(
+            "/Filter [/FlateDecode /FlateDecode] /DecodeParms [null << /Predictor 12 /Columns -1 >>]",
+            &z(&z(&content)),
+        ),
+        stream("/Filter /FlateDecode", &z(&noise)),
+    ]);
+    let opt = Options { threads: 1, ..Options::effort(0) };
+    let peak = peak_during(|| drop(optimize(&pdf, &opt)));
+    eprintln!("{} bytes of content: peak {peak}", content.len());
+    // The content in one buffer of its size, taken once, and the file's 2 MiB a few times (1.23 times the content,
+    // measured). Grown by doubling it took 1.48 times, with the first filter's output in a buffer of that size too 2.22.
+    assert!(peak < content.len() * 4 / 3, "{peak}");
 }
 
 #[test]

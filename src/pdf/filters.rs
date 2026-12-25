@@ -459,6 +459,25 @@ mod tests {
     }
 
     #[test]
+    fn a_counted_flate_stage_takes_the_counted_buffer() {
+        let text = b"0 0 m 100 100 l S ".repeat(5000);
+        let z = crate::flate::deflate_zlib(&text, &crate::flate::Options::quick());
+        let flate = Stage { name: b"FlateDecode".to_vec(), parms: None };
+        let n = text.len();
+        for expected in [None, Some(0), Some(n - 1), Some(n), Some(2 * n), Some(usize::MAX)] {
+            for limit in [usize::MAX, n, n - 1] {
+                assert_eq!(decode_stage_to(&flate, &z, limit, expected), decode_stage(&flate, &z, limit));
+            }
+        }
+        // The count reaches the inflater (see `inflate_to`).
+        for expected in [n, 2 * n] {
+            let held = crate::flate::inflate::inflate_to(&z[2..], usize::MAX, expected).unwrap().data.capacity();
+            assert_eq!(decode_stage_to(&flate, &z, usize::MAX, Some(expected)).unwrap().capacity(), held);
+            assert_eq!(crate::flate::zlib::unwrap_to(&z, usize::MAX, Some(expected)).unwrap().data.capacity(), held);
+        }
+    }
+
+    #[test]
     fn the_ascii_decoders_stop_at_the_limit() {
         // Each output up to its exact length is allowed, one byte less is refused: whole groups, a "z", the
         // last partial group, and a lone last hex digit alike. Through `decode_stage` as for every caller.

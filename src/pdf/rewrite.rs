@@ -2154,14 +2154,13 @@ fn flate_decodes_to(d: &Dict, z: &[u8], (want, rest): &Content) -> Option<bool> 
         Some((row, bpp)) => {
             // The row being filled (its type first) and the samples of the row above.
             let (mut cur, mut above) = (Vec::with_capacity(row + 1), vec![0u8; row]);
-            // A row type that is none of PNG's: `content_in` then compares the bytes before the predictor.
-            let mut unknown = false;
             let mut unfilter = |cur: &mut Vec<u8>, above: &mut Vec<u8>| {
                 if cur.len() < 2 {
                     return true;
                 }
+                // A row type that is none of PNG's: `content_in` then gives the bytes before the predictor, under
+                // a stage that `rest` does not have.
                 if cur[0] > 4 {
-                    unknown = true;
                     return false;
                 }
                 images::unfilter_row(cur[0], &mut cur[1..], above, bpp);
@@ -2184,11 +2183,7 @@ fn flate_decodes_to(d: &Dict, z: &[u8], (want, rest): &Content) -> Option<bool> 
                 true
             });
             // The last row may be short.
-            let last = good && unfilter(&mut cur, &mut above);
-            if unknown {
-                return None;
-            }
-            if !last {
+            if !(good && unfilter(&mut cur, &mut above)) {
                 return Some(false);
             }
             done
@@ -2302,7 +2297,8 @@ fn self_check(
                     return full.then(|| Err(format!("self-check: stream {n} undecodable")));
                 };
                 // The output's data compared as it is inflated, where that can be (`flate_decodes_to`): then its
-                // content is never held beside the input's.
+                // content is never held beside the input's. Not a recoloured image, whose samples are compared
+                // by colour below.
                 if !recoloured && flate_decodes_to(&s2.dict, &s2.data, &c1) == Some(true) {
                     return Some(Ok(false));
                 }
@@ -2424,6 +2420,112 @@ mod effort_tests {
         assert!(piecewise > 600, "{piecewise}");
     }
 
+    fn dict(text: &str) -> Dict {
+        let Obj::Dict(d) = super::super::parse::Lexer::new(text.as_bytes(), 0).parse_obj().unwrap() else {
+            panic!("{text}")
+        };
+        d
+    }
+
+    /// `n` PNG rows of type `t` with `row` samples each, the samples numbered or zero: the data and the samples.
+    fn png_rows(t: u8, row: usize, n: usize, zero: bool) -> (Vec<u8>, Vec<u8>) {
+        let (mut raw, mut samples) = (Vec::new(), Vec::new());
+        for r in 0..n {
+            raw.push(t);
+            for i in 0..row {
+                let b = if zero { 0 } else { (r * 31 + i * 7) as u8 };
+                raw.push(b);
+                samples.push(b);
+            }
+        }
+        (raw, samples)
+    }
+
+    #[test]
+    fn the_piecewise_check_finds_the_same_only_where_the_whole_decode_does() {
+        let zl = |raw: &[u8]| flate::deflate_zlib(raw, &flate::Options::quick());
+        let png = |p: &str| dict(&format!("<</Filter/FlateDecode/DecodeParms<</Predictor 15{p}>>>>"));
+        let none = Vec::new;
+        // (what, dictionary, data, content, whether it is the data's content)
+        let mut cases: Vec<(&str, Dict, Vec<u8>, Content, bool)> = Vec::new();
+        // Parameters out of PNG's ranges, a row type that is none of PNG's (also after the content) and TIFF's
+        // predictor: the whole decode leaves the predictor, so the samples are not the content. (The last row,
+        // short, is checked after the data.)
+        for (what, p, row, n, t) in [
+            ("33 colours", "/Colors 33", 33, 4, 0),
+            ("3 bits", "/BitsPerComponent 3/Columns 8", 3, 4, 0),
+            ("2^24 + 1 columns", "/BitsPerComponent 1/Columns 16777217", 2097153, 2, 0),
+            ("row type 5", "/Columns 3", 3, 2, 5),
+        ] {
+            let (raw, samples) = png_rows(t, row, n, t != 0);
+            cases.push((what, png(p), zl(&raw), (samples, none()), false));
+        }
+        let (mut raw, samples) = png_rows(0, 3, 2, false);
+        raw.extend_from_slice(&[5, 0, 0]);
+        cases.push(("a row of type 5 after the content", png("/Columns 3"), zl(&raw), (samples, none()), false));
+        let (raw, samples) = png_rows(0, 1, 6, false);
+        let tiff = dict("<</Filter/FlateDecode/DecodeParms<</Predictor 2>>>>");
+        cases.push(("TIFF predictor read as PNG rows", tiff, zl(&raw), (samples, none()), false));
+        // Data that does not end as zlib's does.
+        let x: Vec<u8> = (0..5000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let good = zl(&x);
+        let flate = dict("<</Filter/FlateDecode>>");
+        let mut bad_adler = good.clone();
+        *bad_adler.last_mut().unwrap() ^= 1;
+        cases.push(("bad Adler-32", flate.clone(), bad_adler, (x.clone(), none()), false));
+        cases.push(("no Adler-32", flate.clone(), good[..good.len() - 4].to_vec(), (x.clone(), none()), false));
+        cases.push(("cut short", flate.clone(), good[..good.len() / 2].to_vec(), (x.clone(), none()), false));
+        let dct = chain(&dict("<</Filter/DCTDecode>>")).unwrap();
+        cases.push(("nothing, under other stages", flate.clone(), zl(&[]), (Vec::new(), dct), false));
+        // zlib data under other filters, and behind two Flate stages, read as if it were behind one.
+        for f in ["LZWDecode", "RunLengthDecode", "DCTDecode"] {
+            cases.push((f, dict(&format!("<</Filter/{f}>>")), good.clone(), (x.clone(), none()), false));
+        }
+        let two = dict("<</Filter[/FlateDecode/FlateDecode]>>");
+        let second = chain(&two).unwrap()[1..].to_vec();
+        cases.push(("two Flate stages, one inflated", two.clone(), zl(&good), (good.clone(), second), false));
+        cases.push(("two Flate stages", two, zl(&good), (x.clone(), none()), true));
+        let hex: Vec<u8> = x.iter().flat_map(|b| format!("{b:02x}").into_bytes()).chain(*b">").collect();
+        cases.push((
+            "Flate then ASCIIHex",
+            dict("<</Filter[/FlateDecode/ASCIIHexDecode]>>"),
+            zl(&hex),
+            (x, none()),
+            true,
+        ));
+        for (what, d, z, c, same) in &cases {
+            assert_eq!(content_in(d, z, CHECK_LIMIT).as_ref() == Some(c), *same, "{what}");
+            assert_eq!(flate_decodes_to(d, z, c).unwrap_or(*same), *same, "{what}");
+            assert_eq!(decodes_to(d, z, c), *same, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_piecewise_check_ends_on_zero_parameters() {
+        let z = flate::deflate_zlib(&[0u8; 64], &flate::Options::quick());
+        for p in ["/Colors 0/Columns 4", "/BitsPerComponent 0/Columns 4", "/Columns 0"] {
+            let d = dict(&format!("<</Filter/FlateDecode/DecodeParms<</Predictor 15{p}>>>>"));
+            let c: Content = (vec![0u8; 48], Vec::new());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (d2, z2, c2) = (d.clone(), z.clone(), c.clone());
+            std::thread::spawn(move || tx.send(flate_decodes_to(&d2, &z2, &c2)).unwrap());
+            assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(None), "{p}");
+        }
+    }
+
+    #[test]
+    fn rows_longer_than_the_content_are_left_to_the_whole_decode() {
+        // Rows of 256 MiB (32 colours of 16 bits, 4194303 columns) for 99 samples: no row buffer of that size.
+        let d =
+            dict("<</Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 32/BitsPerComponent 16/Columns 4194303>>>>");
+        let raw: Vec<u8> = (0..100u8).collect();
+        let z = flate::deflate_zlib(&raw, &flate::Options::quick());
+        let c = content_in(&d, &z, CHECK_LIMIT).unwrap();
+        assert_eq!((c.0.len(), c.1.len()), (99, 0));
+        assert_eq!(flate_decodes_to(&d, &z, &c), None);
+        assert!(decodes_to(&d, &z, &c));
+    }
+
     #[test]
     #[cfg(feature = "fax")]
     fn a_one_bit_image_is_not_coded_past_the_deadline() {
@@ -2503,6 +2605,22 @@ mod effort_tests {
         let o = effort_plan(&streams, &unique, &Options::effort(50), input_len, None).0;
         assert!(o[1].as_ref().unwrap().flate.same_output(&flate::Options::effort(20)));
         assert!(o[0].as_ref().unwrap().flate.same_output(&flate::Options::effort(50)));
+    }
+
+    #[test]
+    fn the_plan_counts_what_the_last_general_filter_decodes_to() {
+        // `reencode_sized` takes the buffer of the last stage's decode at this size, so it is exact.
+        let x: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8 ^ (i / 1000) as u8).collect();
+        let one = flate_stream(&x, &[]);
+        let mut d = Dict::default();
+        d.set(b"Filter", Obj::Array(vec![Obj::Name(b"FlateDecode".to_vec()), Obj::Name(b"FlateDecode".to_vec())]));
+        let two = Stream { dict: d, data: flate::deflate_zlib(&one.data, &flate::Options::quick()) };
+        let bad = Stream { dict: one.dict.clone(), data: one.data[..one.data.len() / 2].to_vec() };
+        let streams: Vec<(u32, &Stream)> = vec![(1, &one), (2, &two), (3, &bad)];
+        for e in [0, 10, 20, 40, 100] {
+            let sizes = effort_plan(&streams, &[0, 1, 2], &Options::effort(e), 1_000_000, None).1;
+            assert_eq!(sizes, vec![Some(x.len()), Some(x.len()), None], "effort {e}");
+        }
     }
 
     #[test]
@@ -3565,6 +3683,8 @@ pub(super) mod check_tests {
         Pixel,
         /// The image planned as one that may become Indexed, whatever the object table says.
         Mask,
+        /// The Indexed image written with its input's samples (its colour table looked up) under its new dictionary.
+        KeepPixels,
     }
 
     thread_local! {
@@ -3644,6 +3764,24 @@ pub(super) mod check_tests {
                 let Some(Obj::Array(space)) = d.get_mut(b"ColorSpace") else { panic!("stream {n} is not Indexed") };
                 let Some(Obj::Str(table)) = space.get_mut(3) else { panic!("stream {n} is not Indexed") };
                 table[4] ^= 1;
+            }
+            Some((Fault::KeepPixels, at)) if at == n => {
+                let idx = content_in(&d, &z, usize::MAX).expect("our Indexed stream").0;
+                d.remove(b"DecodeParms");
+                let w = d.get(b"Width").and_then(|x| x.as_int()).unwrap() as usize;
+                let b = d.get(b"BitsPerComponent").and_then(|x| x.as_int()).unwrap() as usize;
+                let Some(Obj::Array(space)) = d.get(b"ColorSpace") else { panic!("stream {n} is not Indexed") };
+                let Some(Obj::Str(table)) = space.get(3) else { panic!("stream {n} is not Indexed") };
+                let comps = table.len() / (space[2].as_int().unwrap() as usize + 1);
+                let mut px = Vec::new();
+                for r in idx.chunks((w * b).div_ceil(8)) {
+                    for x in 0..w {
+                        let bit = x * b;
+                        let v = (r[bit / 8] >> (8 - b - bit % 8)) as usize & ((1 << b) - 1);
+                        px.extend_from_slice(&table[v * comps..v * comps + comps]);
+                    }
+                }
+                z = flate::deflate_zlib(&px, &flate::Options::quick());
             }
             #[cfg(feature = "fax")]
             Some((Fault::Pixel, at)) if at == n => flip_pixel(&mut z),
@@ -3926,6 +4064,15 @@ pub(super) mod check_tests {
             );
             assert!(r.data == pdf, "{fault:?} in stream {n}");
         }
+    }
+
+    #[test]
+    fn an_indexed_image_holding_the_input_samples_is_caught() {
+        // Its data decodes to the input's content, but its samples are read as indices into the colour table.
+        let pdf = forms_pdf();
+        let (r, _) = rewrite_with(&pdf, 1, Some((Fault::KeepPixels, 6)));
+        assert!(matches!(&r.outcome, Outcome::Untouched(w) if w.starts_with("self-check")), "{:?}", r.outcome);
+        assert!(r.data == pdf);
     }
 
     #[test]

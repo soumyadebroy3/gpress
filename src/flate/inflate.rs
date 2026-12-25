@@ -762,6 +762,24 @@ mod tests {
     }
 
     #[test]
+    fn a_counted_output_takes_its_buffer_once() {
+        let text = b"0 0 m 100 100 l S ".repeat(5000);
+        let raw = crate::flate::deflate(&text, &crate::flate::Options::quick());
+        let n = text.len();
+        // Room for the count (no more than the limit) and the slack, taken at the start: it never grows.
+        for (expected, limit) in [(n, usize::MAX), (2 * n, usize::MAX), (usize::MAX, n), (usize::MAX, 2 * n)] {
+            let out = inflate_to(&raw, limit, expected).unwrap();
+            assert!(out.data == text && out.consumed == raw.len());
+            assert_eq!(out.data.capacity(), expected.min(limit) + SLACK, "{expected} {limit}");
+        }
+        // A count short of the output: it grows as without one. The output never depends on the count.
+        for expected in [0, 1, n / 2, n - 1] {
+            assert!(inflate_to(&raw, usize::MAX, expected).unwrap().data == text);
+        }
+        assert_eq!(inflate_to(&raw, n - 1, n).map(|o| o.data.len()), Err(InflateError::TooLarge));
+    }
+
+    #[test]
     #[cfg(feature = "archive")]
     fn a_sink_can_stop_it() {
         let (_, raw, d) = streams().swap_remove(13);
