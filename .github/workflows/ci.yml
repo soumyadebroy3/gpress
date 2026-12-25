@@ -119,6 +119,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: -C overflow-checks=on -C debug-assertions=on
+      # No link-time optimisation, which neither check needs: linking every test program with it was half of this
+      # job's ten minutes.
+      CARGO_PROFILE_RELEASE_LTO: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,12 +216,17 @@ jobs:
         with:
           toolchain: nightly
       - run: cargo install cargo-fuzz --locked
+      # cargo fuzz has no --locked: this stops when fuzz/Cargo.lock no longer fits its manifest, where the build
+      # below would quietly pick other versions. LIBZ_SYS_STATIC: the C zlib that inflate_diff holds our decoder
+      # against is the one libz-sys carries (fuzz/Cargo.toml), whatever else says how to find a zlib.
       # Each target starts from the test files and not from nothing: tests/data is read, its folders too. What
       # the run finds is written into the folder named first, fuzz/corpus, which is not kept.
       - env:
           FUZZ_TARGET: ${{ matrix.target }}
           DICTIONARY: ${{ matrix.dictionary }}
+          LIBZ_SYS_STATIC: 1
         run: |
+          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
           mkdir -p "fuzz/corpus/$FUZZ_TARGET"
           cargo fuzz run "$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET" tests/data -- -max_total_time=120 -rss_limit_mb=2048 ${DICTIONARY:+"$DICTIONARY"}
 
