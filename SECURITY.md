@@ -21,7 +21,7 @@ gpress reads files that may be hostile. These are the rules the code is held to,
 | Bounded time | Decoding stops when the arithmetic decoder reads past its input or a part restores nothing; the fax work per byte follows the declared length and the model's work the declared length and decoded total; the quick settings work within a budget proportional to the file (at the defaults: the rules `rewrite_quick_budget_factor`, `rewrite_quick_budget_doubling`, `rewrite_quick_budget_floor` and `rewrite_full_from` can raise it, up to no budget at all, as at engine level 100); the budget for reading a PDF (row above) bounds the time to read it too, a colour space that many images refer to is looked at where it is, not copied for each, and of fax parameters that many streams refer to the archive reads the first 1 KiB for each; `Options::time_budget` stops optimize, compress and expand with `Error::TimeBudget` and no output, while a PDF is being read too; not cut short are the check in compress that a new archive restores, and Lepton (the `existing` feature) inside one JPEG. | `src/pack/mod.rs`, `src/fax/part.rs`, `src/pdf/rewrite.rs`, `src/clock.rs` |
 | A wrong file is never returned | Archive: length and a 128-bit SHA-256 prefix of the restored bytes are checked against the header, and every archive is expanded and compared before it is returned. Normal PDF: the output is re-read and every reachable object compared with the input before it is returned; when in doubt the input comes back untouched. At efforts 60 and above the lossy step changes images on purpose, within the floors of docs/reference.md, "Effort levels"; every other value is kept. | `src/pack/mod.rs` (`unpack_with`, `pack_pass`), `src/pdf/rewrite.rs` (`self_check`, `gate`) |
 | Strict parsing | The Flate decoder accepts exactly what zlib accepts, nothing damaged is silently repaired; the PDF parser rejects ambiguous syntax; the JPEG, CCITT and JBIG2 codecs read back and compare before anything they wrote is used. | `src/flate/inflate.rs`, `src/pdf/parse.rs`, `src/jpeg/`, `src/fax/` |
-| Nothing is shared between calls | The normal-PDF writer keeps one store of encoded outputs per call, so that an input of at most 256 KiB that two streams encode with the same settings is encoded once; it is made for the file and dropped with it. It holds at most `store_budget` bytes (2 MiB by default, at most 1 GiB), each kept output counting 512 bytes besides its own, and the oldest go first; right after its tables grow it can take about 1.1 times what it counts (under 0.2 MB more at the default budget). Outputs are found by a hash that is not keyed, so a crafted file can make two inputs collide; a remembered output is therefore used only after it decodes to exactly the input asked for, and a collision costs one encode, never a wrong output. There is no store across calls on purpose: a cache shared between requests is a timing side channel (a request could learn from its own speed what another one held). Any later one must be off by default and kept per tenant. | `src/pdf/rewrite.rs`, `src/flate/deflate.rs` (`deflate_zlib`), `src/par.rs` (`Memo`) |
+| Nothing is shared between calls | The engine keeps nothing it made from one input for a later call. (The raw WebAssembly module holds its last result until the host calls `gpress_clear_out` or makes the next call.) There is no store of outputs across calls on purpose: a cache shared between requests is a timing side channel (a request could learn from its own speed what another one held). Any later one must be off by default and kept per tenant. | `src/pdf/rewrite.rs` |
 | Deterministic | Integer arithmetic in the model; format constants fixed in code; nothing read from the environment but the `PDFE_DEBUG` print switch; the same input and options give the same bytes on every platform and thread count, with or without a time budget (a budget that runs out gives an error, not a different file); the choices made in floating point take their log2 and exp2 from our own code, not the platform's maths library. | `src/cm/`, `src/pack/mod.rs`, `src/par.rs`, `src/clock.rs`, `src/math.rs` |
 | Memory safety at the C boundary | Null and length checks on every pointer; buffers and messages are only freed with the library's own functions, which take the field's address and clear it, so a double free or a part freed before the whole result is harmless by construction; an empty output is a null pointer with length 0, never a dangling one; every `unsafe` block carries its reason (`bench/security.py supply` counts them). | `crates/gpress-c/src/lib.rs` |
 | 32-bit targets | Sizes are `u64` in the format and clamped, never wrapped, in the WebAssembly module; the TypeScript wrapper refuses inputs of 2 GiB and more before they reach it. | `crates/gpress-wasm` |
@@ -33,7 +33,7 @@ gpress reads files that may be hostile. These are the rules the code is held to,
 
 With T threads (at most 64), the normal-PDF writer needs about this for one file (an estimate, see below):
 
-    Peak(T) <= Peak(1) + (T - 1) x (J + E) + T x 2 x RANK_TOGETHER + store_budget
+    Peak(T) <= Peak(1) + (T - 1) x (J + E) + T x 2 x RANK_TOGETHER
 
 - Peak(1): what one thread needs: the input, the object table and the output, and in the self-check the
   output's object table and the largest stream it compares, one at a time once the others are done (to 1 GiB a
@@ -48,11 +48,9 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   as a fax image's does), once for the image and once for what the new stream decodes to; an image
   tried as an Indexed one (`palette`, off by default) adds its indexes (at most a byte for each pixel) and
   their own predictor search.
-- E: one encoder's working set at the effort, about 42 MB at effort 40 (measured). The output an encode is
-  making for the store, at most one per thread, is part of it.
+- E: one encoder's working set at the effort, about 42 MB at effort 40 (measured).
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
   candidates are ranked side by side only up to this size, and one after another above it.
-- `store_budget`: 2 MiB by default, the 512 bytes each kept output counts included.
 
 It is an estimate: memory the allocator keeps after a free, and jobs whose peaks fall at the same time, come
 on top. The case that holds the most per job of those measured, a file of eight RGB images of 8.3 MB of
@@ -65,7 +63,7 @@ starts, so a thread comes free, or is lent by a job waiting for its helpers, onl
 to start: lending adds no term. (`src/par.rs` `map`, `src/pdf/rewrite.rs`; the test
 `jobs_in_flight_never_exceed_threads` counts the jobs at once.)
 
-The self-check runs on the same threads once the stream jobs are done, and their data, the store and the
+The self-check runs on the same threads once the stream jobs are done, and their data and the
 rankings are gone by then. On the pool each decoded copy is at most 16 MiB (`CHECK_ON_POOL`); a stream that
 needs more is compared afterwards, one at a time, which Peak(1) counts.
 

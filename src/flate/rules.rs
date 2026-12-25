@@ -300,12 +300,10 @@ impl FlateRules {
         ("fast_unused_distance_bits", 10, 1, 30),
         ("fast_blend_percent", 100, 0, 400),
         ("fast_repeat_distances", 2, 0, 2),
-        // Speed and memory only; these never change the output. The largest input whose output a store
-        // remembers (at most 1 MiB, the bound it always had), the segments the strong encoder plans as one
+        // Speed and memory only; these never change the output. The segments the strong encoder plans as one
         // group (at most the 8 it always was, which bound the plans held) and the segments the fast encoder
         // hands to the threads at once (at most the 16 it always was, which bound the finished output held
         // before it is written).
-        ("remember_up_to", 256 << 10, 0, 1 << 20),
         ("segments_at_once", 8, 1, 8),
         ("fast_group", 16, 1, 16),
     ];
@@ -343,11 +341,6 @@ impl FlateRules {
         self.0[i] as usize
     }
 
-    /// A hash of all the values (for the key of remembered outputs).
-    pub(crate) fn hash(&self) -> u64 {
-        crate::par::hash64(self.0.map(u32::to_le_bytes).as_flattened())
-    }
-
     /// Sets a rule. false: no such rule, or a value outside lowest..=highest; nothing is changed then, and
     /// nothing is ever clamped silently.
     pub fn set(&mut self, name: &str, value: u64) -> bool {
@@ -379,8 +372,8 @@ pub(crate) use rule;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flate::deflate::Shared;
     use crate::flate::{deflate_zlib, zlib, Options};
+    use crate::par::Pool;
 
     /// The rows of the strong encoder's table and the columns of the two tables, as their rules are named.
     const BANDS: [&str; 6] = ["quick", "e20", "e40", "e60", "e80", "e100"];
@@ -388,7 +381,7 @@ mod tests {
         ["rounds", "exact_rounds", "depth", "segment", "split", "alternatives", "second_start", "nice", "polish"];
     const LEVEL_COLUMNS: [&str; 5] = ["mode", "depth", "nice", "passes", "short"];
     /// The rules that change how the work is shared out, never the output.
-    const FOR_SPEED: [&str; 3] = ["remember_up_to", "segments_at_once", "fast_group"];
+    const FOR_SPEED: [&str; 2] = ["segments_at_once", "fast_group"];
 
     fn with(sets: &[(&str, u64)]) -> FlateRules {
         let mut r = FlateRules::default();
@@ -549,12 +542,11 @@ mod tests {
             for inside in [lowest, highest] {
                 assert!(r.set(name, inside) && r.get(name) == Some(inside), "{name} = {inside}");
                 assert_eq!(r == unset, inside == default, "{name} = {inside}");
-                assert_eq!(r.hash() == unset.hash(), inside == default, "{name} = {inside}");
             }
             assert!(by_hand.set(name, default));
         }
         // Every default set by hand is the same as nothing set; a copy keeps its own values.
-        assert!(by_hand == unset && by_hand.hash() == unset.hash());
+        assert!(by_hand == unset);
         assert_eq!(unset.get("hash_bits"), Some(16));
         // No such rule (a name carries no prefix here).
         let mut r = unset.clone();
@@ -574,17 +566,11 @@ mod tests {
             assert!(deflate_zlib(&data, &opt) == deflate_zlib(&data, &Options::effort(effort)), "effort {effort}");
         }
         assert!(deflate_zlib(&data, &Options::quick_with(&by_hand)) == deflate_zlib(&data, &Options::quick()));
-        // The settings are remembered by their rules too: another value of a rule that no field of `Options`
-        // carries, another output, also from one store.
+        // The settings are told apart by their rules too: another value of a rule that no field of `Options`
+        // carries, another output.
         let other = with(&[("header_starts", 1)]);
         assert!(!Options::effort_with(40, &other).same_output(&Options::effort(40)));
-        let shared = Shared::new(1);
-        let outputs = [FlateRules::default(), other].map(|r| {
-            let fresh = deflate_zlib(&data, &Options::effort_with(40, &r));
-            let opt = Options { shared: Some(shared.clone()), ..Options::effort_with(40, &r) };
-            assert!(deflate_zlib(&data, &opt) == fresh);
-            fresh
-        });
+        let outputs = [FlateRules::default(), other].map(|r| deflate_zlib(&data, &Options::effort_with(40, &r)));
         assert!(outputs[0] != outputs[1]);
     }
 
@@ -605,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn every_rule_changes_the_output_except_the_three_for_speed() {
+    fn every_rule_changes_the_output_except_the_two_for_speed() {
         let mut silent = Vec::new();
         for &(name, default, lowest, highest) in FlateRules::RULES {
             if FOR_SPEED.contains(&name) {
@@ -647,32 +633,18 @@ mod tests {
                 let r = with(&[many[0], many[1], (name, value)]);
                 for threads in [1, 2, 3] {
                     for (e, want) in efforts.iter().zip(&want) {
-                        let opt = Options { shared: Some(Shared::new(threads)), ..Options::effort_with(*e, &r) };
+                        let opt = Options { pool: Some(Pool::new(threads)), ..Options::effort_with(*e, &r) };
                         assert!(deflate_zlib(&data, &opt) == *want, "{name} = {value}, {threads} threads, effort {e}");
                     }
                 }
             }
-        }
-        // An input is remembered up to `remember_up_to` bytes: beyond it the same input is encoded again, to the
-        // same bytes.
-        let small = sample(24_000);
-        for (remember, hits) in
-            [(DEFAULTS[FlateRules::at("remember_up_to")] as u64, 1), (24_000, 1), (23_999, 0), (0, 0)]
-        {
-            let shared = Shared::new(1);
-            let r = with(&[("remember_up_to", remember)]);
-            let opt = Options { shared: Some(shared.clone()), ..Options::effort_with(40, &r) };
-            let first = deflate_zlib(&small, &opt);
-            assert!(first == deflate_zlib(&small, &Options::effort(40)) && deflate_zlib(&small, &opt) == first);
-            assert_eq!(shared.stats().hits, hits, "remember_up_to = {remember}");
         }
     }
 
     #[test]
     fn any_values_together_give_a_valid_stream_whatever_the_threads() {
         let data = sample(24_000);
-        // One store of outputs for every set of values: what it gives back must be what these values make.
-        let shared = Shared::new(3);
+        let pool = Pool::new(3);
         let mut s = 0x9E37_79B9;
         for k in 0..24u8 {
             let mut r = FlateRules::default();
@@ -692,7 +664,7 @@ mod tests {
             for opt in [Options::quick_with(&r), Options::effort_with(0, &r), band, level] {
                 let z = deflate_zlib(&data, &opt);
                 assert!(decodes_to(&z, &data), "set {k}, fast {}, {} rounds", opt.fast, opt.iterations);
-                let threaded = Options { shared: Some(shared.clone()), ..opt };
+                let threaded = Options { pool: Some(pool.clone()), ..opt };
                 assert!(deflate_zlib(&data, &threaded) == z, "set {k}: three threads");
             }
         }

@@ -440,7 +440,7 @@ fn quick_flate(px: &[u8], w: usize, ch: usize, opt: &Options) -> (Option<Dict>, 
     let bands = sample_bands(rows, row, rules.size(R::fast_predictor_sample), rules).unwrap_or_else(|| vec![(0, rows)]);
     let settings = flate::Options {
         fast: image_level(0, rules),
-        shared: opt.flate.shared.clone(),
+        pool: opt.flate.pool.clone(),
         deadline: opt.deadline,
         ..flate::Options::effort_with(0, &opt.flate.rules)
     };

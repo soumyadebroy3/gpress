@@ -78,11 +78,6 @@ export interface GpressOptions {
   /** Archive: largest decoded stream stored decoded, MiB (default 256; when absent, maxStreamMiB if that is set). */
   maxStreamArchiveMiB?: number;
   /**
-   * Normal PDF: MiB of encoded outputs one file keeps, so that a stream another one repeats is encoded once
-   * (default 2, at most 1024). Never changes the output.
-   */
-  storeBudgetMiB?: number;
-  /**
    * Archive: the most decoded bytes the parts of one archive may claim in all, MiB (default 256); streams
    * past it are stored as they are. The archive's header declares the total, and expand() refuses an archive
    * declaring more than its own maxDecodedMiB before anything is decoded.
@@ -194,8 +189,8 @@ interface Exports {
   memory: WebAssembly.Memory;
   gpress_alloc(len: number): number;
   gpress_free_input(ptr: number, len: number): void;
-  gpress_optimize(ptr: number, len: number, effort: number, maxIn: number, maxStream: number, objectsPerStream: number, flags: number, photoPpi: number, artPpi: number, jpegQuality: number, storeBudget: number): number;
-  gpress_optimize_to_size(ptr: number, len: number, target: number, maxIn: number, maxStream: number, objectsPerStream: number, flags: number, storeBudget: number): number;
+  gpress_optimize(ptr: number, len: number, effort: number, maxIn: number, maxStream: number, objectsPerStream: number, flags: number, photoPpi: number, artPpi: number, jpegQuality: number): number;
+  gpress_optimize_to_size(ptr: number, len: number, target: number, maxIn: number, maxStream: number, objectsPerStream: number, flags: number): number;
   gpress_rule_count(): number;
   gpress_rule_name(index: number): number;
   gpress_rule_name_len(index: number): number;
@@ -224,7 +219,6 @@ interface Packed {
   maxStream: number;
   maxStreamArchive: number;
   maxDecoded: number;
-  storeBudget: number;
   objectsPerStream: number;
   flags: number;
   photoPpi: number;
@@ -312,7 +306,7 @@ export class Gpress {
     const o = pack(options);
     this.rules(options.rules);
     return this.run(input, (ptr, len) =>
-      this.ex.gpress_optimize(ptr, len, o.effort, o.maxIn, o.maxStream, o.objectsPerStream, o.flags, o.photoPpi, o.artPpi, o.jpegQuality, o.storeBudget),
+      this.ex.gpress_optimize(ptr, len, o.effort, o.maxIn, o.maxStream, o.objectsPerStream, o.flags, o.photoPpi, o.artPpi, o.jpegQuality),
     );
   }
 
@@ -353,7 +347,7 @@ export class Gpress {
     const target = Math.min(0xffffffff, Math.max(0, Math.floor(targetBytes)));
     let picked = 0;
     const r = this.run(input, (ptr, len) => {
-      const code = this.ex.gpress_optimize_to_size(ptr, len, target, o.maxIn, o.maxStream, o.objectsPerStream, o.flags, o.storeBudget);
+      const code = this.ex.gpress_optimize_to_size(ptr, len, target, o.maxIn, o.maxStream, o.objectsPerStream, o.flags);
       // The outcome also carries the effort (bits 8 to 15) and whether the target was reached (bit 16).
       picked = this.ex.gpress_outcome();
       return code;
@@ -442,7 +436,6 @@ function pack(options: GpressOptions): Packed {
     maxStream: mib("maxStreamMiB", options.maxStreamMiB),
     maxStreamArchive: mib("maxStreamArchiveMiB", options.maxStreamArchiveMiB ?? options.maxStreamMiB),
     maxDecoded: mib("maxDecodedMiB", options.maxDecodedMiB),
-    storeBudget: Math.ceil(upTo("storeBudgetMiB", options.storeBudgetMiB, 1024)),
     objectsPerStream: upTo("objectsPerStream", options.objectsPerStream, 0xffffffff),
     flags:
       (options.respectConformance === false ? FLAG_IGNORE_CONFORMANCE : 0) |

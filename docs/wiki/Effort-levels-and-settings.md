@@ -77,7 +77,7 @@ The project's aim is no hard-coded tuning values: each value that decides whethe
 
 | Group | Part of the engine | Rules | State |
 | --- | --- | ---: | --- |
-| `flate_` | the Flate encoders | 182 | on `main` ([#45](https://github.com/soumyadebroy3/gpress/pull/45)), and `split_skip_margin` from [#81](https://github.com/soumyadebroy3/gpress/pull/81) |
+| `flate_` | the Flate encoders | 181 | on `main` ([#45](https://github.com/soumyadebroy3/gpress/pull/45), less `remember_up_to`, which went with the store of encoded outputs), and `split_skip_margin` from [#81](https://github.com/soumyadebroy3/gpress/pull/81) |
 | `archive_` | the archive | 76 | on `main` ([#46](https://github.com/soumyadebroy3/gpress/pull/46)). A change to one of the 51 rules the model shares with `expand` writes a version-10 archive that carries the changed values. |
 | `lossy_` | the lossy image step | 29 | on `main`: 15 from [#49](https://github.com/soumyadebroy3/gpress/pull/49), and the photo test's 14 from [#52](https://github.com/soumyadebroy3/gpress/pull/52) |
 | `rewrite_` | the normal-PDF rewrite | 91 | on `main` ([#55](https://github.com/soumyadebroy3/gpress/pull/55)), and the three of the cheaper image ranking from effort 20 on (`full_rank_level`, `sampled_rank_level`, `stored_rank_margin`) |

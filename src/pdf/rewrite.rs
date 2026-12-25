@@ -47,10 +47,6 @@ pub struct Options {
     pub effort: u8,
     /// Threads to use (0: every core the machine offers, at most 8; at most 64). Never changes the output.
     pub threads: usize,
-    /// Bytes of encoded outputs one file keeps, so that an input another stream or step also encodes is
-    /// encoded once: an input of at most 256 KiB, in one segment (a larger repeat is encoded again). The
-    /// oldest go first; 0 keeps none. Never changes the output.
-    pub store_budget: usize,
     /// Leave files that claim a conformance or carry a signature untouched: PDF/A, PDF/X, signed, certified,
     /// usage rights (the safe default). With `false` every object's value is still kept, but those
     /// guarantees are given up (a rewritten signed file no longer verifies).
@@ -96,7 +92,6 @@ impl Default for Options {
             max_stream: d.max_stream,
             effort: 100,
             threads: d.threads,
-            store_budget: d.store_budget,
             respect_conformance: d.respect_conformance,
             flate_over_jpeg: d.flate_over_jpeg,
             jbig2: d.jbig2,
@@ -119,9 +114,9 @@ impl Options {
         Options { flate: flate::Options::effort(effort), effort, ..Default::default() }
     }
 
-    /// Flate settings `f` with the pool, the store and the deadline of these options.
+    /// Flate settings `f` with the pool and the deadline of these options.
     fn sharing(&self, f: flate::Options) -> flate::Options {
-        flate::Options { shared: self.flate.shared.clone(), deadline: self.flate.deadline, ..f }
+        flate::Options { pool: self.flate.pool.clone(), deadline: self.flate.deadline, ..f }
     }
 }
 
@@ -475,6 +470,18 @@ fn gap_starts(data: &[u8], mut end: usize, empty: bool, f: &mut dyn FnMut(usize)
         (s, end) = gap;
     }
     false
+}
+
+/// `dict` with the /Filter and /DecodeParms of `from`.
+fn with_filters_of(dict: &Dict, from: &Dict) -> Dict {
+    let mut d = dict.clone();
+    for k in [&b"Filter"[..], b"DecodeParms"] {
+        d.remove(k);
+        if let Some(v) = from.get(k) {
+            d.set(k, v.clone());
+        }
+    }
+    d
 }
 
 fn set_chain(dict: &mut Dict, stages: &[Stage]) {
@@ -981,8 +988,7 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     // The candidates are ranked by their size with a quick encode (see below) plus the size of their stream
     // dictionary (the predictor parameters take room too), and only the best one gets the full encode. Below
     // effort 100 the data is a sample of rows across the image, so the dictionary counts in proportion. The
-    // first of equal sizes wins. Only their sizes count, so their outputs are not remembered, and they are
-    // ranked side by side when threads are free.
+    // first of equal sizes wins. They are ranked side by side when threads are free.
     // On the fast path the candidates are ranked with the fast encoder's level of the rule
     // `predictor_rank_level` (the level effort 0 gives images); from `full_from` on, where they are ranked on the
     // whole image, with the level of `full_rank_level`; else, on a sample, with that of `sampled_rank_level`. Where
@@ -997,7 +1003,7 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     };
     let rank =
         flate::Options { fast: level, deadline: opt.flate.deadline, ..flate::Options::quick_with(&opt.flate.rules) };
-    let quick = flate::Options { shared: opt.flate.shared.as_ref().map(|sh| sh.without_store()), ..rank };
+    let quick = flate::Options { pool: opt.flate.pool.clone(), ..rank };
     // Past the deadline the rewrite is given up, whatever comes back from here: nothing more is ranked.
     if quick.deadline.passed() {
         return None;
@@ -1030,7 +1036,7 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     // candidates are ranked side by side, above it one at a time (their segments still run in parallel), so a
     // big image never has more than two copies alive.
     let input_len = rows.as_ref().map_or(px.len() + nrows, |r| r.iter().map(|&(a, b)| (b - a) * (row + 1)).sum());
-    let pool = quick.shared.as_ref().map(|sh| &*sh.pool).filter(|_| input_len <= rules.size(R::rank_together));
+    let pool = quick.pool.as_deref().filter(|_| input_len <= rules.size(R::rank_together));
     let scores = par::map(pool, candidates.len(), None, score);
     let k = best_of(&scores)?;
     let winner = candidates[k];
@@ -1164,41 +1170,24 @@ fn short_image(s: &Stream, resolve: Lookup, content: Option<&Content>) -> bool {
     }
 }
 
-/// What a stream's encoders start from: its data, /Filter and /DecodeParms.
-type Input<'a> = (&'a [u8], Option<&'a Obj>, Option<&'a Obj>);
+/// What a stream's new encoding follows from: its data and filters, and of an image, metadata, an external file or a
+/// stream with a /DP (see `reencode` and `filters::chain`) the whole dictionary.
+fn encoded_by(s: &Stream) -> (&[u8], [Option<&Obj>; 2], Option<&Dict>) {
+    let d = &s.dict;
+    let whole =
+        d.name(b"Subtype") == Some(b"Image") || d.name(b"Type") == Some(b"Metadata") || d.has(b"F") || d.has(b"DP");
+    (&s.data, [d.get(b"Filter"), d.get(b"DecodeParms")], whole.then_some(d))
+}
 
-/// For each stream, the index of the first stream with the same dictionary and data (itself when there is
-/// none); the list of those first ones; and for each first one, whether another first one has the same
-/// encoder input (data, /Filter and /DecodeParms) under another dictionary. Identical streams are re-encoded
-/// once.
-///
-/// Streams are found by value in two maps, so the time is linear whatever the data: an id for each encoder
-/// input, then the first stream of each (input, dictionary), which is exactly stream equality. The maps are
-/// only looked up, never walked, so their random hash keys can't reach the output.
-fn identical_streams(streams: &[(u32, &Stream)]) -> (Vec<usize>, Vec<usize>, Vec<bool>) {
-    let mut inputs: HashMap<Input, usize> = HashMap::new();
-    let mut firsts: HashMap<(usize, &Dict), usize> = HashMap::new();
-    let mut same = Vec::with_capacity(streams.len());
-    let mut unique = Vec::new();
-    // For each first stream, its input's id; for each input, how many first streams have it.
-    let mut input_of = Vec::new();
-    let mut count: Vec<usize> = Vec::new();
-    for (i, (_, s)) in streams.iter().enumerate() {
-        let next = inputs.len();
-        let id = *inputs.entry((s.data.as_slice(), s.dict.get(b"Filter"), s.dict.get(b"DecodeParms"))).or_insert(next);
-        if id == count.len() {
-            count.push(0);
-        }
-        let first = *firsts.entry((id, &s.dict)).or_insert(i);
-        if first == i {
-            unique.push(i);
-            input_of.push(id);
-            count[id] += 1;
-        }
-        same.push(first);
-    }
-    let shares = input_of.iter().map(|&id| count[id] > 1).collect();
-    (same, unique, shares)
+/// For each stream, the index of the first stream that gets the same new encoding (itself when there is none), and
+/// the list of those first ones, which are encoded once. The map is only looked up, never walked, so its random hash
+/// keys can't reach the output.
+fn identical_streams(streams: &[(u32, &Stream)]) -> (Vec<usize>, Vec<usize>) {
+    let mut firsts = HashMap::new();
+    let same: Vec<usize> =
+        streams.iter().enumerate().map(|(i, (_, s))| *firsts.entry(encoded_by(s)).or_insert(i)).collect();
+    let unique = (0..streams.len()).filter(|&i| same[i] == i).collect();
+    (same, unique)
 }
 
 /// Bytes the general filters of a stream decode to; None when they don't decode within `limit`, or the last of
@@ -1465,8 +1454,6 @@ struct Job<'a> {
     settings: Option<Options>,
     /// An encrypted XMP stream (see `reencode_xmp`), decided while planning (that needs the encryption).
     xmp: bool,
-    /// Another job has the same encoder input (see `identical_streams`).
-    shares: bool,
     /// The image may be written as an Indexed one as far as the object table says (see `may_index`), decided
     /// while planning.
     palette: bool,
@@ -1551,14 +1538,8 @@ fn may_index(streams: &[(u32, &Stream)], same: &[usize], objs: &BTreeMap<u32, (u
 
 /// One stream job: the stream's new encoding (None: it is kept as it is) and the job's check of it (see
 /// `prove`). It is given its `Job` only, so it can't reach the object table, the encryption or another job.
-/// Its encodes run on the pool of `store`, the file's store of outputs (see `Options::store_budget`). With
-/// `dbg` it prints a line.
-fn run_job(
-    job: &Job,
-    store: &Arc<flate::deflate::Shared>,
-    opt: &Options,
-    dbg: bool,
-) -> (Option<Reencoded>, Option<Proof>) {
+/// With `dbg` it prints a line.
+fn run_job(job: &Job, opt: &Options, dbg: bool) -> (Option<Reencoded>, Option<Proof>) {
     // Out of time: nothing more is encoded (the whole rewrite is given up below).
     if opt.deadline.passed() {
         return (None, None);
@@ -1568,11 +1549,7 @@ fn run_job(
     let t = clock::now();
     let mut content = None;
     let r = job.settings.as_ref().and_then(|o| {
-        let o = Options {
-            flate: flate::Options { shared: Some(store.clone()), ..o.flate.clone() },
-            palette: o.palette && job.palette,
-            ..o.clone()
-        };
+        let o = Options { palette: o.palette && job.palette, ..o.clone() };
         if job.xmp {
             reencode_xmp(s, &o)
         } else {
@@ -1654,11 +1631,7 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     let workers = par::Pool::new(if opt.threads == 0 { par::default_threads() } else { opt.threads });
     let pool = Some(&*workers);
     let opt = &Options {
-        flate: flate::Options {
-            shared: Some(flate::deflate::Shared::with_pool(workers.clone(), false)),
-            deadline: opt.deadline,
-            ..opt.flate.clone()
-        },
+        flate: flate::Options { pool: Some(workers.clone()), deadline: opt.deadline, ..opt.flate.clone() },
         ..opt.clone()
     };
 
@@ -1677,7 +1650,7 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     // used in object order below, so the output doesn't depend on the number of threads.
     let streams: Vec<(u32, &Stream)> =
         objs.iter().filter_map(|(&n, (_, o))| if let Obj::Stream(s) = o { Some((n, &**s)) } else { None }).collect();
-    let (same, unique, shares) = identical_streams(&streams);
+    let (same, unique) = identical_streams(&streams);
     let settings = effort_plan(&streams, &unique, opt, input.len(), pool);
     // What only the whole table can say about an image that may become an Indexed one. Not in an encrypted
     // file: its colour table is sealed after the sizes are compared (under AES that adds an IV and padding).
@@ -1688,8 +1661,7 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     let jobs: Vec<Job> = unique
         .iter()
         .zip(settings)
-        .zip(shares)
-        .map(|((&i, settings), shares)| {
+        .map(|(&i, settings)| {
             let (n, s) = streams[i];
             // XMP stays as it is for tools that read it straight from the file, unless it is encrypted.
             // (Whether it is depends on the dictionary alone, so identical streams agree.)
@@ -1698,55 +1670,33 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
             let palette = palette[i];
             #[cfg(test)]
             let palette = check_tests::planner_fault(n, palette);
-            Job { n, s, settings, xmp, shares, palette, refs: job_refs(&s.dict, &objs) }
+            Job { n, s, settings, xmp, palette, refs: job_refs(&s.dict, &objs) }
         })
         .collect();
     let order = largest_first(&jobs);
     let dbg = std::env::var_os("PDFE_DEBUG").is_some();
-    // One store of encoded outputs for the whole file: an input that two jobs encode with the same settings
-    // (two streams with the same data under other dictionaries, say) is encoded once. It goes with the file.
-    let store = flate::deflate::Shared::with_store(workers.clone(), opt.store_budget);
     #[cfg(test)]
     let running = job_tests::Running::default();
     let done = par::map(pool, jobs.len(), Some(&order), |u| {
         #[cfg(test)]
         let _running = running.enter();
-        run_job(&jobs[u], &store, opt, dbg)
+        run_job(&jobs[u], opt, dbg)
     });
     #[cfg(test)]
     job_tests::MOST_JOBS.set(running.most());
-    #[cfg(test)]
-    job_tests::STORE.set(store.stats());
-    let sharing = jobs.iter().filter(|j| j.shares).count();
     drop(jobs);
     let (mut encoded, proofs): (Vec<_>, Vec<_>) = done.into_iter().unzip();
     if opt.deadline.passed() {
         return Err(TIMED_OUT.into());
     }
     if dbg {
-        let st = store.stats();
-        // The time saved in whole milliseconds: formatting an f64 would put about 8 KB of gzip into the
-        // WebAssembly module, where this line is never printed.
-        let ms = st.saved.as_millis();
         eprintln!(
-            "plan: {} streams, {} jobs ({} identical to an earlier one, {sharing} sharing their input); store: \
-             budget {}, peak {} bytes, {} kept, {} hits, {} computed, about {}.{:03} s saved; segments planned once: \
-             {}",
+            "plan: {} streams, {} jobs ({} identical to an earlier one)",
             streams.len(),
             unique.len(),
-            streams.len() - unique.len(),
-            opt.store_budget,
-            st.peak,
-            st.kept,
-            st.hits,
-            st.computed,
-            ms / 1000,
-            ms % 1000,
-            st.reused_segments
+            streams.len() - unique.len()
         );
     }
-    // The outputs in the store are not needed any more.
-    drop(store);
     let slot: HashMap<usize, usize> = unique.iter().enumerate().map(|(u, &i)| (i, u)).collect();
     // Each result is moved out at the last stream that uses it (identical streams share one), so it is not
     // held twice.
@@ -1785,6 +1735,8 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
                         stats.fax_to_jbig2 += change.fax_to_jbig2 as usize;
                         stats.bilevel_to_jbig2 += change.bilevel_to_jbig2 as usize;
                         stats.images_indexed += change.indexed as usize;
+                        // Encoded for a stream with another dictionary: this one's, with the new filters.
+                        let d = if streams[same[si]].1.dict == s.dict { d } else { with_filters_of(&s.dict, &d) };
                         (d, z)
                     }
                     None => {
@@ -2097,10 +2049,15 @@ struct Proof {
 
 impl Proof {
     /// Whether output stream `s2`, written for stream `n` (`s1`), is what the job checked: `s1` is the
-    /// stream it checked (or one identical to it), and the output has the same data under the same filter
-    /// entries, so it decodes to the content of `s1`.
+    /// stream it checked (or one with the same data and filters), and the output has the same data under the same
+    /// filter entries, so it decodes to the content of `s1`. Compared here, not with the planner's `encoded_by`:
+    /// a mistake there must not pass its own check.
     fn holds(&self, n: u32, s1: &Stream, s2: &Stream, objs: &BTreeMap<u32, (u16, Obj)>) -> bool {
-        (self.of == n || matches!(objs.get(&self.of), Some((_, Obj::Stream(s))) if **s == *s1))
+        let same = |s: &Stream| {
+            let entries = [&b"Filter"[..], b"DecodeParms", b"DP"];
+            s.data == s1.data && entries.iter().all(|k| s.dict.get(k) == s1.dict.get(k))
+        };
+        (self.of == n || matches!(objs.get(&self.of), Some((_, Obj::Stream(s))) if same(s)))
             && s2.dict.get(b"Filter") == self.filter.as_ref()
             && s2.dict.get(b"DecodeParms") == self.parms.as_ref()
             && crate::pack::sha256(&s2.data) == self.sha
@@ -2965,7 +2922,7 @@ mod effort_tests {
         // The candidates are ranked by their size with a quick encode (see below) plus the size of their stream
         // dictionary (the predictor parameters take room too), and only the best one gets the full encode. Below
         // effort 100 the data is a sample of rows across the image, so the dictionary counts in proportion. The
-        // first of equal sizes wins. Only their sizes count, so their outputs are not remembered.
+        // first of equal sizes wins.
         // On the fast path the candidates are ranked with the level effort 0 gives images, at effort 100 with the
         // level of `full_rank_level`, else with that of `sampled_rank_level`.
         let rank = flate::Options {
@@ -2978,10 +2935,7 @@ mod effort_tests {
             },
             ..flate::Options::quick()
         };
-        let quick = flate::Options {
-            shared: opt.flate.shared.as_ref().map(|sh| flate::deflate::Shared::with_pool(sh.pool.clone(), false)),
-            ..rank
-        };
+        let quick = flate::Options { pool: opt.flate.pool.clone(), ..rank };
         let nrows = px.len() / row;
         let rows = predictor_sample(nrows, row, opt.effort, &rules);
         let sampled = rows.as_ref().map_or(nrows, |r| r.iter().map(|&(a, b)| b - a).sum());
@@ -3102,11 +3056,7 @@ mod effort_tests {
             for (effort, fast) in efforts {
                 // The quick settings for the final encode too: only the ranking depends on the effort here.
                 let opt = |pool: &Arc<par::Pool>| Options {
-                    flate: flate::Options {
-                        shared: Some(flate::deflate::Shared::with_pool(pool.clone(), true)),
-                        fast,
-                        ..flate::Options::quick()
-                    },
+                    flate: flate::Options { pool: Some(pool.clone()), fast, ..flate::Options::quick() },
                     ..Options::effort(effort)
                 };
                 let one = opt(&par::Pool::new(1));
@@ -3130,31 +3080,6 @@ mod effort_tests {
     }
 
     #[test]
-    fn ranking_keeps_nothing_in_the_store() {
-        // The candidates are ranked on the file's pool without its store: only the winner's encode goes
-        // through the store. (Kept, a ranking encode with the same settings would answer the winner's.)
-        let resolve = |_: u32| None;
-        let mut d = Dict::default();
-        d.set(b"Subtype", Obj::Name(b"Image".to_vec()));
-        d.set(b"Width", Obj::Int(128));
-        d.set(b"BitsPerComponent", Obj::Int(8));
-        d.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
-        let s = Stream { dict: d, data: (0..128 * 128).map(|i| (i % 128 + i / 128 * 2) as u8).collect() };
-        let flate_len = flate::deflate_zlib(&s.data, &flate::Options::quick()).len();
-        for threads in [1, 4] {
-            let store = flate::deflate::Shared::with_store(par::Pool::new(threads), 1 << 20);
-            let opt = Options {
-                flate: flate::Options { shared: Some(store.clone()), ..flate::Options::quick() },
-                ..Options::effort(100)
-            };
-            let got = ranked_winner(&s, &s.data, flate_len, None, &opt, &resolve);
-            assert!(got.is_some_and(|(d, _)| d.has(b"DecodeParms")), "{threads} threads");
-            let st = store.stats();
-            assert_eq!((st.hits, st.computed, st.kept), (0, 1, 1), "{threads} threads");
-        }
-    }
-
-    #[test]
     fn at_full_effort_stored_data_that_loses_the_ranking_is_not_encoded() {
         // A smooth grey image stored without a predictor: Up beats it by far in the ranking. From `full_from` on
         // only Up's bytes get the full encode, unless `stored_rank_margin` is 101; the stream comes out the same.
@@ -3168,11 +3093,11 @@ mod effort_tests {
         s.dict.set(b"Subtype", Obj::Name(b"Image".to_vec()));
         s.dict.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
         let encode = |effort: u8, margin: u64| {
-            let store = flate::deflate::Shared::with_store(par::Pool::new(1), 1 << 20);
+            flate::deflate::ENCODES.set(0);
             let mut rules = RewriteRules::default();
             assert!(rules.set("stored_rank_margin", margin));
             let opt = Options {
-                flate: flate::Options { shared: Some(store.clone()), ..flate::Options::quick() },
+                flate: flate::Options::quick(),
                 jbig2: false,
                 palette: false,
                 rewrite_rules: Arc::new(rules),
@@ -3180,27 +3105,22 @@ mod effort_tests {
             };
             let (d, z, _) = reencode(&s, &opt, &resolve, &mut None).expect("a predictor");
             assert!(d.has(b"DecodeParms"), "effort {effort}, margin {margin}");
-            (d, z, store.stats().computed)
+            (d, z, flate::deflate::ENCODES.get())
         };
         let (d, z, encodes) = encode(100, 10);
-        assert_eq!(encodes, 1);
         let (d_all, z_all, encodes_all) = encode(100, 101);
-        assert!(d_all == d && z_all == z && encodes_all == 2);
-        assert_eq!(encode(50, 10).2, 2);
+        assert!(d_all == d && z_all == z && encodes_all == encodes + 1, "{encodes} and {encodes_all} encodes");
+        assert_eq!(encode(50, 10).2, encode(50, 101).2);
         // Out of time, nothing is encoded after the ranking either (the rewrite is given up).
-        let store = flate::deflate::Shared::with_store(par::Pool::new(1), 1 << 20);
+        flate::deflate::ENCODES.set(0);
         let late = Options {
-            flate: flate::Options {
-                shared: Some(store.clone()),
-                deadline: Deadline::after(std::time::Duration::ZERO),
-                ..flate::Options::quick()
-            },
+            flate: flate::Options { deadline: Deadline::after(std::time::Duration::ZERO), ..flate::Options::quick() },
             jbig2: false,
             palette: false,
             ..Options::effort(100)
         };
         assert!(reencode(&s, &late, &resolve, &mut None).is_none());
-        assert_eq!(store.stats().computed, 0);
+        assert_eq!(flate::deflate::ENCODES.get(), 0);
     }
 
     #[test]
@@ -3250,38 +3170,46 @@ mod effort_tests {
         let c = flate_stream(b"same bytes", &[(b"Length1", Obj::Int(3))]);
         let d = flate_stream(b"other bytes", &[]);
         let streams: Vec<(u32, &Stream)> = vec![(1, &a), (2, &c), (3, &b), (4, &d), (5, &a)];
-        let (same, unique, shares) = identical_streams(&streams);
-        assert_eq!(same, vec![0, 1, 0, 3, 0]);
-        assert_eq!(unique, vec![0, 1, 3]);
-        // a and c have the same data and filters under other dictionaries.
-        assert_eq!(shares, vec![true, true, false]);
+        assert_eq!(identical_streams(&streams), (vec![0, 0, 0, 3, 0], vec![0, 3]));
+        // An image's encoding depends on its dictionary.
+        let image =
+            |w| flate_stream(b"same bytes", &[(b"Subtype", Obj::Name(b"Image".to_vec())), (b"Width", Obj::Int(w))]);
+        let (e, f) = (image(1), image(2));
+        assert_eq!(identical_streams(&[(1, &a), (2, &e), (3, &f), (4, &e)]).0, vec![0, 1, 2, 1]);
+        // Kept as they are: a stream with a /DP, an external file and (by `reencode`) metadata. The same bytes under
+        // other filters are other content.
+        let others = [
+            flate_stream(b"same bytes", &[(b"DP", Obj::Dict(Dict::default()))]),
+            flate_stream(b"same bytes", &[(b"F", Obj::Str(b"file".to_vec()))]),
+            flate_stream(b"same bytes", &[(b"Type", Obj::Name(b"Metadata".to_vec()))]),
+            flate_stream(b"same bytes", &[(b"DecodeParms", Obj::Dict(Dict::default()))]),
+            Stream { dict: Dict::default(), data: a.data.clone() },
+        ];
+        // A job's check of the first stream's new data holds for a stream with the same content, and for no other.
+        let new = Stream { dict: a.dict.clone(), data: b"new data".to_vec() };
+        let filter = a.dict.get(b"Filter").cloned();
+        let proof = Proof { of: 1, sha: crate::pack::sha256(&new.data), filter, parms: None };
+        let objs = BTreeMap::from([(1, (0, Obj::Stream(Box::new(a.clone()))))]);
+        assert!(proof.holds(2, &c, &new, &objs) && !proof.holds(2, &d, &new, &objs));
+        for other in &others {
+            assert_eq!(identical_streams(&[(1, &a), (2, other), (3, &c)]).0, vec![0, 1, 0], "{other:?}");
+            let same_content = other.dict.has(b"F") || other.dict.has(b"Type");
+            assert_eq!(proof.holds(2, other, &new, &objs), same_content, "{other:?}");
+        }
     }
 
     #[test]
     fn identical_streams_match_the_pairwise_reference() {
-        // Two 16-byte inputs with the same hash64: the second block cancels the difference of the first.
-        let m = 0x9E37_79B9_7F4A_7C15u64;
-        let step = |h: u64, v: u64| (h ^ v).wrapping_mul(m).rotate_left(29);
-        let h0 = 16u64.wrapping_mul(m) ^ 0x2545_F491_4F6C_DD1D;
-        let (v1, w1, v2) = (1u64, 2u64, 7u64);
-        let w2 = v2 ^ step(h0, v1) ^ step(h0, w1);
-        let x = [v1.to_le_bytes(), v2.to_le_bytes()].concat();
-        let y = [w1.to_le_bytes(), w2.to_le_bytes()].concat();
-        assert!(x != y && par::hash64(&x) == par::hash64(&y), "a planted collision");
-        let data = [x, y, b"other data, 16 b".to_vec()];
-        // The O(n^2) answer: the first equal stream, the firsts, and whether another first has the same data,
-        // /Filter and /DecodeParms.
+        let data = [b"some data, 16 by".to_vec(), b"more data, 16 by".to_vec(), b"other data, 16 b".to_vec()];
+        // The O(n^2) answer: the first stream with the same data and filters, and the firsts.
+        let equal = |a: &Stream, b: &Stream| {
+            a.data == b.data && [&b"Filter"[..], b"DecodeParms"].iter().all(|k| a.dict.get(k) == b.dict.get(k))
+        };
         let reference = |streams: &[(u32, &Stream)]| {
             let same: Vec<usize> =
-                (0..streams.len()).map(|i| (0..=i).find(|&j| streams[j].1 == streams[i].1).unwrap()).collect();
+                (0..streams.len()).map(|i| (0..=i).find(|&j| equal(streams[j].1, streams[i].1)).unwrap()).collect();
             let unique: Vec<usize> = (0..streams.len()).filter(|&i| same[i] == i).collect();
-            let input =
-                |s: &Stream| (s.data.clone(), s.dict.get(b"Filter").cloned(), s.dict.get(b"DecodeParms").cloned());
-            let shares: Vec<bool> = unique
-                .iter()
-                .map(|&i| unique.iter().any(|&j| j != i && input(streams[j].1) == input(streams[i].1)))
-                .collect();
-            (same, unique, shares)
+            (same, unique)
         };
         let mut r = 0x2545_F491_4F6C_DD1Du64;
         let mut next = move |k: u64| {
@@ -3290,7 +3218,7 @@ mod effort_tests {
             r ^= r << 17;
             (r % k) as usize
         };
-        let (mut merged, mut shared) = (0, 0);
+        let mut merged = 0;
         for _ in 0..300 {
             let n = 1 + next(40);
             let set: Vec<Stream> = (0..n)
@@ -3321,12 +3249,9 @@ mod effort_tests {
             let streams: Vec<(u32, &Stream)> = set.iter().enumerate().map(|(k, s)| (k as u32 + 1, s)).collect();
             let got = identical_streams(&streams);
             assert_eq!(got, reference(&streams), "{streams:?}");
-            // Never merged across the planted collision.
-            assert!(got.0.iter().enumerate().all(|(i, &j)| streams[j].1.data == streams[i].1.data));
             merged += n - got.1.len();
-            shared += got.2.iter().filter(|&&x| x).count();
         }
-        assert!(merged > 1000 && shared > 1000, "{merged} merged, {shared} sharing");
+        assert!(merged > 1000, "{merged} merged");
     }
 
     #[test]
@@ -3890,8 +3815,6 @@ pub(super) mod job_tests {
     thread_local! {
         /// The most stream jobs that ran at once in the last rewrite on this thread.
         pub(super) static MOST_JOBS: Cell<usize> = const { Cell::new(0) };
-        /// What the store of the last rewrite on this thread did and held.
-        pub(super) static STORE: Cell<flate::deflate::StoreStats> = Cell::new(Default::default());
     }
 
     fn parse(text: &str) -> Obj {
@@ -4066,7 +3989,7 @@ pub(super) mod job_tests {
             for (&n, (_, o)) in &objs {
                 let Obj::Stream(s) = o else { continue };
                 let refs = job_refs(&s.dict, &objs);
-                let job = Job { n, s, settings: None, xmp: false, shares: false, palette: true, refs };
+                let job = Job { n, s, settings: None, xmp: false, palette: true, refs };
                 let mine = |n: u32| job.look(n);
                 let table = |n: u32| table_look(&objs, n);
                 assert_eq!(images::geometry(&s.dict, &mine), images::geometry(&s.dict, &table), "stream {n}");
@@ -4157,135 +4080,37 @@ pub(super) mod job_tests {
         }
     }
 
-    /// Streams that share their encoder input under other dictionaries: one content stored plain under a
-    /// direct and an indirect /Length, and compressed as two forms with other boxes; an image of repeating
-    /// rows twice (once with /Interpolate), and its samples stored a third time with the Up predictor.
-    fn sharing_pdf() -> Vec<u8> {
-        let quick = |d: &[u8]| flate::deflate_zlib(d, &flate::Options::quick());
-        let text: Vec<u8> =
-            (0..300).flat_map(|k| format!("q 0.5 g {} {} 10 10 re f Q\n", k % 37, k / 3).into_bytes()).collect();
-        let rows: Vec<Vec<u8>> = (0..4).map(|r| (0..64).map(|x| (x * (r + 1) + r * 50) as u8).collect()).collect();
-        let px: Vec<u8> = (0..96).flat_map(|y| rows[y / 8 % 4].clone()).collect();
-        let up = images::png_filter(&px, 64, 1, images::Choice::Fixed(2));
-        let image = "/Type /XObject /Subtype /Image /Width 64 /Height 96 /ColorSpace /DeviceGray /BitsPerComponent 8 \
-                     /Filter /FlateDecode";
-        let form = |b: u32| format!("/Type /XObject /Subtype /Form /BBox [0 0 {b} {b}] /Filter /FlateDecode");
-        file_of(&[
+    #[test]
+    fn a_shared_encoding_replaces_both_filter_entries() {
+        let own = dict("<< /Filter [/AHx /Fl] /DecodeParms [null null] /Length1 3 >>");
+        let plain = dict("<< /BBox [0 0 1 1] /Filter /FlateDecode >>");
+        assert_eq!(with_filters_of(&own, &plain), dict("<< /Length1 3 /Filter /FlateDecode >>"));
+        let predicted = dict("<< /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>");
+        let want = dict("<< /Length1 3 /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>");
+        assert_eq!(with_filters_of(&own, &predicted), want);
+    }
+
+    #[test]
+    fn forms_with_the_same_content_keep_their_own_boxes() {
+        // One content stored plain in two forms: one job encodes it, and each form keeps its dictionary.
+        let text: Vec<u8> = (0..300).flat_map(|k| format!("{} {} 10 10 re f\n", k % 37, k / 3).into_bytes()).collect();
+        let form = |b: i64| stream_of(&format!("/Type /XObject /Subtype /Form /BBox [0 0 {b} {b}]"), &text);
+        let pdf = file_of(&[
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] /Resources << /XObject \
-              << /A 6 0 R /B 7 0 R /C 8 0 R /D 9 0 R /E 10 0 R >> >> >>"
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /A 4 0 R /B 5 0 R >> >> >>"
                 .to_vec(),
-            stream_of("", &text),
-            stream_of("/Length 11 0 R", &text),
-            stream_of(&form(100), &quick(&text)),
-            stream_of(&form(200), &quick(&text)),
-            stream_of(image, &quick(&px)),
-            stream_of(&format!("{image} /Interpolate true"), &quick(&px)),
-            stream_of(
-                &format!("{image} /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns 64 >>"),
-                &quick(&up),
-            ),
-            text.len().to_string().into_bytes(),
-        ])
-    }
-
-    /// One content stored twice (under a direct and an indirect /Length), compressed so well that at effort 50
-    /// the first takes most of the work budget and the second gets cheaper settings: one input encoded with
-    /// two settings in one file.
-    fn mixed_pdf() -> Vec<u8> {
-        let text: Vec<u8> =
-            (0..800).flat_map(|k| format!("q 0.5 g {} {} 10 10 re f Q\n", k % 7, k / 7 % 4).into_bytes()).collect();
-        let z = flate::deflate_zlib(&text, &flate::Options::quick());
-        file_of(&[
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>".to_vec(),
-            stream_of("/Filter /FlateDecode", &z),
-            stream_of("/Filter /FlateDecode /Length 6 0 R", &z),
-            z.len().to_string().into_bytes(),
-        ])
-    }
-
-    /// The effort `effort_plan` gives each distinct stream of `pdf` (None: kept as it is).
-    fn planned(pdf: &[u8], opt: &Options) -> Vec<Option<u8>> {
-        let doc = xref::open(pdf).unwrap();
-        let objs = load_reachable(&doc).unwrap();
-        let streams: Vec<(u32, &Stream)> = objs
-            .iter()
-            .filter_map(|(&n, (_, o))| if let Obj::Stream(s) = o { Some((n, &**s)) } else { None })
-            .collect();
-        let (_, unique, _) = identical_streams(&streams);
-        effort_plan(&streams, &unique, opt, pdf.len(), None).into_iter().map(|o| o.map(|o| o.effort)).collect()
-    }
-
-    #[test]
-    fn the_store_never_changes_the_output() {
-        let mixed = mixed_pdf();
-        let plan = planned(&mixed, &Options::effort(50));
-        assert!(plan.len() == 2 && plan[0] == Some(50) && plan[1].is_some_and(|e| e < 50), "{plan:?}");
-        for (pdf, efforts) in [(sharing_pdf(), &[0, 50, 100][..]), (mixed, &[50][..])] {
-            for &effort in efforts {
-                let at = |store_budget, threads| Options { store_budget, threads, ..Options::effort(effort) };
-                let none = optimize(&pdf, &at(0, 1));
-                let Outcome::Smaller(stats) = &none.outcome else { panic!("{:?}", none.outcome) };
-                assert!(stats.streams_reencoded >= 1, "effort {effort}: {stats:?}");
-                assert_eq!(STORE.get(), Default::default(), "no store, nothing counted");
-                for budget in [0, 1 << 10, 2 << 20, 1 << 30] {
-                    for threads in [1, 2, 4] {
-                        for seed in if threads == 1 { 0..=0 } else { 1..=4 } {
-                            let r = par::jitter::with(seed, || optimize(&pdf, &at(budget, threads)));
-                            let what = format!(
-                                "{} streams, effort {effort}, budget {budget}, {threads} threads, seed {seed}",
-                                stats.streams
-                            );
-                            assert!(r.data == none.data, "{what}");
-                            let st = STORE.get();
-                            assert!(st.peak <= budget, "{what}: {st:?}");
-                            // The four streams of one content are encoded once (and so are the images' samples).
-                            if budget >= 2 << 20 && stats.streams > 2 {
-                                assert!(st.hits >= 3, "{what}: {st:?}");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_store_stays_within_its_budget() {
-        // 2,000 different small content streams: their outputs and entry costs come to far more than the
-        // budget.
-        let n = 2000;
-        let contents: Vec<String> = (0..n).map(|k| format!("{} 0 R", k + 4)).collect();
-        let mut objs = vec![
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{}] >>", contents.join(" "))
-                .into_bytes(),
-        ];
-        for k in 0..n {
-            let text = format!("q {k} 0 0 {k} 0 0 cm 0 0 1 1 re f Q\n").repeat(8);
-            objs.push(stream_of(
-                "/Filter /FlateDecode",
-                &flate::deflate_zlib(text.as_bytes(), &flate::Options::quick()),
-            ));
-        }
-        let pdf = file_of(&objs);
-        let budget = 64 << 10;
-        let none = optimize(&pdf, &Options { store_budget: 0, threads: 1, ..Options::effort(0) });
-        assert!(matches!(none.outcome, Outcome::Smaller(_)), "{:?}", none.outcome);
-        for threads in [1, 4] {
-            let r = optimize(&pdf, &Options { store_budget: budget, threads, ..Options::effort(0) });
-            assert!(r.data == none.data, "{threads} threads");
-            let st = STORE.get();
-            assert!(st.computed >= n && st.hits == 0, "{threads} threads: {st:?}");
-            assert!(
-                st.peak <= budget && st.kept * par::ENTRY_COST <= budget && st.kept < n,
-                "{threads} threads: {st:?}"
-            );
-            assert!(st.peak > budget / 2, "the budget was filled: {st:?}");
+            form(100),
+            form(200),
+        ]);
+        for (effort, threads) in [(0, 1), (50, 1), (100, 1), (100, 4)] {
+            let r = optimize(&pdf, &Options { threads, ..Options::effort(effort) });
+            assert!(matches!(r.outcome, Outcome::Smaller(_)), "effort {effort}: {:?}", r.outcome);
+            let objs = load_reachable(&xref::open(&r.data).unwrap()).unwrap();
+            let forms = [4, 5].map(|n| if let Obj::Stream(s) = &objs[&n].1 { s } else { panic!("{n}") });
+            assert!(forms[0].data == forms[1].data && forms.iter().all(|s| s.dict.name(b"Filter").is_some()));
+            let boxes = forms.map(|s| s.dict.get(b"BBox").cloned());
+            assert_eq!(boxes, [100, 200].map(|b| Some(parse(&format!("[0 0 {b} {b}]")))), "effort {effort}");
         }
     }
 

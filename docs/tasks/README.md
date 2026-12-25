@@ -44,9 +44,8 @@ avoided." In practice:
 - **Each thread gets only what it needs.** A job receives an immutable view of its own input and its
   resolved parameters, never the whole document; no job can read or change another's data.
 - **Threads see each other's work.** Work that repeats is found in a planning pass before any thread starts
-  and done once; repeats found while running go through one shared single-flight store per file (bounded,
-  checked before reuse). Only exact repeats are shared, so timing never changes the output
-  (`parallel-engine.md` builds this; the other briefs use it).
+  and done once. Only exact repeats are shared, so timing never changes the output (`parallel-engine.md` built
+  this with a store beside it for repeats found while running, which is gone).
 - **Deterministic.** Identical output bytes for any thread count, any machine, with or without a time budget.
 - **Light.** Threads must not multiply the cost: total CPU time with N threads at most 1.15 times the one-thread
   CPU time; peak memory at most the one-thread peak plus a bounded working set per thread (state the bound);
