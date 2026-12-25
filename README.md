@@ -21,13 +21,13 @@
 </p>
 
 <p align="center">
-  <a href="#benchmarks"><img src="docs/assets/hero.svg" width="880" alt="gpress archive: 60.9% of the original size on 907 public test PDFs, against 76.3% for the best of xz, Brotli and Zstandard. Normal PDF: 73.3% of the input on the 730 of those files gpress rewrites, against 77.7% for qpdf 12.4.2 with zopfli, the smallest of the other tools; on all 907 files, 81.4% against 79.6% for qpdf with zopfli. Web module: 337 KB of gzipped WebAssembly for normal PDFs, 468 KB with the archive, the same output as the native library."></a>
+  <a href="#benchmarks"><img src="docs/assets/hero.svg" width="880" alt="gpress archive: 60.9% of the original size on 907 public test PDFs, against 76.3% for the best of xz, Brotli and Zstandard. Normal PDF: 73.3% of the input on the 730 of those files gpress rewrites, against 77.7% for qpdf 12.4.2 with zopfli, the smallest of the other tools; on all 907 files, 81.4% against 79.6% for qpdf with zopfli. Web module: 339 KB of gzipped WebAssembly for normal PDFs, 469 KB with the archive, the same output as the native library."></a>
 </p>
 
 <p align="center">
   <strong>Archives about 20% smaller than the best of xz, Brotli and Zstandard</strong><br>
   <strong>Normal PDFs: the smallest total of six tools on the 730 files gpress rewrites, second on all 907</strong><br>
-  <strong>Efforts 0 to 40 lossless &middot; 337 KB gzipped in the browser for normal PDFs, 468 KB with the archive</strong><br>
+  <strong>Efforts 0 to 40 lossless &middot; 339 KB gzipped in the browser for normal PDFs, 469 KB with the archive</strong><br>
   <sub>Archive: 907 public test PDFs, format 9, effort 100, built with Lepton. Normal PDF: the same 907 files, build 2d3bf64 at its default effort, one thread, against qpdf 12.4.2, mutool 1.28.6, cpdf 2.9.3, pdfsizeopt 2023-04-18 and Ghostscript 10.08.0, an output counting only when PDFium, Poppler and pdf.js draw it the same: 73.3% of the input against 77.7% for qpdf with zopfli on the 730 files (all but the 173 gpress declines and the 4 where it keeps a stream over 64 MiB as it is), 81.4% against 79.6% on all 907. Browser: the gzip sizes of the two WebAssembly modules, as recorded in bench/sizes.json on 2026-12-25. <a href="#benchmarks">Details</a>.</sub>
 </p>
 

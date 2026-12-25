@@ -9,20 +9,20 @@
         "gpress-wasm": []
       },
       "tool": {
-        "raw": 2443184,
-        "gzip": 1081167
+        "raw": 2455472,
+        "gzip": 1084967
       },
       "c_shared": {
-        "raw": 2261432,
-        "gzip": 999306
+        "raw": 2274280,
+        "gzip": 1004008
       },
       "c_static": {
-        "raw": 11784764,
-        "gzip": 2654126
+        "raw": 11807660,
+        "gzip": 2658532
       },
       "wasm": {
-        "raw": 1199047,
-        "gzip": 467935
+        "raw": 1204774,
+        "gzip": 469465
       },
       "wasm_opt": "wasm-opt version 120 (version_120)",
       "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
@@ -85,20 +85,20 @@
         ]
       },
       "tool": {
-        "raw": 1807096,
-        "gzip": 806286
+        "raw": 1819192,
+        "gzip": 811216
       },
       "c_shared": {
-        "raw": 1674576,
-        "gzip": 750065
+        "raw": 1686672,
+        "gzip": 753444
       },
       "c_static": {
-        "raw": 10789476,
-        "gzip": 2359315
+        "raw": 10811676,
+        "gzip": 2363345
       },
       "wasm": {
-        "raw": 847494,
-        "gzip": 337096
+        "raw": 853424,
+        "gzip": 338882
       },
       "wasm_opt": "wasm-opt version 120 (version_120)",
       "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",

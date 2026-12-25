@@ -712,30 +712,30 @@ with main's normal-PDF code the same way: it was 229,312 bytes of gzip on main a
 
 Recorded again on 2026-12-25 for the module built with WebAssembly's fixed-width SIMD (`build-wasm.mjs` adds
 `-C target-feature=+simd128`, which compiles in the vector parse of the strong Flate encoder), on main at
-105d7b9, with rustc 1.101.0 and wasm-opt 120. "Before" is the record of 2026-11-15 as main held it (rustc
+efb72b3, with rustc 1.101.0 and wasm-opt 120. "Before" is the record of 2026-11-15 as main held it (rustc
 1.100.0, wasm-opt 108), so the change is six weeks of main's work and a newer compiler as well as SIMD; the
 native tool and the C library are built without the flag.
 
 | Build | Feature set | Raw bytes | Gzip bytes | Before: raw, gzip | Gzip change |
 | --- | --- | ---: | ---: | ---: | ---: |
-| WebAssembly module | web | 847,494 | 337,096 | 913,097, 352,596 | -4.4% |
-| WebAssembly module | default | 1,199,047 | 467,935 | 1,258,242, 475,759 | -1.6% |
-| Native tool `gpress` | web | 1,807,096 | 806,286 | 1,831,832, 819,104 | -1.6% |
-| Native tool `gpress` | default | 2,443,184 | 1,081,167 | 2,462,504, 1,090,017 | -0.8% |
-| C library, shared (`libgpress_c.so`) | web | 1,674,576 | 750,065 | 1,700,528, 761,772 | -1.5% |
-| C library, shared (`libgpress_c.so`) | default | 2,261,432 | 999,306 | 2,272,928, 1,005,534 | -0.6% |
-| C library, static (`libgpress_c.a`) | web | 10,789,476 | 2,359,315 | 10,859,956, 2,371,081 | -0.5% |
-| C library, static (`libgpress_c.a`) | default | 11,784,764 | 2,654,126 | 11,809,020, 2,650,972 | +0.1% |
+| WebAssembly module | web | 853,424 | 338,882 | 913,097, 352,596 | -3.9% |
+| WebAssembly module | default | 1,204,774 | 469,465 | 1,258,242, 475,759 | -1.3% |
+| Native tool `gpress` | web | 1,819,192 | 811,216 | 1,831,832, 819,104 | -1.0% |
+| Native tool `gpress` | default | 2,455,472 | 1,084,967 | 2,462,504, 1,090,017 | -0.5% |
+| C library, shared (`libgpress_c.so`) | web | 1,686,672 | 753,444 | 1,700,528, 761,772 | -1.1% |
+| C library, shared (`libgpress_c.so`) | default | 2,274,280 | 1,004,008 | 2,272,928, 1,005,534 | -0.2% |
+| C library, static (`libgpress_c.a`) | web | 10,811,676 | 2,363,345 | 10,859,956, 2,371,081 | -0.3% |
+| C library, static (`libgpress_c.a`) | default | 11,807,660 | 2,658,532 | 11,809,020, 2,650,972 | +0.3% |
 
-The same code without the flag, built the same day with the same tools: the web module is 890,387 bytes, 345,651
-of gzip, and the whole module 1,234,122, 471,635 of gzip. So SIMD makes the web module 8,555 bytes of gzip
-smaller (2.5%) and the whole module 3,700 (0.8%): the vector parse replaces the one for engines without vectors.
-The web module is now 662,904 bytes (66%) under its 1 MB target.
+The same code without the flag, built the same day with the same tools: the web module is 896,395 bytes, 347,444
+of gzip, and the whole module 1,239,900, 473,425 of gzip. So SIMD makes the web module 8,562 bytes of gzip
+smaller (2.5%) and the whole module 3,960 (0.8%): the vector parse replaces the one for engines without vectors.
+The web module is now 661,118 bytes (66%) under its 1 MB target.
 
 The budget: CI's WebAssembly job runs `python3 -I bench/sizes.py check`, which builds the web module as the
-package does and fails when its gzip size is more than 5% over the recorded one (353,950 bytes today) or over
+package does and fails when its gzip size is more than 5% over the recorded one (355,826 bytes today) or over
 1,000,000 bytes. A growth that is wanted is recorded with `measure --features web`. When the module is more than
-5% under the record (under 320,241 bytes today), the check passes with a warning to record the new size, since
+5% under the record (under 321,937 bytes today), the check passes with a warning to record the new size, since
 the 5% is counted from the record and would otherwise allow more. The whole module (`dist/gpress.wasm`) has no
 budget of its own; `measure --features default` records it with the other sets.
 
