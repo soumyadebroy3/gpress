@@ -36,7 +36,7 @@ function called after the run-time check, the standard pattern), with its reason
 reason. The C and WebAssembly crates are exempt (a foreign interface needs `unsafe`), but every `unsafe`
 block there gets its reason too.
 
-**S2. Fuzzing at length.** Run every target in `fuzz/` (expand, inflate, pdf_optimize) for 30 minutes each
+**S2. Fuzzing at length.** Run every target in `fuzz/` (expand, inflate, inflate_diff, pdf_optimize) for 30 minutes each
 with `-rss_limit_mb=2048 -timeout=60`, and add three targets: `pack_roundtrip` (any input: pack, then unpack,
 must give the input back exactly, or pack must refuse it cleanly), `jpeg_tables` (a JPEG through the
 Huffman-table step: the output must decode to the same coefficients, or the step must leave it untouched) and
