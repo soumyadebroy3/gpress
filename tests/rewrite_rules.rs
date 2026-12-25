@@ -92,6 +92,27 @@ fn text_doc() -> Vec<u8> {
     ])
 }
 
+/// A page with a smooth wave of 20,000 one-byte samples in its /PieceInfo (Minsky's circle, in whole numbers), as a
+/// sampled function holds: each sample differs little from the one before.
+fn wave_doc() -> Vec<u8> {
+    let (mut x, mut y) = (7000i32, 0i32);
+    let wave: Vec<u8> = (0..20_000)
+        .map(|_| {
+            x -= y >> 3;
+            y += x >> 3;
+            (128 + (x >> 6)) as u8
+        })
+        .collect();
+    pdf(&[
+        PAGES[0].to_vec(),
+        PAGES[1].to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R /PieceInfo << /T << /Private 4 0 R >> >> >>".to_vec(),
+        stream("/Filter /FlateDecode", &flate(&wave, 1)),
+        stream("", b"BT /F1 12 Tf 72 720 Td (A wave) Tj ET"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ])
+}
+
 /// `text_doc` saved a second time (an incremental update) with object 8 changed: a file with an earlier save.
 fn two_saves_doc() -> Vec<u8> {
     let mut d = text_doc();
@@ -416,6 +437,7 @@ enum Doc {
     Jpeg,
     JpegWithComment,
     Fax,
+    Wave,
 }
 
 /// None: a document this build cannot make or has no use for (a part it leaves out).
@@ -429,6 +451,7 @@ fn build(doc: Doc) -> Option<Vec<u8>> {
         Doc::MixedRows => image_doc(600, &mixed_rows()),
         Doc::BandedRows => image_doc(600, &banded_rows()),
         Doc::Averaged => image_doc(200, &averaged()),
+        Doc::Wave => wave_doc(),
         #[cfg(feature = "jpeg")]
         Doc::Jpeg => jpeg_doc(0),
         #[cfg(feature = "jpeg")]
@@ -508,6 +531,12 @@ fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
         case("full_rank_sample", 1, 100, MixedRows, &[]),
         case("trial_predictors_from", 0, 5, Averaged, &[]),
         // The layout of the output.
+        // A stream that is a table of records, from engine level 100 on (`full_from`): its predictor. At the
+        // weakest ranking level the plain data is judged smaller.
+        case("table_predictor_widths", 0, 100, Wave, &[]),
+        case("table_predictor_min_gain", 100, 100, Wave, &[]),
+        case("table_rank_level", 1, 100, Wave, &[]),
+        case("table_max_columns", 1, 100, Wave, &[]),
         case("object_streams", 0, 0, Text, &[]),
         case("object_stream_order", 1, 0, Text, &[]),
         case("string_form", 1, 0, Text, &[]),

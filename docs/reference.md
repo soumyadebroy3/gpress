@@ -558,6 +558,10 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_stored_rank_margin` | 10 | 0 | 101 | From `rewrite_full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only when the ranking puts it at most this percent above the winner (101: always, as before). |
 | `rewrite_full_rank_sample` | 4,194,304 | 0 | 1,099,511,627,776 | From `rewrite_full_from` on, the bytes of an image the predictors are ranked on, as bands spread over the image like the samples below it (0: the whole image, as before; the whole image too when the bands would hold every row). The winner is still encoded in full. |
 | `rewrite_rank_together` | 8,388,608 | 0 | 8,388,608 | Predictor candidates whose input is up to this size are ranked side by side, bigger ones one after another; an image up to this size also gets its two full encodes (its data as it is and the ranking's winner) side by side when a thread is spare. Speed and memory only. |
+| `rewrite_table_predictor_widths` | 15 | 0 | 15 | A stream that is not an image, from `rewrite_full_from` on: its bytes are tried as records of these widths, each byte stored as its difference from the byte one record back (PNG Sub over the whole data as one row, each byte a component), and the best width by the ranking encoder is encoded in full when it beats the plain data there. Bits: 1 width 1, 2 width 2, 4 width 3, 8 width 4 (0: never, as before). `rewrite_min_predictor_image` and `rewrite_max_predictor_image` hold for it too. |
+| `rewrite_table_predictor_min_gain` | 10 | 0 | 100 | A width of `rewrite_table_predictor_widths` is tried only when the order-0 cost of its differences is this percent or more under that of the plain bytes. |
+| `rewrite_table_rank_level` | 4 | 1 | 12 | The fast encoder's level that the width of `rewrite_table_predictor_widths` and the plain bytes are ranked with. |
+| `rewrite_table_max_columns` | 250,000 | 1 | 16,777,216 | A width of `rewrite_table_predictor_widths` is tried only when its row holds at most this many records (its /Columns): pypdf reads at most 250,000. |
 | `rewrite_object_streams` | 1 | 0 | 1 | Small objects are packed into object streams (1) or written one by one (0). |
 | `rewrite_object_stream_order` | 0 | 0 | 1 | The order of the objects in the object streams: 0 by kind (dictionaries by type and subtype, then arrays, then the rest), 1 by object number. |
 | `rewrite_xref_predictor` | 0 | 0 | 2 | The cross-reference stream: 0 the smallest of plain, Up-predicted and unfiltered, 1 always plain, 2 always Up. |
@@ -637,6 +641,8 @@ Why the ranges end where they do:
   predictor search holds copies of an image, candidates ranked side by side each hold their input, and every
   earlier save is read as a file of its own; SECURITY.md counts on them), so their highest values are their
   defaults: a setting can lower them but not raise them.
+- `rewrite_table_max_columns` ends at 16,777,216, the most /Columns gpress's own predictor decoder reads (the
+  output is read back with it).
 - `rewrite_jpeg_code_orders` keeps at least one order, and `rewrite_predictor_sample_bands` at least one band.
   `rewrite_quick_budget_doubling`, `rewrite_work_budget_doubling` and `rewrite_job_check_ratio` divide, so they
   are at least 1. The two doublings end at 100, the span of the engine levels: there a budget grows less than
