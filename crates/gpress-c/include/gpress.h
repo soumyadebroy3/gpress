@@ -71,8 +71,8 @@ typedef struct gpress_options {
                                      that changes images only, stronger each step, within floors (see
                                      docs/reference.md, "Effort levels"). The archive is lossless at every
                                      effort: 40 and above all mean its strongest setting */
-  uint32_t threads;               /* worker threads; 0 = every core the machine offers, at most 8;
-                                     at most 64. The output never depends on it */
+  uint32_t threads;               /* worker threads; 0 = every core the machine offers, at most 8,
+                                     one for a small file; at most 64. The output never depends on it */
   uint64_t max_input;             /* largest accepted input in bytes; 0 = 1 GiB */
   uint64_t max_stream;            /* normal PDF: largest decoded stream re-encoded; 0 = 64 MiB */
   uint64_t max_stream_archive;    /* archive: largest decoded stream stored decoded; 0 = 256 MiB */

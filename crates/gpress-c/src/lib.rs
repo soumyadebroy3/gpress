@@ -23,7 +23,7 @@ pub struct GpressOptions {
     /// 0..=100 in steps of 20 (a value in between counts as the step below): 0, 20 and 40 are lossless, 60, 80
     /// and 100 lossy.
     pub effort: u8,
-    /// Worker threads (0 = every core the machine offers, at most 8; at most 64).
+    /// Worker threads (0 = every core the machine offers, at most 8, one for a small file; at most 64).
     pub threads: u32,
     /// Largest accepted input in bytes (0 = 1 GiB).
     pub max_input: u64,

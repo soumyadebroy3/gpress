@@ -122,7 +122,8 @@ pub struct Options {
     /// lossy step is off unless `lossy` is `Some`. `None`: the effort decides.
     pub engine_effort: Option<u8>,
     /// Worker threads for independent work: 0 = every core the machine offers, at most 8 for now (each thread
-    /// holds a stream of its own, so memory grows with them); else at most [`MAX_THREADS`]. Output is identical
+    /// holds a stream of its own, so memory grows with them), but one for a small file (the rules
+    /// `rewrite_one_thread_below` and `archive_one_thread_below`); else at most [`MAX_THREADS`]. Output is identical
     /// whatever the count; this only changes speed. A thread the system refuses is no loss: the calling thread
     /// does the work.
     pub threads: usize,

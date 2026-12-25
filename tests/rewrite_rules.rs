@@ -556,7 +556,8 @@ fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
         assert!(opt.rewrite_rules.set(&c.rule, c.value), "{what}: not a rule and a value in its range");
         assert!(checked(doc, &opt, &what) != base, "{what}: the output is the default's");
     }
-    // The rules that only decide how the work is done.
+    // The rules that only decide how the work is done, each at the default thread count against one thread
+    // (`one_thread_below` acts only at the default).
     let image = build(MixedRows).unwrap();
     for effort in [15, 40] {
         let base = checked(&image, &with_rules(effort, &[]), "the default");
@@ -564,7 +565,7 @@ fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
             let &(_, _, lowest, highest) = RewriteRules::RULES.iter().find(|r| r.0 == name).unwrap();
             for value in [lowest, highest] {
                 let what = format!("{name}={value} at effort {effort}");
-                assert!(checked(&image, &with_rules(effort, &[(name, value)]), &what) == base, "{what}");
+                assert!(checked(&image, &with_rules(effort, &[(name, value)]).threads(0), &what) == base, "{what}");
             }
         }
     }
