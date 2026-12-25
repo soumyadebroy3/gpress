@@ -43,14 +43,16 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   says what a comparison holds), each at most `max_stream` in a job and 16 MiB in the self-check on the pool; for an
   image whose predictor is chosen again (one that decodes to at most 48 MiB, the rule `rewrite_max_predictor_image`,
   which can only lower it), its samples, one candidate's input and three rows as well, and while the winner is
-  encoded (beside the plain encode when a thread of the pool is spare) its filtered input, its plain encode, and
-  that encode's output and zlib copy. A 1-bit image tried as JBIG2 adds the changing elements of its rows (4 bytes
-  each; at most 2^24, and at most 65,536 and 8 for each stored byte, so that the list follows the data as a fax
-  image's does), once for the image and once for what the new stream decodes to; an image tried as an Indexed one
-  (`palette`, off by default) adds its indexes (at most a byte for each pixel) and their own predictor search.
+  encoded (beside the plain encode, up to RANK_TOGETHER, when a thread of the pool is spare) its filtered input, its
+  plain encode, and that encode's output and zlib copy. A 1-bit image tried as JBIG2 adds the changing elements of
+  its rows (4 bytes each; at most 2^24, and at most 65,536 and 8 for each stored byte, so that the list follows the
+  data as a fax image's does), once for the image and once for what the new stream decodes to; an image tried as an
+  Indexed one (`palette`, off by default) adds its indexes (at most a byte for each pixel) and their own predictor
+  search.
 - E: one encoder's working set at the effort, about 42 MB at effort 40 (measured).
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
-  candidates are ranked side by side only up to this size, and one after another above it.
+  candidates are ranked side by side only up to this size, and one after another above it; so are its two full
+  encodes, when a thread is spare.
 
 It is an estimate: memory the allocator keeps after a free, and jobs whose peaks fall at the same time, come
 on top. The case that holds the most per job of those measured, a file of eight RGB images of 8.3 MB of

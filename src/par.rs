@@ -446,10 +446,19 @@ pub(crate) mod tests {
         assert!(!Pool::new(1).spare());
         let pool = Pool::new(2);
         assert!(pool.spare());
-        // Two threads on eight pieces: while piece k < 6 runs, at most k + 2 have started, so some wait.
-        let seen = map(Some(&pool), 8, None, |_| pool.spare());
-        assert!(seen[..6].iter().all(|&s| !s), "{seen:?}");
-        // Done, every piece started and every slot back.
+        // With the free slot taken the caller runs every piece in order, and the later ones wait.
+        assert!(pool.take());
+        let waiting = map(Some(&pool), 8, None, |_| pool.waiting.load(Ordering::SeqCst));
+        assert_eq!(waiting, [7, 6, 5, 4, 3, 2, 1, 0]);
+        pool.give();
+        // A free slot is spare only while no piece waits for it.
+        pool.waiting.fetch_add(1, Ordering::SeqCst);
+        assert!(!pool.spare());
+        pool.waiting.fetch_sub(1, Ordering::SeqCst);
+        assert!(pool.spare());
+        // Nested maps on both threads leave nothing counted.
+        map(Some(&pool), 8, None, |_| map(Some(&pool), 3, None, |j| j));
+        assert_eq!(pool.waiting.load(Ordering::SeqCst), 0);
         assert!(pool.spare());
     }
 

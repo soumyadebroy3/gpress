@@ -677,7 +677,8 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
     let skip_stored = ranked.as_ref().is_some_and(|r| r.stored_loses);
     // The length of our Flate over `data` as it is, once made (repredict() compares with it).
     let mut flate_len = None;
-    // The ranking's winner when it was encoded beside our Flate over `data` (below), None when it is `data` itself.
+    // Some when the ranking's winner was tried beside our Flate over `data` (below): Some(None) when the winner is
+    // `data` itself or its samples can't be had. None when it was not, and repredict() makes it after.
     let mut made_beside = None;
     if !skip_stored && !(adds_layer && shape_matters) && !(over_jpeg && !opt.flate_over_jpeg) {
         // What the image takes without a general filter: the JPEG with its new tables, or the stored data.
@@ -688,8 +689,8 @@ fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Con
         set_chain(&mut d, &with_flate);
         let input = jpeg.as_deref().unwrap_or(&data);
         // Both full encodes of a ranked image are made. When a thread of the pool would otherwise sit idle (no
-        // other work waits for it), they run side by side, up to the rule `rank_together`, so that no more than
-        // two copies of the image are alive.
+        // other work waits for it), they run side by side, up to the rule `rank_together`, which bounds what that
+        // adds: the winner's input made before the plain encode, and a second encoder's working set and output.
         let beside = ranked.as_ref().filter(|_| {
             opt.flate.pool.as_ref().is_some_and(|p| p.spare()) && data.len() <= opt.rewrite_rules.size(R::rank_together)
         });

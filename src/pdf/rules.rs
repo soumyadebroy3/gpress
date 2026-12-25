@@ -105,8 +105,9 @@ rules! {
     // From `full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only
     // when the ranking puts it at most this percentage above the winner (101: always, as before).
     stored_rank_margin = 10, 0, 101;
-    // Candidate inputs up to this size are ranked side by side, bigger ones one after another. Speed and
-    // memory only; it bounds the memory of each thread (SECURITY.md), so its highest value is its default.
+    // Candidate inputs up to this size are ranked side by side, bigger ones one after another; an image up to it
+    // gets its two full encodes side by side when a thread is spare. Speed and memory only; it bounds the memory
+    // of each thread (SECURITY.md), so its highest value is its default.
     rank_together = 8 << 20, 0, 8 << 20;
 
     // The layout of the output. Small objects are packed into object streams (1) or written one by one (0).
