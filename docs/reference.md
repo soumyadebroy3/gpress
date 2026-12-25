@@ -226,7 +226,7 @@ and 20, efforts 40 and above its level 100, so the efforts use the rows `flate_e
 `flate_e40_` to `flate_e80_` matter only with `engine_effort`. From level 20 to 99 the PDF path gives the quick
 settings to the streams outside its budget. The engine's levels 0 to 19 (effort 0) are the fast encoder:
 `flate_fast_level`, its twelve levels `flate_level1_` to `flate_level12_`, and the rules `flate_fast_`. The
-levels above rank an image's predictor candidates with the fast encoder's level 12, or 10 on the whole image
+levels above rank an image's predictor candidates with the fast encoder's level 12, or 10 from level 100 on
 (`rewrite_sampled_rank_level`, `rewrite_full_rank_level`), so those two levels' rules matter there too.
 
 | Rule | Default | Lowest | Highest | What it decides |
@@ -515,7 +515,8 @@ version, and of them `expand` reads `archive_deadline_step` only.
 
 The values the lossless rewrite of a normal PDF decides by (`RewriteRules`, `src/pdf/rules.rs`; the field
 `rewrite_rules`). Making the values rules changed no output (#55); `rewrite_full_rank_level` 0,
-`rewrite_sampled_rank_level` 0 and `rewrite_stored_rank_margin` 101 turn off the cheaper ranking that came later.
+`rewrite_sampled_rank_level` 0, `rewrite_stored_rank_margin` 101 and `rewrite_full_rank_sample` 0 turn off the
+cheaper ranking that came later.
 Any value in a rule's range is safe: the output is still read back and compared with the input, returned only
 when smaller, and the same for any thread count. The rewrite works at an engine level, which the effort
 decides (0, 20 and 100 for efforts 0, 20 and 40 and up, see [Effort levels](#effort-levels)); the levels in
@@ -551,15 +552,16 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_predictor_sample_60` | 524,288 | 0 | 1,099,511,627,776 | The same at engine levels 60 to 79. |
 | `rewrite_predictor_sample_80` | 1,048,576 | 0 | 1,099,511,627,776 | The same at engine levels 80 to 99. |
 | `rewrite_predictor_rank_level` | 7 | 0 | 12 | The fast encoder's level the predictors are ranked with on the fast path (0: the strong encoder's quick settings). |
-| `rewrite_full_rank_level` | 10 | 0 | 12 | From `rewrite_full_from` on, where the predictors are ranked on the whole image: the fast encoder's level they are ranked with (0: the strong encoder's quick settings, as before). On the fast path `rewrite_predictor_rank_level` decides, also where `rewrite_full_from` is lowered into it. |
+| `rewrite_full_rank_level` | 10 | 0 | 12 | From `rewrite_full_from` on, where the predictors are ranked on the whole image (up to `rewrite_full_rank_sample`): the fast encoder's level they are ranked with (0: the strong encoder's quick settings, as before). On the fast path `rewrite_predictor_rank_level` decides, also where `rewrite_full_from` is lowered into it. |
 | `rewrite_sampled_rank_level` | 12 | 0 | 12 | The same below `rewrite_full_from`, where the predictors are ranked on a sample of rows, for the streams the strong encoder gets: every one from engine level 20 on, and from 10 to 19 those that take the most room (0: the strong encoder's quick settings, as before). |
 | `rewrite_stored_rank_margin` | 10 | 0 | 101 | From `rewrite_full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only when the ranking puts it at most this percent above the winner (101: always, as before). |
+| `rewrite_full_rank_sample` | 4,194,304 | 0 | 1,099,511,627,776 | From `rewrite_full_from` on, the bytes of an image the predictors are ranked on, as bands spread over the image like the samples below it (0: the whole image, as before). The winner is still encoded in full. |
 | `rewrite_rank_together` | 8,388,608 | 0 | 8,388,608 | Predictor candidates whose input is up to this size are ranked side by side, bigger ones one after another; an image up to this size also gets its two full encodes (its data as it is and the ranking's winner) side by side when a thread is spare. Speed and memory only. |
 | `rewrite_object_streams` | 1 | 0 | 1 | Small objects are packed into object streams (1) or written one by one (0). |
 | `rewrite_object_stream_order` | 0 | 0 | 1 | The order of the objects in the object streams: 0 by kind (dictionaries by type and subtype, then arrays, then the rest), 1 by object number. |
 | `rewrite_xref_predictor` | 0 | 0 | 2 | The cross-reference stream: 0 the smallest of plain, Up-predicted and unfiltered, 1 always plain, 2 always Up. |
 | `rewrite_string_form` | 0 | 0 | 1 | A string is written in the shorter of its two forms (0; a literal on a tie) or in hexadecimal (1). |
-| `rewrite_full_from` | 100 | 0 | 101 | From this engine level on there are no budgets: every stream gets the level's full settings and predictors are ranked on the whole image (101: never). |
+| `rewrite_full_from` | 100 | 0 | 101 | From this engine level on there are no budgets: every stream gets the level's full settings and predictors are ranked on the whole image, up to `rewrite_full_rank_sample` (101: never). |
 | `rewrite_trial_predictors_from` | 10 | 0 | 20 | On the fast path, from this engine level on predictors are chosen by encoding the candidates, below it from an estimate. |
 | `rewrite_bridge_from` | 10 | 1 | 20 | From this engine level on, below 20, the streams that take the most room get the strong encoder's quick settings within a budget (20: never). |
 | `rewrite_bridge_start` | 16 | 0 | 1,048,576 | That budget at `rewrite_bridge_from`, in 256ths of the file's size, |

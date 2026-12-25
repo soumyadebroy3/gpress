@@ -505,6 +505,7 @@ fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
         case("predictor_sample_40", 0, 40, MixedRows, &[]),
         case("predictor_sample_60", 0, 60, MixedRows, &[]),
         case("predictor_sample_80", 0, 80, MixedRows, &[]),
+        case("full_rank_sample", 1, 100, MixedRows, &[]),
         case("trial_predictors_from", 0, 5, Averaged, &[]),
         // The layout of the output.
         case("object_streams", 0, 0, Text, &[]),
