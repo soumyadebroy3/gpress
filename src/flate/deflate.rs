@@ -262,6 +262,8 @@ struct Plan {
     a: usize,
     b: usize,
     syms: Vec<Sym>,
+    /// `price` of these symbols, once the block has had its rounds (0 before).
+    bits: u64,
 }
 
 /// Block size for comparing parses: a close search for small blocks (where the header matters most), a
@@ -296,26 +298,27 @@ fn optimize_segment(data: &[u8], a: usize, b: usize, m: &Matches, opt: &Options)
     //    statistics; the better result goes on.
     let mut first = Vec::new();
     optimal_nice(data, a, b, m, &Costs::first(r), false, opt.nice, &mut sc, &mut first);
-    let mut syms = refine(data, a, b, m, opt, first, &mut sc);
+    let (mut syms, bits) = refine(data, a, b, m, opt, first, &mut sc);
     if b - a <= opt.multi_start_limit {
         let mut g = Vec::new();
         greedy(data, a, b, m, &mut g);
         let mut second = Vec::new();
         optimal_nice(data, a, b, m, &Costs::entropy(&Hist::of(&g), r), false, opt.nice, &mut sc, &mut second);
-        let other = refine(data, a, b, m, opt, second, &mut sc);
-        if price(&Hist::of(&other), b - a, r) < price(&Hist::of(&syms), b - a, r) {
+        // (Each start's price is that of the symbols its rounds return.)
+        let (other, other_bits) = refine(data, a, b, m, opt, second, &mut sc);
+        if other_bits < bits {
             syms = other;
         }
     }
     let t1 = clock::since(t);
-    // 2. Split into blocks.
-    let mut plans = if opt.split { split(a, b, syms, r) } else { vec![Plan { a, b, syms }] };
+    // 2. Split into blocks. Their `bits` are 0 until step 3 gives each block its rounds and their price.
+    let mut plans = if opt.split { split(a, b, syms, r) } else { vec![Plan { a, b, syms, bits: 0 }] };
     let t2 = clock::since(t);
     // 3. Each block under its own codes.
     for p in plans.iter_mut() {
         let s = std::mem::take(&mut p.syms);
-        let s = refine(data, p.a, p.b, m, opt, s, &mut sc);
-        p.syms = exact(data, p.a, p.b, m, opt, s, &mut sc);
+        let (s, bits) = refine(data, p.a, p.b, m, opt, s, &mut sc);
+        (p.syms, p.bits) = exact(data, p.a, p.b, m, opt, s, bits, &mut sc);
     }
     let t3 = clock::since(t);
     // 4. Polish: merge neighbours that are cheaper together, split blocks that are cheaper apart.
@@ -326,10 +329,6 @@ fn optimize_segment(data: &[u8], a: usize, b: usize, m: &Matches, opt: &Options)
         eprintln!("  global {:?}, split {:?}, blocks {:?}, polish {:?}", t1, t2 - t1, t3 - t2, clock::since(t) - t3);
     }
     plans
-}
-
-fn plan_price(p: &Plan, r: &FlateRules) -> u64 {
-    price(&Hist::of(&p.syms), p.b - p.a, r)
 }
 
 fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &mut ParseScratch) {
@@ -353,7 +352,7 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
                 continue;
             }
             let (pa, pb) = (&plans[k], &plans[k + 1]);
-            let apart = plan_price(pa, r) + plan_price(pb, r);
+            let apart = pa.bits + pb.bits;
             let mut joined: Vec<Sym> = Vec::with_capacity(pa.syms.len() + pb.syms.len());
             joined.extend_from_slice(&pa.syms);
             joined.extend_from_slice(&pb.syms);
@@ -361,9 +360,9 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
             let together = price(&Hist::of(&joined), b - a, r);
             // Merging lets one parse span both, so re-parse before judging when it is close.
             if together <= apart + (apart * merge_percent / 100).min(merge_bits) {
-                let better = exact(data, a, b, m, opt, joined, sc);
-                if price(&Hist::of(&better), b - a, r) < apart {
-                    plans[k] = Plan { a, b, syms: better };
+                let (better, bits) = exact(data, a, b, m, opt, joined, together, sc);
+                if bits < apart {
+                    plans[k] = Plan { a, b, syms: better, bits };
                     plans.remove(k + 1);
                     ids[k] = next_id;
                     ids.remove(k + 1);
@@ -384,7 +383,7 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
                 k += 1;
                 continue;
             }
-            let whole = plan_price(p, r);
+            let whole = p.bits;
             let total = Hist::of(&p.syms);
             let step = (n / step_div).max(step_min);
             let mut left = Hist::of(&[]);
@@ -410,12 +409,13 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
             let cut = best.1;
             let mid = p.a + p.syms[..cut].iter().map(|x| x.span()).sum::<usize>();
             let (a, b) = (p.a, p.b);
-            let l = exact(data, a, mid, m, opt, p.syms[..cut].to_vec(), sc);
-            let right = exact(data, mid, b, m, opt, p.syms[cut..].to_vec(), sc);
-            let split_price = price(&Hist::of(&l), mid - a, r) + price(&Hist::of(&right), b - mid, r);
-            if split_price < whole {
-                plans[k] = Plan { a, b: mid, syms: l };
-                plans.insert(k + 1, Plan { a: mid, b, syms: right });
+            let part = |syms: &[Sym], len: usize| (syms.to_vec(), price(&Hist::of(syms), len, r));
+            let ((l, l_bits), (right, r_bits)) = (part(&p.syms[..cut], mid - a), part(&p.syms[cut..], b - mid));
+            let (l, l_bits) = exact(data, a, mid, m, opt, l, l_bits, sc);
+            let (right, r_bits) = exact(data, mid, b, m, opt, right, r_bits, sc);
+            if l_bits + r_bits < whole {
+                plans[k] = Plan { a, b: mid, syms: l, bits: l_bits };
+                plans.insert(k + 1, Plan { a: mid, b, syms: right, bits: r_bits });
                 ids[k] = next_id;
                 ids.insert(k + 1, next_id + 1);
                 next_id += 2;
@@ -441,11 +441,11 @@ fn refine(
     opt: &Options,
     start: Vec<Sym>,
     sc: &mut ParseScratch,
-) -> Vec<Sym> {
+) -> (Vec<Sym>, u64) {
     let r = &opt.rules;
-    let mut best_bits = price(&Hist::of(&start), b - a, r);
+    let mut stats = Hist::of(&start);
+    let mut best_bits = price(&stats, b - a, r);
     let mut best = start;
-    let mut stats = Hist::of(&best);
     let mut last_bits = best_bits;
     let mut cur = Vec::with_capacity(best.len());
     let mut stuck = 0;
@@ -472,7 +472,7 @@ fn refine(
         }
         last_bits = bits;
     }
-    best
+    (best, best_bits)
 }
 
 fn blend(new: &Hist, old: &Hist, salt: u64, r: &FlateRules) -> Hist {
@@ -491,7 +491,9 @@ fn blend(new: &Hist, old: &Hist, salt: u64, r: &FlateRules) -> Hist {
     h
 }
 
-/// Exact-priced rounds: price symbols by the code lengths the block would really use.
+/// Exact-priced rounds: price symbols by the code lengths the block would really use. `start_bits` is the
+/// `price` of `start`; gives the best symbols and their price.
+#[allow(clippy::too_many_arguments)]
 fn exact(
     data: &[u8],
     a: usize,
@@ -499,10 +501,11 @@ fn exact(
     m: &Matches,
     opt: &Options,
     start: Vec<Sym>,
+    start_bits: u64,
     sc: &mut ParseScratch,
-) -> Vec<Sym> {
+) -> (Vec<Sym>, u64) {
     let r = &opt.rules;
-    let mut best_bits = price(&Hist::of(&start), b - a, r);
+    let mut best_bits = start_bits;
     let mut best = start;
     let mut cur = Vec::with_capacity(best.len());
     // Which tries a round makes (a set of bits), and what each charges over the longest code for a symbol
@@ -551,7 +554,7 @@ fn exact(
             break;
         }
     }
-    best
+    (best, best_bits)
 }
 
 /// Whether every symbol of `h` has a code.
@@ -572,7 +575,7 @@ fn same_costs(x: &Costs, y: &Costs) -> bool {
 fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
     let n = syms.len();
     if n < rule!(rules, "split_min_symbols") {
-        return vec![Plan { a, b, syms }];
+        return vec![Plan { a, b, syms, bits: 0 }];
     }
     let g = (n / rule!(rules, "split_step_div")).max(rule!(rules, "split_step_min"));
     let mut cand: Vec<usize> = (0..n).step_by(g).collect();
@@ -686,7 +689,7 @@ fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
     for w in idx.windows(2) {
         let s: Vec<Sym> = syms[w[0]..w[1]].to_vec();
         let len: usize = s.iter().map(|x| x.span()).sum();
-        plans.push(Plan { a: byte, b: byte + len, syms: s });
+        plans.push(Plan { a: byte, b: byte + len, syms: s, bits: 0 });
         byte += len;
     }
     debug_assert_eq!(byte, b);
@@ -935,8 +938,11 @@ mod tests {
                     let mut sc = ParseScratch::default();
                     let mut first = Vec::new();
                     optimal_nice(&data, a, b, &m, &Costs::fixed(), false, opt.nice, &mut sc, &mut first);
-                    let start = refine(&data, a, b, &m, opt, first, &mut sc);
-                    let got = exact(&data, a, b, &m, opt, start.clone(), &mut sc);
+                    let (start, bits) = refine(&data, a, b, &m, opt, first, &mut sc);
+                    // The price the rounds give is the price of the symbols they give.
+                    assert_eq!(bits, price(&Hist::of(&start), b - a, &opt.rules));
+                    let (got, bits) = exact(&data, a, b, &m, opt, start.clone(), bits, &mut sc);
+                    assert_eq!(bits, price(&Hist::of(&got), b - a, &opt.rules));
                     let (want, r) = exact_every_parse(&data, a, b, &m, opt, start);
                     assert!(got == want, "{opt:?} on {a}..{b} of {n} bytes");
                     repeats[opt.alternatives as usize] += r;

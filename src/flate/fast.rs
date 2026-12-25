@@ -559,6 +559,24 @@ fn common(buf: &[u8], a: usize, b: usize, max: usize) -> usize {
     n
 }
 
+/// `common(buf, a, b, max)`, and whether the text at `a` is the smaller one where the two part (false when
+/// they agree for all of `max`). Most pairs part within eight bytes: one comparison of two words, read with
+/// the first byte on top, then says both where and which is smaller.
+#[inline(always)]
+fn parting(buf: &[u8], a: usize, b: usize, max: usize) -> (usize, bool) {
+    if max >= 8 {
+        if let (Some(x), Some(y)) = (buf.get(a..a + 8), buf.get(b..b + 8)) {
+            let x = u64::from_be_bytes(x.try_into().unwrap());
+            let y = u64::from_be_bytes(y.try_into().unwrap());
+            if x != y {
+                return (((x ^ y).leading_zeros() / 8) as usize, x < y);
+            }
+        }
+    }
+    let n = common(buf, a, b, max);
+    (n, n < max && buf[a + n] < buf[b + n])
+}
+
 /// Table bits for an input of `len` bytes: enough for it, at most `max`.
 fn table_bits(len: usize, max: u32) -> u32 {
     (usize::BITS - len.max(2).saturating_sub(1).leading_zeros()).clamp(8, max)
@@ -932,25 +950,25 @@ impl Tree {
             left -= 1;
             let pair = 2 * (c as usize & m);
             let q = p - d;
+            // Both subtrees met so far share `len` bytes with `p` (less than `nice`), so this node does too.
             let mut len = lt_len.min(gt_len);
-            if buf[q + len] == buf[p + len] {
-                len += 1 + common(buf, q + len + 1, p + len + 1, reach - len - 1);
-                if RECORD && len > best {
-                    best = len;
-                    if out.len() - first < self.max_cands {
-                        out.push((len as u16, d as u16));
-                    } else if let Some(e) = out.last_mut() {
-                        *e = (len as u16, d as u16);
-                    }
-                }
-                if len >= nice {
-                    // Same text as far as we care: `p` takes this node's place.
-                    self.son[lt] = self.son[pair];
-                    self.son[gt] = self.son[pair + 1];
-                    break;
+            let (more, smaller) = parting(buf, q + len, p + len, reach - len);
+            len += more;
+            if RECORD && len > best {
+                best = len;
+                if out.len() - first < self.max_cands {
+                    out.push((len as u16, d as u16));
+                } else if let Some(e) = out.last_mut() {
+                    *e = (len as u16, d as u16);
                 }
             }
-            if buf[q + len] < buf[p + len] {
+            if len >= nice {
+                // Same text as far as we care: `p` takes this node's place.
+                self.son[lt] = self.son[pair];
+                self.son[gt] = self.son[pair + 1];
+                break;
+            }
+            if smaller {
                 self.son[lt] = c;
                 lt = pair + 1;
                 c = self.son[lt];
@@ -1065,7 +1083,13 @@ fn parse(
                 // Past `nice` only the full length: the positions it covers were not searched, so stopping
                 // short of its end could only continue with literals.
                 let upto = top.min(nice.max(l));
-                for l in l..upto + 1 {
+                // The first four lengths at once, whatever their number (one past `upto` counts as `upto`
+                // again, which changes no minimum): most candidates have no more, and a branch on how many
+                // there are is rarely guessed right.
+                let at = |l: usize| (ahead[l.min(upto)] & COST) + c.len[l.min(upto)];
+                let least = at(l).min(at(l + 1)).min(at(l + 2).min(at(l + 3)));
+                best = best.min(least + dist);
+                for l in l + 4..upto + 1 {
                     best = best.min((ahead[l] & COST) + c.len[l] + dist);
                 }
                 if top > upto {
@@ -1180,7 +1204,9 @@ fn optimal(seg: &mut Seg, lv: &Level) {
             // The greedy pass's last distances often come back (rows of an image, columns of a table): a
             // match there longer than the trees found is kept too.
             for &r in &reps[..lv.reps] {
-                if r != 0 && r <= p && best < max {
+                // Only a match longer than `best` counts, and that one agrees at `best` bytes on: one byte
+                // settles most positions.
+                if r != 0 && r <= p && best < max && buf[p - r + best] == buf[p + best] {
                     let l = common(buf, p - r, p, max);
                     if l > best && l >= MIN_MATCH {
                         if cands.len() - k0 < max_cands {
@@ -1498,6 +1524,65 @@ mod tests {
                 let z = round_trip(&d, level, None);
                 assert!(z.len() <= n + 5 * n.div_ceil(65535) + 5, "level {level}, {n} bytes: {}", z.len());
             }
+        }
+    }
+
+    #[test]
+    fn parting_agrees_with_comparing_byte_by_byte() {
+        // Period 5 with a byte in 12 changed: texts that part at once, within eight bytes, past them, or not at all.
+        let mut s = 5u64;
+        let buf: Vec<u8> = (0..80).map(|k| (k % 5) as u8 ^ rng(&mut s).is_multiple_of(12) as u8).collect();
+        for a in 0..buf.len() {
+            for b in a + 1..buf.len() {
+                for max in 0..=buf.len() - b {
+                    let (x, y) = (&buf[a..a + max], &buf[b..b + max]);
+                    let n = x.iter().zip(y).take_while(|(u, v)| u == v).count();
+                    assert_eq!(parting(&buf, a, b, max), (n, x < y), "{a} {b} {max}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_prices_every_length_of_every_candidate() {
+        // Candidates one to six bytes longer than the one before, so a candidate has one to six lengths of its own
+        // more often than not, and `nice` below some of them.
+        let (mut s, n) = (7u64, 3000);
+        for round in 0..20 {
+            let text = random(n, round);
+            let (mut counts, mut cands) = (Vec::new(), Vec::new());
+            for _ in 0..n {
+                let (mut len, mut k) = (2, 0);
+                while k < 4 && !rng(&mut s).is_multiple_of(3) {
+                    len += 1 + rng(&mut s) as usize % 6;
+                    cands.push((len as u16, 1 + (rng(&mut s) % 32_000) as u16));
+                    k += 1;
+                }
+                counts.push(k);
+            }
+            let mut h = Hist::empty();
+            h.ll.iter_mut().chain(&mut h.d).for_each(|x| *x = (rng(&mut s) % 40) as u32);
+            let c = Costs::of(&h, &Level::of(12, &FlateRules::default()));
+            let nice = 3 + rng(&mut s) as usize % 12;
+            let mut o = Parse::default();
+            parse(&text, 0, n, &counts, &cands, &c, nice, &mut o);
+            // Each length of a candidate in turn: up to `nice` (or the first it has), and its full length.
+            const COST: u64 = u64::MAX << 32;
+            let (mut want, mut at) = (vec![0u64; n + 1], cands.len());
+            for i in (0..n).rev() {
+                at -= counts[i] as usize;
+                want[i] = (want[i + 1] & COST) + c.lit[text[i] as usize];
+                let mut l = MIN_MATCH;
+                for &(ml, md) in &cands[at..at + counts[i] as usize] {
+                    let top = (ml as usize).min(n - i);
+                    let dist = c.dist[dist_code(md as usize)] + md as u64;
+                    for k in (l..=top).filter(|&k| k <= nice.max(l) || k == top) {
+                        want[i] = want[i].min((want[i + k] & COST) + c.len[k] + dist);
+                    }
+                    l = l.max(top + 1);
+                }
+            }
+            assert!(o.steps[..n] == want[..n], "round {round}");
         }
     }
 
