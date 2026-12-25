@@ -220,8 +220,9 @@ pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
     inflate_to(input, limit, input.len().saturating_mul(4).min(1 << 26))
 }
 
-/// `inflate` with room for `expected` bytes of output taken at the start: a caller that has counted the output
-/// (`inflate_pieces`) gets a buffer of that size, which never grows. The result does not depend on `expected`.
+/// `inflate` with room for `expected` bytes of output (never more than `limit`) taken at the start: a caller that
+/// has counted the output (`inflate_pieces`) gets a buffer of that size, which never grows. A count off the mark
+/// costs room or growth, never another result.
 pub fn inflate_to(input: &[u8], limit: usize, expected: usize) -> Result<Inflated, InflateError> {
     let mut out = Out::new(expected, limit, None);
     let consumed = run(input, &mut out)?;
@@ -273,7 +274,7 @@ struct Out<'a> {
 
 impl<'a> Out<'a> {
     fn new(expected: usize, limit: usize, sink: Option<Sink<'a>>) -> Out<'a> {
-        let cap = expected.min(limit) + SLACK;
+        let cap = expected.min(limit).saturating_add(SLACK);
         Out { buf: Vec::with_capacity(cap), n: 0, gone: 0, limit, sink, handed: 0, stopped: false }
     }
 

@@ -2251,8 +2251,8 @@ fn self_check(
     // content, and the output's decode with and without its predictor, whose two row buffers add up to two more
     // for a one-row image. On the pool each decoded copy is at most `CHECK_ON_POOL`; a fax image written as
     // JBIG2 has both images parsed, within the fax limits but for its trailing end-of-line codes. An output stream
-    // behind one Flate stage is first compared as it is inflated (`flate_decodes_to`, about 160 KiB of it and two
-    // rows held), and decoded whole only when that does not find it the same. The first difference in object order
+    // behind one Flate stage (not a recoloured image) is first compared as it is inflated (`flate_decodes_to`,
+    // about 160 KiB of it and two rows held), and decoded whole only when that does not find it the same. The first difference in object order
     // is the one reported, whatever the number of threads.
     let all: Vec<(&u32, &(u16, Obj))> = objs.iter().collect();
     let mut order: Vec<usize> = (0..all.len()).collect();
@@ -2444,28 +2444,31 @@ mod effort_tests {
     #[test]
     fn the_piecewise_check_finds_the_same_only_where_the_whole_decode_does() {
         let zl = |raw: &[u8]| flate::deflate_zlib(raw, &flate::Options::quick());
-        let png = |p: &str| dict(&format!("<</Filter/FlateDecode/DecodeParms<</Predictor 15{p}>>>>"));
+        let png = |p: &str| dict(&format!("<</Filter/FlateDecode/DecodeParms<<{p}>>>>"));
         let none = Vec::new;
         // (what, dictionary, data, content, whether it is the data's content)
         let mut cases: Vec<(&str, Dict, Vec<u8>, Content, bool)> = Vec::new();
-        // Parameters out of PNG's ranges, a row type that is none of PNG's (also after the content) and TIFF's
-        // predictor: the whole decode leaves the predictor, so the samples are not the content. (The last row,
-        // short, is checked after the data.)
+        // PNG rows under parameters out of PNG's ranges or no whole numbers, under predictors other than PNG's, or
+        // with a row type that is none of PNG's (also after the content): the whole decode does not read them as
+        // PNG rows, so their samples are not the content. (The last row, short, is checked after the data.)
         for (what, p, row, n, t) in [
-            ("33 colours", "/Colors 33", 33, 4, 0),
-            ("3 bits", "/BitsPerComponent 3/Columns 8", 3, 4, 0),
-            ("2^24 + 1 columns", "/BitsPerComponent 1/Columns 16777217", 2097153, 2, 0),
-            ("row type 5", "/Columns 3", 3, 2, 5),
+            ("33 colours", "/Predictor 15/Colors 33", 33, 4, 0),
+            ("3 bits", "/Predictor 15/BitsPerComponent 3/Columns 8", 3, 4, 0),
+            ("32 bits", "/Predictor 15/BitsPerComponent 32", 4, 4, 0),
+            ("2^24 + 1 columns", "/Predictor 15/BitsPerComponent 1/Columns 16777217", 2097153, 2, 0),
+            ("a parameter that is no whole number", "/Predictor 15/Colors 1.0", 1, 6, 0),
+            ("predictor 9", "/Predictor 9", 1, 6, 0),
+            ("predictor 16", "/Predictor 16", 1, 6, 0),
+            ("TIFF predictor", "/Predictor 2", 1, 6, 0),
+            ("row type 5", "/Predictor 15/Columns 3", 3, 2, 5),
         ] {
             let (raw, samples) = png_rows(t, row, n, t != 0);
             cases.push((what, png(p), zl(&raw), (samples, none()), false));
         }
         let (mut raw, samples) = png_rows(0, 3, 2, false);
         raw.extend_from_slice(&[5, 0, 0]);
-        cases.push(("a row of type 5 after the content", png("/Columns 3"), zl(&raw), (samples, none()), false));
-        let (raw, samples) = png_rows(0, 1, 6, false);
-        let tiff = dict("<</Filter/FlateDecode/DecodeParms<</Predictor 2>>>>");
-        cases.push(("TIFF predictor read as PNG rows", tiff, zl(&raw), (samples, none()), false));
+        let after = png("/Predictor 15/Columns 3");
+        cases.push(("a row of type 5 after the content", after, zl(&raw), (samples, none()), false));
         // Data that does not end as zlib's does.
         let x: Vec<u8> = (0..5000u32).map(|i| (i * 13 % 251) as u8).collect();
         let good = zl(&x);
@@ -4071,7 +4074,11 @@ pub(super) mod check_tests {
         // Its data decodes to the input's content, but its samples are read as indices into the colour table.
         let pdf = forms_pdf();
         let (r, _) = rewrite_with(&pdf, 1, Some((Fault::KeepPixels, 6)));
-        assert!(matches!(&r.outcome, Outcome::Untouched(w) if w.starts_with("self-check")), "{:?}", r.outcome);
+        assert!(
+            matches!(&r.outcome, Outcome::Untouched(w) if w == "self-check: dictionary of stream 6 differs"),
+            "{:?}",
+            r.outcome
+        );
         assert!(r.data == pdf);
     }
 

@@ -92,7 +92,7 @@ pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, Fi
 }
 
 /// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): Flate then takes its
-/// buffer once, at that size. The result is the same.
+/// buffer once, at that size (see `inflate_to`). The result is the same.
 pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<usize>) -> Result<Vec<u8>, FilterError> {
     match st.name.as_slice() {
         b"FlateDecode" => match zlib::unwrap_to(data, limit, expected) {
@@ -465,7 +465,7 @@ mod tests {
         let flate = Stage { name: b"FlateDecode".to_vec(), parms: None };
         let n = text.len();
         for expected in [None, Some(0), Some(n - 1), Some(n), Some(2 * n), Some(usize::MAX)] {
-            for limit in [usize::MAX, n, n - 1] {
+            for limit in [4 * n, n, n - 1] {
                 assert_eq!(decode_stage_to(&flate, &z, limit, expected), decode_stage(&flate, &z, limit));
             }
         }

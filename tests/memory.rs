@@ -153,7 +153,7 @@ fn memory_follows_the_file_not_every_encode() {
 #[test]
 fn a_stream_under_two_flate_filters_is_decoded_into_one_buffer_of_its_size() {
     let _turn = ONE.lock();
-    // 18 MiB of page content under two Flate filters (a few KiB in the file), and 2 MiB of noise so that effort
+    // 18 MiB of page content under two Flate filters (a few hundred bytes in the file), and 2 MiB of noise so that effort
     // 0's budget, 16 times the file, takes it in. A predictor that PDFium reads its own way (a negative /Columns)
     // has it kept once decoded, so its decode is what takes the most memory.
     let content = b"0 0 m 100 100 l S\n".repeat(1 << 20);
