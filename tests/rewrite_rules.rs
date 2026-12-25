@@ -458,14 +458,15 @@ fn case(rule: &str, value: u64, effort: u8, doc: Doc, with: &'static [(&'static 
 /// at the same time, and where a new stream is compared with the old one.
 const NEVER_SEEN: [&str; 2] = ["rank_together", "job_check_ratio"];
 
-/// Rules with a test of their own: three below, and in src/pdf/rewrite.rs the JPEG's second pass (it changes a
-/// file only when a JPEG's original bytes suit Flate better than its new ones, which no small JPEG made here
-/// does, so its decision is tested where it is made) and `stored_rank_margin` (it leaves out an encode that
+/// Rules with a test of their own: the first four below, and in src/pdf/rewrite.rs the JPEG's second pass (it
+/// changes a file only when a JPEG's original bytes suit Flate better than its new ones, which no small JPEG made
+/// here does, so its decision is tested where it is made) and `stored_rank_margin` (it leaves out an encode that
 /// loses by its margin, so it changes a file only when the ranking misjudges, which is tested where it decides).
-const TESTED_APART: [&str; 6] = [
+const TESTED_APART: [&str; 7] = [
     "xref_predictor",
     "predictor_rank_level",
     "full_rank_level",
+    "sampled_rank_level",
     "stored_rank_margin",
     "jpeg_second_pass_flate_gain",
     "jpeg_second_pass_table_gain",
@@ -681,16 +682,18 @@ fn the_ranking_level_decides_between_predictors_that_are_close() {
 }
 
 #[test]
-fn the_full_ranking_level_decides_between_predictors_that_are_close() {
-    // The same at engine level 100, where the candidates are ranked on the whole image with `full_rank_level`
-    // (0: the strong encoder's quick settings).
-    let differs = (0..32).any(|walk| {
-        let doc = image_doc(128, &text_and_walk(walk));
-        let out = |level: u64| {
-            let what = format!("full_rank_level={level}, {walk} samples");
-            checked(&doc, &with_rules(100, &[("full_rank_level", level)]), &what)
-        };
-        out(0) != out(1)
-    });
-    assert!(differs, "no width at which the full ranking level changes the predictor");
+fn the_ranking_levels_decide_between_predictors_that_are_close() {
+    // The same at engine level 100, where the candidates are ranked on the whole image with `full_rank_level`, and
+    // at 20, where they are ranked on a sample with `sampled_rank_level` (0: the strong encoder's quick settings).
+    // At 19 too: the bridge gives this image to the strong encoder.
+    for (effort, rule) in [(100, "full_rank_level"), (20, "sampled_rank_level"), (19, "sampled_rank_level")] {
+        let differs = (0..32).any(|walk| {
+            let doc = image_doc(128, &text_and_walk(walk));
+            let out = |level: u64| {
+                checked(&doc, &with_rules(effort, &[(rule, level)]), &format!("{rule}={level}, {walk} samples"))
+            };
+            out(0) != out(1)
+        });
+        assert!(differs, "no width at which {rule} changes the predictor");
+    }
 }

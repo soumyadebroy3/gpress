@@ -971,28 +971,29 @@ struct Ranked {
     stored_loses: bool,
 }
 
-/// Ranks the image's samples with each PNG predictor candidate (or none) by their size with the quick settings,
+/// Ranks the image's samples with each PNG predictor candidate (or none) by their size with a quick encode,
 /// before anything is encoded in full. None: not an image the search takes, or out of time.
 fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve: Lookup) -> Option<Ranked> {
     let rules = &*opt.rewrite_rules;
     let (g, px) = samples(s, data, carried, resolve, rules)?;
     let (row, bpp) = (g.row(), g.bpp());
     let candidates = candidates(rules);
-    // The candidates are ranked by their size with the quick settings plus the size of their stream
+    // The candidates are ranked by their size with a quick encode (see below) plus the size of their stream
     // dictionary (the predictor parameters take room too), and only the best one gets the full encode. Below
     // effort 100 the data is a sample of rows across the image, so the dictionary counts in proportion. The
     // first of equal sizes wins. Only their sizes count, so their outputs are not remembered, and they are
     // ranked side by side when threads are free.
     // On the fast path the candidates are ranked with the fast encoder's level of the rule
     // `predictor_rank_level` (the level effort 0 gives images); from `full_from` on, where they are ranked on the
-    // whole image, with the level of `full_rank_level`; else, and where that rule is 0, with the quick settings.
+    // whole image, with the level of `full_rank_level`; else, on a sample, with that of `sampled_rank_level`. Where
+    // the rule is 0, with the quick settings.
     let full = opt.effort as u64 >= rules.at(R::full_from);
     let level = if opt.flate.fast > 0 {
         rules.at(R::predictor_rank_level) as u8
     } else if full {
         rules.at(R::full_rank_level) as u8
     } else {
-        0
+        rules.at(R::sampled_rank_level) as u8
     };
     let rank =
         flate::Options { fast: level, deadline: opt.flate.deadline, ..flate::Options::quick_with(&opt.flate.rules) };
@@ -1092,7 +1093,7 @@ fn repredict(
 }
 
 /// Below this effort the fast encoder is used (`flate::fast`): effort 0 is the fast path, 1 to 19 bridge to
-/// the strong encoder with slower fast levels; from 20 on everything is as it was before the fast path.
+/// the strong encoder with slower fast levels; from 20 on it only ranks an image's predictors (`rank`).
 pub const FAST_BELOW: u8 = 20;
 
 /// Bytes of an image the predictor candidates are ranked on below effort 100 (the rules
@@ -2961,19 +2962,19 @@ mod effort_tests {
         // (`samples` lends the samples when it can now; this copy holds them as it did.)
         let px = px.into_owned();
         let (row, bpp) = (g.row(), g.bpp());
-        // The candidates are ranked by their size with the quick settings plus the size of their stream
+        // The candidates are ranked by their size with a quick encode (see below) plus the size of their stream
         // dictionary (the predictor parameters take room too), and only the best one gets the full encode. Below
         // effort 100 the data is a sample of rows across the image, so the dictionary counts in proportion. The
         // first of equal sizes wins. Only their sizes count, so their outputs are not remembered.
         // On the fast path the candidates are ranked with the level effort 0 gives images, at effort 100 with the
-        // level of `full_rank_level`, else with the quick settings.
+        // level of `full_rank_level`, else with that of `sampled_rank_level`.
         let rank = flate::Options {
             fast: if opt.flate.fast > 0 {
                 image_level(0, &rules)
             } else if opt.effort >= 100 {
                 rules.at(R::full_rank_level) as u8
             } else {
-                0
+                rules.at(R::sampled_rank_level) as u8
             },
             ..flate::Options::quick()
         };
