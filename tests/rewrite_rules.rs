@@ -3,6 +3,7 @@
 //! same bytes on one thread and on four; and every rule that decides something a caller can see has a value
 //! here that changes the output.
 
+use gpress::pdf::filters::{chain, decode_stage, unpredict};
 use gpress::pdf::object::Obj;
 use gpress::pdf::rules::RewriteRules;
 use gpress::pdf::xref;
@@ -661,9 +662,55 @@ fn a_filter_goes_only_when_that_saves_min_stream_saving() {
 fn the_cross_reference_predictor_is_used_when_smaller_unless_a_rule_says() {
     let doc = text_doc();
     let out = |choice: u64| checked(&doc, &with_rules(0, &[("xref_predictor", choice)]), "xref_predictor");
-    let (smaller, never, always) = (out(0), out(1), out(2));
+    let (smallest, never, always) = (out(0), out(1), out(2));
     assert!(never != always);
-    assert!(smaller == if never.len() <= always.len() { never } else { always });
+    assert!(smallest.len() <= never.len().min(always.len()));
+    assert!(xref_stream(&never).0.has(b"Filter") && !xref_stream(&never).0.has(b"DecodeParms"));
+    assert!(xref_stream(&always).0.has(b"DecodeParms"));
+}
+
+/// The dictionary of `pdf`'s cross-reference stream and its data as stored.
+fn xref_stream(pdf: &[u8]) -> (gpress::pdf::object::Dict, Vec<u8>) {
+    let doc = xref::open(pdf).unwrap();
+    let last = doc.trailer.get(b"Size").and_then(Obj::as_int).unwrap() as u32 - 1;
+    match doc.load(last).unwrap().1 {
+        Obj::Stream(s) => (s.dict, s.data),
+        x => panic!("{x:?}"),
+    }
+}
+
+#[test]
+fn a_few_cross_reference_rows_are_stored_as_they_are_with_a_one_byte_third_field() {
+    // Eight objects and an object stream: no number past a byte in the third field, and rows too few for Flate
+    // to pay for its /Filter entry. Object 0 heads the free list at generation 0.
+    let out = checked(&text_doc(), &with_rules(0, &[]), "a few rows");
+    let (d, rows) = xref_stream(&out);
+    assert!(!d.has(b"Filter") && !d.has(b"DecodeParms"), "{d:?}");
+    let w: Vec<usize> =
+        d.get(b"W").and_then(Obj::as_array).unwrap().iter().map(|o| o.as_int().unwrap() as usize).collect();
+    assert_eq!((w[0], w[2]), (1, 1), "{w:?}");
+    assert!(rows.len() % (1 + w[1] + 1) == 0 && rows[..2 + w[1]].iter().all(|&b| b == 0), "{rows:?}");
+}
+
+#[test]
+fn an_index_past_a_byte_keeps_the_two_byte_third_field() {
+    // Some 300 small objects in one object stream: the last ones' indexes need two bytes anyway, so object 0 keeps
+    // its generation 65535.
+    let mut objs = PAGES.iter().map(|o| o.to_vec()).collect::<Vec<_>>();
+    objs.push(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Extra 4 0 R >>".to_vec());
+    let n = objs.len() + 300;
+    objs.push(format!("[{}]", (5..=n).map(|k| format!("{k} 0 R")).collect::<Vec<_>>().join(" ")).into_bytes());
+    objs.extend((5..=n).map(|k| format!("<< /K {k} >>").into_bytes()));
+    let out = checked(&pdf(&objs), &with_rules(0, &[]).objects_per_stream(1000), "300 objects");
+    let (d, rows) = xref_stream(&out);
+    let w: Vec<usize> =
+        d.get(b"W").and_then(Obj::as_array).unwrap().iter().map(|o| o.as_int().unwrap() as usize).collect();
+    assert_eq!(w[2], 2, "{d:?}");
+    let rows = chain(&d)
+        .unwrap()
+        .iter()
+        .fold(rows, |data, st| unpredict(st, &decode_stage(st, &data, 1 << 20).unwrap()).unwrap());
+    assert_eq!(rows[..1 + w[1] + 2], [&[0u8; 1][..], &vec![0; w[1]], &[0xFF, 0xFF]].concat()[..]);
 }
 
 #[test]

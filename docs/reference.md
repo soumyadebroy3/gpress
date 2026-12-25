@@ -557,7 +557,7 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_rank_together` | 8,388,608 | 0 | 8,388,608 | Predictor candidates whose input is up to this size are ranked side by side, bigger ones one after another. Speed and memory only. |
 | `rewrite_object_streams` | 1 | 0 | 1 | Small objects are packed into object streams (1) or written one by one (0). |
 | `rewrite_object_stream_order` | 0 | 0 | 1 | The order of the objects in the object streams: 0 by kind (dictionaries by type and subtype, then arrays, then the rest), 1 by object number. |
-| `rewrite_xref_predictor` | 0 | 0 | 2 | The cross-reference stream: 0 the smaller of plain and Up-predicted, 1 always plain, 2 always Up. |
+| `rewrite_xref_predictor` | 0 | 0 | 2 | The cross-reference stream: 0 the smallest of plain, Up-predicted and unfiltered, 1 always plain, 2 always Up. |
 | `rewrite_string_form` | 0 | 0 | 1 | A string is written in the shorter of its two forms (0; a literal on a tie) or in hexadecimal (1). |
 | `rewrite_full_from` | 100 | 0 | 101 | From this engine level on there are no budgets: every stream gets the level's full settings and predictors are ranked on the whole image (101: never). |
 | `rewrite_trial_predictors_from` | 10 | 0 | 20 | On the fast path, from this engine level on predictors are chosen by encoding the candidates, below it from an estimate. |
