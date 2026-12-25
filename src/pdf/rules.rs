@@ -124,6 +124,10 @@ rules! {
     // The effort. From this effort on there are no budgets: every stream gets the effort's full settings and
     // predictors are ranked on the whole image (101: never).
     full_from = 100, 0, 101;
+    // There, the streams may decode to this many bytes per byte of the file in all; the ones past it are kept as
+    // they are. One Flate stage gives at most 1032 times its input, so only filters behind filters reach it.
+    // 0: no limit.
+    full_decoded_factor = 4096, 0, ANY;
     // On the fast path, from this effort on predictors are chosen by encoding the candidates, below it from
     // an estimate.
     trial_predictors_from = 10, 0, 20;

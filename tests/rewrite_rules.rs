@@ -512,6 +512,8 @@ fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
         case("string_form", 1, 0, Text, &[]),
         // The effort: the full search, the bridge from 10 to 20 and the fast path's levels.
         case("full_from", 0, 15, Text, &[]),
+        // From `full_from` on, a file whose streams decode to more than once its length keeps them at a factor of 1.
+        case("full_decoded_factor", 1, 100, Text, &[]),
         case("bridge_from", 20, 15, Text, &[]),
         case("bridge_start", 0, 15, Text, &[]),
         case("bridge_growth", 100, 19, Text, &[]),

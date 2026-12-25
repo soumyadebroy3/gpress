@@ -560,6 +560,7 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_xref_predictor` | 0 | 0 | 2 | The cross-reference stream: 0 the smallest of plain, Up-predicted and unfiltered, 1 always plain, 2 always Up. |
 | `rewrite_string_form` | 0 | 0 | 1 | A string is written in the shorter of its two forms (0; a literal on a tie) or in hexadecimal (1). |
 | `rewrite_full_from` | 100 | 0 | 101 | From this engine level on there are no budgets: every stream gets the level's full settings and predictors are ranked on the whole image (101: never). |
+| `rewrite_full_decoded_factor` | 4,096 | 0 | 1,099,511,627,776 | From `rewrite_full_from` on, the streams may decode to this many bytes per byte of the file in all, in the order they are numbered; a stream past what is left is kept as it is. One Flate filter decodes to at most 1,032 times its bytes, so only filters behind filters reach it (0: no limit). |
 | `rewrite_trial_predictors_from` | 10 | 0 | 20 | On the fast path, from this engine level on predictors are chosen by encoding the candidates, below it from an estimate. |
 | `rewrite_bridge_from` | 10 | 1 | 20 | From this engine level on, below 20, the streams that take the most room get the strong encoder's quick settings within a budget (20: never). |
 | `rewrite_bridge_start` | 16 | 0 | 1,048,576 | That budget at `rewrite_bridge_from`, in 256ths of the file's size, |

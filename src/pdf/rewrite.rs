@@ -1390,7 +1390,20 @@ fn effort_plan(
     };
     let rules = &*opt.rewrite_rules;
     if opt.effort as u64 >= rules.at(R::full_from) {
-        return counted().into_iter().map(|(n, decodes)| (decodes.then(|| opt.clone()), decodes.then_some(n))).unzip();
+        // What they decode to in all follows the file's length (the rule `full_decoded_factor`): a stream of
+        // filters behind filters can decode to a million times its bytes, and each such byte is encoded.
+        let mut left = match rules.size(R::full_decoded_factor) {
+            0 => usize::MAX,
+            factor => input_len.saturating_mul(factor),
+        };
+        return counted()
+            .into_iter()
+            .map(|(n, decodes)| {
+                let fits = decodes && n <= left;
+                left -= if fits { n } else { 0 };
+                (fits.then(|| opt.clone()), fits.then_some(n))
+            })
+            .unzip();
     }
     // The rule `budget_order`: the streams that take the most room first, or as they are numbered.
     let mut order: Vec<usize> = (0..unique.len()).collect();
@@ -2695,6 +2708,28 @@ mod effort_tests {
             let sizes = effort_plan(&streams, &[0, 1, 2], &Options::effort(e), 1_000_000, None).1;
             assert_eq!(sizes, vec![Some(x.len()), Some(x.len()), None], "effort {e}");
         }
+    }
+
+    #[test]
+    fn from_full_from_the_streams_decode_to_the_rule_s_factor_of_the_file_at_most() {
+        // Three streams of 300,000 bytes in a file of 200: 4,096 bytes a byte of the file (819,200) take the
+        // first two in the order they are numbered, 1,500 the first alone (exactly), 0 every one.
+        let x: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8 ^ (i / 1000) as u8).collect();
+        let s = flate_stream(&x, &[]);
+        let streams: Vec<(u32, &Stream)> = vec![(1, &s), (2, &s), (3, &s)];
+        let plan = |factor: u64| {
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("full_decoded_factor", factor));
+            let opt = Options { rewrite_rules: Arc::new(rules), ..Options::effort(100) };
+            let (settings, sizes) = effort_plan(&streams, &[0, 1, 2], &opt, 200, None);
+            assert!(settings.iter().zip(&sizes).all(|(o, n)| o.is_some() == n.is_some()));
+            sizes
+        };
+        let n = Some(x.len());
+        assert_eq!(plan(RewriteRules::default().at(R::full_decoded_factor)), [n, n, None]);
+        assert_eq!(plan(1500), [n, None, None]);
+        assert_eq!(plan(1499), [None, None, None]);
+        assert_eq!(plan(0), [n, n, n]);
     }
 
     #[test]
