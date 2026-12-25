@@ -1,4 +1,4 @@
-_As on `main` on 2026-12-24. The README's [Effort levels](https://github.com/soumyadebroy3/gpress#effort-levels) and [Options](https://github.com/soumyadebroy3/gpress#options), and the [reference](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#options), have every detail._
+_As on `main` on 2026-12-25. The README's [Effort levels](https://github.com/soumyadebroy3/gpress#effort-levels) and [Options](https://github.com/soumyadebroy3/gpress#options), and the [reference](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#options), have every detail._
 
 ## Effort levels
 
@@ -13,7 +13,7 @@ _As on `main` on 2026-12-24. The README's [Effort levels](https://github.com/sou
 | ---: | --- | ---: | ---: | --- |
 | the input | | 130,469,001 | 22,715,581 | |
 | 0 (`--quick`) | lossless | 107,823,817 (82.6%) | 20,900,103 (92.0%) | The fast path: gpress's fast Flate encoder and the cheap steps. |
-| 20 | lossless | 106,568,239 (81.7%) | 20,585,098 (90.6%) | The strong encoder's first step. |
+| 20 | lossless | 106,568,898 (81.7%) | 20,585,098 (90.6%) | The strong encoder's first step. |
 | 40 (default) | lossless | 106,256,124 (81.4%) | 20,439,028 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
 | 60 | lossy | 104,684,448 (80.2%) | 16,404,997 (72.2%) | As 40, then an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85. Line art never becomes a JPEG: it stays samples behind Flate (still resampled down to 300 when shown at 375 or more). |
 | 80 | lossy | 104,166,496 (79.8%) | 15,887,045 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |

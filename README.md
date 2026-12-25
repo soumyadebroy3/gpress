@@ -191,16 +191,16 @@ strongest setting. The output is the same for any thread count.
 | ---: | --- | ---: | ---: | --- |
 | the input | | 130,469,001 | 22,715,581 | |
 | 0 (`--quick`) | lossless | 107,823,817 (82.6%) | 20,900,103 (92.0%) | The fast path: our fast Flate encoder and the cheap steps. |
-| 20 | lossless | 106,568,239 (81.7%) | 20,585,098 (90.6%) | The strong encoder's first step. |
+| 20 | lossless | 106,568,898 (81.7%) | 20,585,098 (90.6%) | The strong encoder's first step. |
 | 40 (default) | lossless | 106,256,124 (81.4%) | 20,439,028 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
 | 60 | lossy | 104,684,448 (80.2%) | 16,404,997 (72.2%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
 | 80 | lossy | 104,166,496 (79.8%) | 15,887,045 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
 | 100 | lossy | 104,133,227 (79.8%) | 15,747,069 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
 The two size columns are the bytes of all the outputs together and their share of the input, one thread, measured
-on 2026-12-24 (`bench/effort_table.py`; bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the
-photo set and how close its pages stay to the input's). A file gpress leaves untouched counts with its own size:
-177 of the 907 public test files. The lossy efforts change 4 of the 907. The photo
+on 2026-12-24, effort 20 on 2026-12-25 (`bench/effort_table.py`; bench/RESULTS.md, "Sizes at the six efforts", has a
+row per file of the photo set and how close its pages stay to the input's). A file gpress leaves untouched counts with
+its own size: 177 of the 907 public test files. The lossy efforts change 4 of the 907. The photo
 set is 23 files that `bench/photo_set.py` puts together to show the lossy step: two of the test files, three
 photographs from scikit-image's sample data (two by NASA in the public domain, one under CC0), each on a page
 at 150, 300 and 600 pixels per inch as samples and as a JPEG, a camera photograph at 754 pixels per inch and a
@@ -272,13 +272,14 @@ measurement (builds 52a91f0 and 20f8e69) was made in October 2026 for the change
 4-core 2.1 GHz Xeon virtual machine. Later changes made the strong encoder faster. Build 37bd3f3 was measured
 again at engine levels 0, 50 and 100, and at each level its outputs total exactly the first run's bytes. It ran on a
 machine about 1.2 times slower by the benchmark's calibration, so the two time columns compare only roughly.
-Later changes moved some of these outputs: since #71 the few-colours step is off by default, and at level 100 an
-image's predictors are now ranked with the fast encoder (`rewrite_full_rank_level`), and since #78 a stream gets a
-Flate filter only when that also pays for its dictionary entry, which changes 31 of the 120 outputs at levels 0, 20
-and 100. Measured on 2026-12-22 on a 4-vCPU cloud machine, with the few-colours step off in both builds, the cheaper
-ranking took 45% less CPU time on this sample (525.8 s to 287.4 s, the mean of two runs each) and changed 4 outputs, 5
-bytes larger in total. The JBIG2 decoder that reads fax images back (717bf45) was not timed. The other levels were not
-measured again: their times and outputs are the first run's. Both runs, with their builds and calibrations, are in
+Later changes moved some of these outputs: since #71 the few-colours step is off by default; an image's predictors
+are ranked with the fast encoder, since #73 at level 100 (`rewrite_full_rank_level`) and since #85 from level 10 on
+(`rewrite_sampled_rank_level`); and since #78 a stream gets a Flate filter only when that also pays for its dictionary
+entry, which changes 31 of the 120 outputs at levels 0, 20 and 100. Measured on 2026-12-22 on a 4-vCPU cloud machine,
+with the few-colours step off in both builds, the cheaper ranking at level 100 took 45% less CPU time on this sample
+(525.8 s to 287.4 s, the mean of two runs each) and changed 4 outputs, 5 bytes larger in total. The JBIG2 decoder that
+reads fax images back (717bf45) was not timed. The other levels were not measured again: their times and outputs are
+the first run's. Both runs, with their builds and calibrations, are in
 [bench/RESULTS.md](bench/RESULTS.md#effort-levels). In the archive, data that already looks compressed is coded
 plainly below engine level 50 (efforts 0 and 20). The [reference](docs/reference.md#options) has the details.
 
@@ -490,11 +491,12 @@ gpress is build 2d3bf64, which still wrote images of few colours as Indexed ones
 (`palette`, off by default now) its shares of the 907 files are 0.04 points higher at effort 0, 0.10 at 20 and 0.09 at
 40. Of the other engine changes since, #58 gives the same bytes on these files at efforts 0, 20, 40 and 100, #61 at 0,
 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it changes 12 files, 98 bytes
-larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 at 20 and 15,688 at 40; #74, #75, #77
-and #79 to #82 give the same bytes at those three. Effort 20's one wrong output was an image that Poppler 24.02
-misread; #61 fixed it, for 2 bytes more in that file, and Poppler draws it as it draws the original. Each tool ran one
-command at a time on a 4-core 2.1 GHz Xeon cloud machine in November 2026. The command lines, how many settings each
-tool ran and the details are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
+larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 at 20 and 15,688 at 40; #74, #75, #77,
+#79 to #82, #84, #86 and #87 give the same bytes at those three, and so does #85 at 0 and 40 (at 20 it changes 7
+files, 659 bytes larger in all). Effort 20's one wrong output was an image that Poppler 24.02 misread; #61 fixed it,
+for 2 bytes more in that file, and Poppler draws it as it draws the original. Each tool ran one command at a time on a
+4-core 2.1 GHz Xeon cloud machine in November 2026. The command lines, how many settings each tool ran and the details
+are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
 
 ### Archive
 

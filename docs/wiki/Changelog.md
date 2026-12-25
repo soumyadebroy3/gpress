@@ -1,9 +1,19 @@
 Every pull request merged into `main` (or into a branch that reached it), newest first, with its title as it stands on GitHub. Dates are UTC. What the recent ones give is on [Status and roadmap](Status-and-roadmap).
 
+## 2026-12-25
+
+| Pull request | Change |
+| --- | --- |
+| [#87](https://github.com/soumyadebroy3/gpress/pull/87) | Encode repeated streams once in the plan; remove the store of encoded outputs |
+| [#85](https://github.com/soumyadebroy3/gpress/pull/85) | Effort 20 ranks image predictors with the fast encoder |
+| [#86](https://github.com/soumyadebroy3/gpress/pull/86) | An archive that fails its restore check is stored, not coded again |
+| [#84](https://github.com/soumyadebroy3/gpress/pull/84) | Remove eight measuring commands nothing uses |
+
 ## 2026-12-24
 
 | Pull request | Change |
 | --- | --- |
+| [#83](https://github.com/soumyadebroy3/gpress/pull/83) | Size tables, benchmark notes and wiki after #74 to #82 |
 | [#82](https://github.com/soumyadebroy3/gpress/pull/82) | Simpler code: one copy of each repeated step, 357 lines fewer |
 | [#80](https://github.com/soumyadebroy3/gpress/pull/80) | Fax pages and PNG-filtered images take less time, same bytes |
 | [#78](https://github.com/soumyadebroy3/gpress/pull/78) | Odd PDFs stay as they are where a rewrite changed what a reader shows |

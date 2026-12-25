@@ -6,8 +6,8 @@ in October 2026. Every number below comes from the scripts in this folder, but w
 
 Every "effort" in this file is the engine's own level, 0 to 100 (`--engine-effort` today), measured before
 the public effort got its six steps: the public effort 40, the default, is the engine's 100. The exceptions
-are the sections "Sizes at the six efforts" and "Head-to-head, November 2026", and the bullet on #77 to #82 in
-"Effort levels", whose efforts are the public ones.
+are the sections "Sizes at the six efforts" and "Head-to-head, November 2026", and the bullets on #77 to #82 and
+on #85 in "Effort levels", whose efforts are the public ones.
 
 Which build: sections 1 to 5 are the phase-1 engine (commit d85cd7a) at maximum effort. Sections 6 and 7
 (time and space) and the Security section are the `speed` build (branch `speed`, commit ca8fa92:
@@ -404,6 +404,9 @@ share of the input on the 90 files the engine rewrites.
   and 24.1 to 20.7 and 19.4 s at effort 0 (-17% over both runs), from 213 and 248 to 165 and 189 s at effort 20
   (-23%), and from 390 and 419 to 347 and 370 s at effort 40 (-11%). The highest peak of a file went from 51.8 to 53.2
   MiB, from 67.4 to 69.2 and from 95.3 to 85.5.
+- #85 (effort 20 ranks an image's predictors with the fast encoder), on all 907 files at effort 20, the two builds side
+  by side on two of four cores and then with the cores swapped, no calibration: CPU time went from 143.97 to 127.93 s
+  and from 162.59 to 139.00 s (-11.1% and -14.5%), for 659 bytes more in all.
 - Calibration is the CPU time of `xz -9e` on 4 MiB of fixed text, the smallest of three, taken at the start of
   each run (section 6).
 
@@ -421,13 +424,16 @@ to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,
 104,148,804 at 100, and the photo set to 20,510,831, 16,452,996, 15,935,055 and 15,795,073. The ranking changes 12 of
 the 907 files at effort 40 (6 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller). Before #78 the 907
 files came to 107,844,127, 106,584,006, 106,271,812, 104,700,129, 104,182,188 and 104,148,913 bytes at the six
-efforts, and the photo set to 20,900,345, 20,585,352, 20,439,269, 16,405,242, 15,887,301 and 15,747,319.
+efforts, and the photo set to 20,900,345, 20,585,352, 20,439,269, 16,405,242, 15,887,301 and 15,747,319. The row of
+effort 20 is from 2026-12-25, after #85: an image's predictors are ranked with the fast encoder there too
+(`rewrite_sampled_rank_level`), and 7 of the 907 files change. Before it, the 907 came to 106,568,239. No file of
+the photo set changes, and none of the 907 at the other efforts.
 
 | Effort | | 907 test files | Photo set, 23 files |
 | ---: | --- | ---: | ---: |
 | the input | | 130,469,001 | 22,715,581 |
 | 0 | lossless | 107,823,817 (82.64%) | 20,900,103 (92.01%) |
-| 20 | lossless | 106,568,239 (81.68%) | 20,585,098 (90.62%) |
+| 20 | lossless | 106,568,898 (81.68%) | 20,585,098 (90.62%) |
 | 40 | lossless | 106,256,124 (81.44%) | 20,439,028 (89.98%) |
 | 60 | lossy | 104,684,448 (80.24%) | 16,404,997 (72.22%) |
 | 80 | lossy | 104,166,496 (79.84%) | 15,887,045 (69.94%) |
@@ -575,7 +581,8 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
 - Of the other engine changes on `main` since 2d3bf64, #58 gives the same bytes on the 907 files at efforts 0, 20, 40
   and 100, #61 at 0, 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it changes
   12 files, 98 bytes larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 at 20 and 15,688
-  at 40; #74, #75, #77 and #79 to #82 give the same bytes at those three. At 20, #61 changes one file,
+  at 40; #74, #75, #77, #79 to #82, #84, #86 and #87 give the same bytes at those three, and so does #85 at 0 and 40
+  (at 20 it changes 7 files, 659 bytes larger in all). At 20, #61 changes one file,
   pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an image
   Poppler 24.02 misread. #61 made its output 7,966 bytes (7,964 before), and since #78 it is 7,858; Poppler draws it
   as it draws the original.
