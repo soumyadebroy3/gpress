@@ -34,7 +34,7 @@ fn full_name(n: &[u8]) -> Vec<u8> {
 /// The filter chain of a stream dictionary, or None if it is malformed (e.g. parameters that don't line up) or
 /// readers differ on its parameters: with a /DP (Poppler, MuPDF and pdf.js read it as /DecodeParms, PDFium and qpdf
 /// don't), or with one filter's parameters in the other form, an array for a name or a dictionary for an array
-/// (qpdf reads them, the others don't).
+/// (qpdf reads them, the others don't), or with RunLengthDecode twice in a row (MuPDF then decodes nothing).
 /// Indirect references in Filter or DecodeParms are not resolved here: such chains are reported as None.
 pub fn chain(d: &Dict) -> Option<Vec<Stage>> {
     if d.has(b"DP") {
@@ -52,6 +52,9 @@ pub fn chain(d: &Dict) -> Option<Vec<Stage>> {
         }
         _ => return None,
     };
+    if names.windows(2).any(|w| w[0] == b"RunLengthDecode" && w[1] == b"RunLengthDecode") {
+        return None;
+    }
     let listed = d.name(b"Filter").is_none();
     let parms: Vec<Option<Dict>> = match d.get(b"DecodeParms") {
         None | Some(Obj::Null) => vec![None; names.len()],
@@ -531,6 +534,10 @@ mod tests {
             ("<</Filter/FlateDecode/DecodeParms[null]>>", true),
             ("<</Filter/FlateDecode/DP<</Predictor 2>>>>", false),
             ("<</DP<</Predictor 2>>>>", false),
+            ("<</Filter[/RunLengthDecode/FlateDecode]>>", true),
+            ("<</Filter[/RunLengthDecode/RL/FlateDecode]>>", false),
+            ("<</Filter[/RL/FlateDecode/RL]>>", true),
+            ("<</Filter[/FlateDecode/RL/RunLengthDecode]>>", false),
         ] {
             let Obj::Dict(dict) = crate::pdf::parse::Lexer::new(d.as_bytes(), 0).parse_obj().unwrap() else { panic!() };
             assert_eq!(chain(&dict).is_some(), ok, "{d}");

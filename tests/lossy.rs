@@ -213,6 +213,35 @@ fn a_photo_is_resampled_to_its_floor_and_becomes_a_jpeg() {
 
 #[cfg(feature = "jpeg")]
 #[test]
+fn a_photo_whose_filter_entries_are_references_becomes_a_jpeg_without_them() {
+    // The image's /Filter is object 6, /FlateDecode, and its /DecodeParms object 7: the JPEG written in its place
+    // names its own filter, and neither object. (Noise leaves Flate nothing to save in front of the JPEG, so the
+    // stream is written as the lossy step made it, where a stream kept as it is would get its references back.)
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let px: Vec<u8> = (0..600 * 600 * 3)
+        .map(|i| {
+            let (x, y, c) = ((i / 3) % 600, i / 1800, i % 3);
+            let v = 128.0 + 60.0 * (x as f64 / 23.0).sin() * (y as f64 / 17.0).cos() + 30.0 * c as f64;
+            (v as i64 + (rng(&mut seed) % 25) as i64 - 12).clamp(0, 255) as u8
+        })
+        .collect();
+    let z = gpress::flate::deflate_zlib(&px, &gpress::flate::Options::quick());
+    let dict = "/Type /XObject /Subtype /Image /Width 600 /Height 600 /ColorSpace /DeviceRGB /BitsPerComponent 8 \
+                /Filter 6 0 R /DecodeParms 7 0 R";
+    let more = [b"/FlateDecode".to_vec(), b"<< /Predictor 1 >>".to_vec()];
+    let pdf = page(stream(dict, &z), 72, "", "", &more);
+    let (out, did) = optimize(&pdf, Some(Lossy::level(1)));
+    assert_eq!(did, (1, 1, 0));
+    let doc = gpress::pdf::xref::open(&out).expect("readable");
+    let Obj::Stream(s) = doc.load(4).expect("image object").1 else { panic!("not a stream") };
+    assert_eq!(s.dict.get(b"Filter"), Some(&Obj::Name(b"DCTDecode".to_vec())));
+    assert_eq!(s.dict.get(b"DecodeParms"), None);
+    let (w, h, jpeg, _) = image_of(&out);
+    assert_eq!((w, h, jpeg), (300, 300, true));
+}
+
+#[cfg(feature = "jpeg")]
+#[test]
 fn a_photo_at_200_ppi_keeps_its_size() {
     // 600 pixels over three inches: under 5/4 of level 1's floor of 300.
     let pdf = page(image(600, 600, "DeviceRGB", 8, "", &photo(600, 600, 3)), 216, "", "", &[]);
