@@ -58,7 +58,7 @@ It is an estimate: memory the allocator keeps after a free, and jobs whose peaks
 top. On Linux with glibc the command line holds glibc's mmap threshold at 128 KiB (`pin_mmap_threshold` in
 `src/bin/gpress.rs`), whatever the host set with `MALLOC_MMAP_THRESHOLD_` or `GLIBC_TUNABLES`, so a large buffer
 freed goes back to the system at once instead of staying in a thread's heap: over the 907 corpus files at effort
-40 with 4 threads the highest peak went from 214.8 to 169.1 MiB and the sum down 10.6% (the median of three runs
+40 with 4 threads the highest peak went from 214.8 to 171.8 MiB and the sum down 10.6% (the median of three runs
 of each file). A program using the library sets the same with the environment variable
 `MALLOC_MMAP_THRESHOLD_=131072`. Measured in October, before the pin: the case that holds the most per job of
 those measured, a file of eight RGB images of 8.3 MB of samples each (44.9 MB) at effort 40, took 193 MiB with 1

@@ -473,7 +473,8 @@ fn large_buffers_go_back_to_the_system() {
     let pdf = text_pdf(500_000);
     std::fs::write(dir.join("in.pdf"), &pdf).unwrap();
     // Standard output is a pipe not read yet, and the file is more than a pipe holds: once its first byte is there the
-    // work is done and the tool waits in its last write, so its memory map can be read.
+    // work is done and the tool waits in its last write, so its memory map can be read. (A pipe holds 16 pages: on a
+    // kernel with pages over 4 KiB the file can fit, the tool be gone first and the test fail on a heap of 0.)
     let mut child = Command::new(env!("CARGO_BIN_EXE_gpress"))
         .current_dir(&dir)
         .args(["optimize", "in.pdf", "/dev/stdout", "--effort", "0", "--threads", "1"])
