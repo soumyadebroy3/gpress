@@ -33,9 +33,8 @@
 //!
 //! --help prints the usage and --version the version.
 //!
-//! Measuring tools (the engine's own modules, for the benchmarks): deflate, inflate, batch, pdf-batch,
-//! repro, expand, cm-test, pack-batch, jpeg, jpeg-batch, jpeg-info, fax-decode, fax-encode, fax-scan,
-//! fax-model, jbig2-encode, claim-archive (the security suite's crafted archive). `--iter`, `--exact`,
+//! Measuring tools (the engine's own modules, for the benchmarks): deflate, batch, expand, jpeg-batch, jpeg-info,
+//! fax-decode, fax-model, jbig2-encode, claim-archive (the security suite's crafted archive). `--iter`, `--exact`,
 //! `--chain`, `--nice`, `--nosplit`, `--noalt`, `--nomulti` and `--nopolish` fine-tune the strong encoder's
 //! settings for the engine's level (`--engine-effort`, or else what `--effort` means) in the deflate tools;
 //! below level 20, where the fast encoder runs, any of them selects the strong encoder (its quick settings,
@@ -75,9 +74,9 @@ fn fail(e: &gpress::Error) -> ! {
 fn tool_needs(tool: &str) -> Option<gpress::Feature> {
     use gpress::Feature::{Archive, Fax, Jpeg};
     let needs: &[gpress::Feature] = match tool {
-        "repro" | "expand" | "cm-test" | "claim-archive" | "pack-batch" => &[Archive],
-        "jpeg" | "jpeg-batch" | "jpeg-info" => &[Jpeg],
-        "fax-decode" | "fax-encode" | "fax-scan" | "jbig2-encode" => &[Fax],
+        "expand" | "claim-archive" => &[Archive],
+        "jpeg-batch" | "jpeg-info" => &[Jpeg],
+        "fax-decode" | "jbig2-encode" => &[Fax],
         "fax-model" => &[Fax, Archive],
         _ => &[],
     };
@@ -100,9 +99,8 @@ options: --effort N (0, 20, 40 lossless: fast .. smallest, default 40; 60, 80, 1
          --rule NAME=VALUE (a tuning value by name, such as lossy_min_saving=20; again, or with commas, for more;
          docs/reference.md, \"Rules\", has the names, defaults and ranges)
          --no-decrypt (archive)   --no-existing
-measuring tools: deflate, inflate, batch, pdf-batch, repro, expand, cm-test, pack-batch, jpeg, jpeg-batch, jpeg-info,
-         fax-decode, fax-encode, fax-scan, fax-model, jbig2-encode, claim-archive (see the comments at the top of
-         src/bin/gpress.rs)";
+measuring tools: deflate, batch, expand, jpeg-batch, jpeg-info, fax-decode, fax-model, jbig2-encode, claim-archive
+         (see the comments at the top of src/bin/gpress.rs)";
 
 /// The flags that take a value.
 const WITH_VALUE: &[&str] = &[
@@ -132,7 +130,6 @@ const WITH_VALUE: &[&str] = &[
 /// The flags that take none.
 const SWITCHES: &[&str] = &[
     "--quick",
-    "--raw",
     "--nosplit",
     "--noalt",
     "--nomulti",
@@ -152,7 +149,6 @@ const SWITCHES: &[&str] = &[
 fn only_for(flag: &str) -> Option<&'static [&'static str]> {
     match flag {
         "--target-size" => Some(&["optimize"]),
-        "--raw" => Some(&["deflate", "inflate"]),
         f if f == "--fast" || TUNING.contains(&f) => Some(&["deflate", "batch"]),
         _ => None,
     }
@@ -161,12 +157,11 @@ fn only_for(flag: &str) -> Option<&'static [&'static str]> {
 /// The most arguments `command` takes after its name (a batch tool reads standard input).
 fn most_arguments(command: &str) -> usize {
     match command {
-        "batch" | "pdf-batch" | "pack-batch" | "jpeg-batch" | "repro" => 0,
-        "fax-scan" => 1,
-        "optimize" | "pack" | "unpack" | "deflate" | "inflate" | "expand" | "jpeg" => 2,
+        "batch" | "jpeg-batch" => 0,
+        "optimize" | "pack" | "unpack" | "deflate" | "expand" => 2,
         "claim-archive" | "jbig2-encode" => 3,
-        "fax-encode" | "fax-model" => 4,
-        "cm-test" | "fax-decode" => 5,
+        "fax-model" => 4,
+        "fax-decode" => 5,
         // jpeg-info takes any number of files.
         _ => usize::MAX,
     }
@@ -333,17 +328,7 @@ fn main() {
         Some("deflate") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
             let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
-            let out = if flag("--raw") { flate::deflate(&data, &opt) } else { flate::deflate_zlib(&data, &opt) };
-            save(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
-        }
-        Some("inflate") => {
-            let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-            let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
-            let out = if flag("--raw") {
-                flate::inflate(&data, 1 << 31).map(|x| x.data).unwrap_or_else(|e| die(&format!("{e:?}")))
-            } else {
-                flate::zlib::unwrap(&data, 1 << 31).map(|x| x.data).unwrap_or_else(|e| die(&format!("{e:?}")))
-            };
+            let out = flate::deflate_zlib(&data, &opt);
             save(o, &out).unwrap_or_else(|e| die(&format!("{o}: {e}")));
         }
         Some("batch") => {
@@ -399,64 +384,6 @@ fn main() {
             say(o, &format!("{}{picked}", describe(i, data.len(), &r, t.elapsed().as_secs_f64())));
             list_dropped(i, &r);
         }
-        Some("pdf-batch") => {
-            // stdin lines "IN<TAB>OUT"
-            let stdin = std::io::stdin();
-            let mut out = std::io::stdout().lock();
-            for line in stdin.lock().lines() {
-                let line = line.unwrap();
-                let mut it = line.split('\t');
-                let (Some(i), Some(o)) = (it.next(), it.next()) else { continue };
-                let data = match std::fs::read(i) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        writeln!(out, "{i}\tERROR\t{e}").unwrap();
-                        continue;
-                    }
-                };
-                let t = Instant::now();
-                match gpress::optimize(&data, &lib) {
-                    Ok(r) => {
-                        save(o, &r.data).unwrap();
-                        writeln!(out, "{}", describe(i, data.len(), &r, t.elapsed().as_secs_f64())).unwrap();
-                        list_dropped(i, &r);
-                    }
-                    Err(e) => writeln!(out, "{i}\tERROR\t{}\t{e}", data.len()).unwrap(),
-                }
-                out.flush().unwrap();
-            }
-        }
-        #[cfg(feature = "archive")]
-        Some("repro") => {
-            // stdin: paths of whole zlib streams; prints the zlib settings that rebuild each exactly.
-            let stdin = std::io::stdin();
-            let mut out = std::io::stdout().lock();
-            for line in stdin.lock().lines() {
-                let path = line.unwrap();
-                let raw = match std::fs::read(&path) {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                };
-                let t = Instant::now();
-                let res = match flate::zlib::unwrap(&raw, 1 << 30) {
-                    Ok(u) => {
-                        let used = raw.len() - u.trailing;
-                        match flate::zlibexact::find_params(&u.data, &raw[..used]) {
-                            Some(p) => format!(
-                                "L{} W{} M{}{}",
-                                p.level,
-                                p.window_bits,
-                                p.mem_level,
-                                if p.filtered { " F" } else { "" }
-                            ),
-                            None => "none".into(),
-                        }
-                    }
-                    Err(e) => format!("undecodable {e:?}"),
-                };
-                writeln!(out, "{path}\t{}\t{res}\t{:.3}", raw.len(), t.elapsed().as_secs_f64()).unwrap();
-            }
-        }
         Some("pack") => {
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
             let data = read_input(file[1], lib.max_input);
@@ -490,58 +417,6 @@ fn main() {
             save(o, &x).unwrap_or_else(|e| die(&format!("{o}: {e}")));
             println!("{i}\t{}\t{}\t{extra}", data.len(), x.len());
         }
-        #[cfg(feature = "archive")]
-        Some("cm-test") => {
-            // gpress cm-test FILE KIND [STRIDE BPP]: size of FILE coded by the model as KIND.
-            use gpress::cm::model::{Geom, Kind, Model};
-            let i = pos.get(1).unwrap_or_else(|| die("need FILE"));
-            let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
-            let kind = match pos.get(2).map(|s| s.as_str()) {
-                Some("image") => Kind::Image,
-                Some("content") => Kind::Content,
-                Some("syntax") => Kind::Syntax,
-                Some("font") => Kind::Font,
-                Some("raw") => Kind::Raw,
-                _ => Kind::Data,
-            };
-            let stride: usize = pos.get(3).and_then(|x| x.parse().ok()).unwrap_or(0);
-            let bpp: usize = pos.get(4).and_then(|x| x.parse().ok()).unwrap_or(1);
-            let exact = pos.get(5).map(|s| s.as_str()) == Some("exact");
-            let t = Instant::now();
-            let mut m = Model::new(18, &Default::default());
-            m.set_kind(kind, Geom { stride, bpp, exact }, 0);
-            let mut e = gpress::cm::Encoder::new();
-            for &b in &data {
-                m.code_byte(&mut e, Some(b));
-            }
-            let z = e.finish();
-            println!(
-                "{} -> {} bytes ({:.3} bits/byte) in {:.2}s",
-                data.len(),
-                z.len(),
-                8.0 * z.len() as f64 / data.len() as f64,
-                t.elapsed().as_secs_f64()
-            );
-        }
-        Some("pack-batch") => {
-            let stdin = std::io::stdin();
-            let mut out = std::io::stdout().lock();
-            for line in stdin.lock().lines() {
-                let line = line.unwrap();
-                let mut it = line.split('\t');
-                let (Some(i), Some(o)) = (it.next(), it.next()) else { continue };
-                let Ok(data) = std::fs::read(i) else { continue };
-                let t = Instant::now();
-                match gpress::compress(&data, &lib) {
-                    Ok(c) => {
-                        save(o, &c.data).unwrap();
-                        writeln!(out, "{}", describe_archive(i, data.len(), &c, t.elapsed().as_secs_f64())).unwrap();
-                    }
-                    Err(e) => writeln!(out, "{i}\tERROR\t{}\t{e}", data.len()).unwrap(),
-                }
-                out.flush().unwrap();
-            }
-        }
         #[cfg(feature = "jpeg")]
         Some("jpeg-info") => {
             for i in &pos[1..] {
@@ -553,9 +428,9 @@ fn main() {
             }
         }
         #[cfg(feature = "jpeg")]
-        Some("jpeg") | Some("jpeg-batch") => {
-            // gpress jpeg IN OUT: one JPEG file with optimal Huffman tables (OUT is a copy of IN when refused);
-            // jpeg-batch: stdin lines "IN<TAB>OUT". Prints IN, bytes in, bytes out, seconds, and why not if refused.
+        Some("jpeg-batch") => {
+            // gpress jpeg-batch: stdin lines "IN<TAB>OUT", OUT the JPEG with optimal Huffman tables (a copy of IN when
+            // refused). Prints IN, bytes in, bytes out, seconds, and why not if refused.
             let one = |i: &str, o: &str| -> String {
                 let data = match std::fs::read(i) {
                     Ok(d) => d,
@@ -571,20 +446,14 @@ fn main() {
                 save(o, bytes).unwrap_or_else(|e| die(&format!("{o}: {e}")));
                 format!("{i}\t{}\t{}\t{secs:.3}\t{why}", data.len(), bytes.len())
             };
-            if pos[0] == "jpeg" {
-                let (i, o) =
-                    (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
-                println!("{}", one(i, o));
-            } else {
-                let mut out = std::io::stdout().lock();
-                for line in std::io::stdin().lock().lines() {
-                    let line = line.unwrap();
-                    let mut it = line.split('\t');
-                    let (Some(i), Some(o)) = (it.next(), it.next()) else { continue };
-                    let r = std::panic::catch_unwind(|| one(i, o)).unwrap_or_else(|_| format!("{i}\tPANIC"));
-                    writeln!(out, "{r}").unwrap();
-                    out.flush().unwrap();
-                }
+            let mut out = std::io::stdout().lock();
+            for line in std::io::stdin().lock().lines() {
+                let line = line.unwrap();
+                let mut it = line.split('\t');
+                let (Some(i), Some(o)) = (it.next(), it.next()) else { continue };
+                let r = std::panic::catch_unwind(|| one(i, o)).unwrap_or_else(|_| format!("{i}\tPANIC"));
+                writeln!(out, "{r}").unwrap();
+                out.flush().unwrap();
             }
         }
         #[cfg(feature = "fax")]
@@ -611,42 +480,6 @@ fn main() {
                 p.layout.trailing.len(),
                 p.why
             );
-        }
-        #[cfg(feature = "fax")]
-        Some("fax-encode") => {
-            // gpress fax-encode IN.pbm K EOL(0|1) OUT.raw: our CCITT encoder (EOFB for K < 0, RTC otherwise).
-            use gpress::fax::ccitt;
-            let data =
-                std::fs::read(pos.get(1).unwrap_or_else(|| die("need IN.pbm"))).unwrap_or_else(|e| die(&e.to_string()));
-            let k: i64 = pos.get(2).and_then(|x| x.parse().ok()).unwrap_or_else(|| die("need K"));
-            let eol = pos.get(3).map(|s| s.as_str()) == Some("1");
-            let o = pos.get(4).unwrap_or_else(|| die("need OUT"));
-            let img = read_pbm(&data).unwrap_or_else(|| die("not a binary PBM"));
-            let scheme = ccitt::Scheme::from_k(k);
-            let gaps = (0..img.rows()).map(|r| ccitt::Gap { fill: 0, eol, tag: k > 0 && r as i64 % k == 0 }).collect();
-            let n_end = if k < 0 { 2 } else { 6 };
-            let end = vec![ccitt::Gap { fill: 0, eol: true, tag: k > 0 }; n_end];
-            let lay = ccitt::Layout { scheme, rule: ccitt::Rule::Standard, gaps, end, pad: 0, trailing: Vec::new() };
-            save(o, &ccitt::encode(&img, &lay)).unwrap_or_else(|e| die(&e.to_string()));
-        }
-        #[cfg(feature = "fax")]
-        Some("fax-scan") => {
-            // gpress fax-scan FILE.pdf: every CCITT image stream our reader finds, and what normal-PDF output does
-            // with it.
-            let data =
-                std::fs::read(pos.get(1).unwrap_or_else(|| die("need FILE"))).unwrap_or_else(|e| die(&e.to_string()));
-            let doc = gpress::pdf::xref::open(&data).unwrap_or_else(|e| die(&format!("unreadable: {e}")));
-            let load = |&n: &u32| doc.load(n).ok().map(|x| (n, x.1));
-            let objs: std::collections::BTreeMap<u32, _> = doc.entries.keys().filter_map(load).collect();
-            for (n, o) in &objs {
-                if let gpress::pdf::object::Obj::Stream(s) = o {
-                    let fax = gpress::pdf::filters::chain(&s.dict)
-                        .is_some_and(|c| c.iter().any(|st| st.name == b"CCITTFaxDecode"));
-                    if fax {
-                        println!("{n}\t{}", gpress::fax::pdf::explain(s, &|r| objs.get(&r)));
-                    }
-                }
-            }
         }
         #[cfg(all(feature = "fax", feature = "archive"))]
         Some("fax-model") => {
@@ -958,7 +791,7 @@ mod tests {
     #[test]
     fn the_archive_tools_need_the_archive() {
         let needs = (!Feature::Archive.enabled()).then_some(Feature::Archive);
-        for tool in ["repro", "expand", "cm-test", "claim-archive", "pack-batch"] {
+        for tool in ["expand", "claim-archive"] {
             assert_eq!(super::tool_needs(tool), needs, "{tool}");
         }
         assert_eq!(super::tool_needs("optimize"), None);

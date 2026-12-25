@@ -329,7 +329,7 @@ fn what_the_tool_does_not_know_is_refused_and_nothing_is_written() {
         (&["--art-ppi", "4294967596"], "4294967596 is more than 65535"),
         (&["other.pdf"], "optimize takes at most 2 arguments: what is other.pdf?"),
         // Flags of other commands.
-        (&["--raw"], "optimize has no flag --raw"),
+        (&["--nosplit"], "optimize has no flag --nosplit"),
         (&["--nice", "5"], "optimize has no flag --nice"),
     ] {
         refused(&[&["optimize", "in.pdf", "out"], more].concat(), why);
@@ -532,9 +532,7 @@ fn a_file_name_need_not_be_text() {
     }
     let other = dir.join("\u{fffd}");
     std::fs::write(&other, "kept").unwrap();
-    for op in
-        ["deflate", "inflate", "expand", "jpeg", "fax-decode", "fax-encode", "jbig2-encode", "claim-archive", "cm-test"]
-    {
+    for op in ["deflate", "expand", "fax-decode", "jbig2-encode", "claim-archive"] {
         let r = Command::new(env!("CARGO_BIN_EXE_gpress")).arg(op).args([&dir.join("in.pdf"), &two]).output().unwrap();
         let said = String::from_utf8_lossy(&r.stderr);
         assert!(r.status.code() == Some(2) && said.contains("UTF-8"), "{op}: {:?}, {said}", r.status);
