@@ -372,4 +372,18 @@ mod tests {
             assert_eq!(ArchiveRules::read_profile(&a, 3, ArchiveRules::default()).unwrap().0, shared);
         }
     }
+
+    /// A rule past its range makes a header no decoder takes, so the restore check fails: the file is stored.
+    #[test]
+    fn an_archive_that_does_not_restore_is_stored() {
+        use super::super::{pack_with, unpack, PackOptions};
+        let mut rules = ArchiveRules::default();
+        rules.v[Row::prime_rounds as usize] = 9;
+        let input = b"some words, some words, ".repeat(40);
+        for threads in [1, 2] {
+            let (a, st) = pack_with(&input, &PackOptions { threads, rules: rules.clone(), ..PackOptions::default() });
+            assert!(st.fallback && st.stored && a[4] == 2, "{threads} threads, version {}: {st:?}", a[4]);
+            assert_eq!(unpack(&a).unwrap(), input);
+        }
+    }
 }
