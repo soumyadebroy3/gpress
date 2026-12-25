@@ -114,7 +114,7 @@ rules! {
     // The order of the objects in the object streams: 0 by kind (dictionaries by type and subtype, then
     // arrays, then the rest), 1 by object number.
     object_stream_order = 0, 0, 1;
-    // The cross-reference stream: 0 the smaller of plain and Up-predicted, 1 always plain, 2 always Up.
+    // The cross-reference stream: 0 the smallest of plain, Up-predicted and unfiltered, 1 always plain, 2 always Up.
     xref_predictor = 0, 0, 2;
     // A string is written: 0 in the shorter of its two forms (a literal on a tie, and a literal is never the
     // longer one), 1 in hexadecimal.

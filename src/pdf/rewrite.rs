@@ -1842,15 +1842,16 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
         .map(|v| v.1 as usize)
         .max()
         .unwrap_or(0)
-        .max(offsets.values().map(|v| v.1 as usize).max().unwrap_or(0))
-        .max(65535);
+        .max(offsets.values().map(|v| v.1 as usize).max().unwrap_or(0));
     let max_f2 = max_off.max(next_num as usize);
     let w1 = bytes_for(max_f2 as u64);
     let w2 = bytes_for(max_f3 as u64);
     let mut rows = Vec::with_capacity(size as usize * (1 + w1 + w2));
     for n in 0..size {
+        // Object 0 heads the free list with generation 65535, as a cross-reference table writes it; where every
+        // other value fits one byte it is written 0 in a one-byte field, as Adobe's and qpdf's writers give it.
         let (t, f2, f3): (u8, u64, u64) = if n == 0 {
-            (0, 0, 65535)
+            (0, 0, if w2 >= 2 { 65535 } else { 0 })
         } else if let Some(&(off, g)) = offsets.get(&n) {
             (1, off as u64, g as u64)
         } else if let Some(&(sn, i)) = in_stm.get(&n) {
@@ -1870,7 +1871,7 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     // the parser refuses a repeated key.
     xd.0.extend(doc.trailer.0.iter().filter(|(k, _)| !xref::STRUCTURAL.contains(&k.as_slice())).cloned());
     let structure = |more| structure_flate(opt, objstm_bytes + more, input.len());
-    write_xref(&mut out, xn, xd, (&rows, 1 + w1 + w2), &structure, pool, &opt.rewrite_rules)?;
+    write_xref(&mut out, xn, xd, (rows, 1 + w1 + w2), &structure, pool, &opt.rewrite_rules)?;
 
     // qpdf 12 reads an object only when its number is below a third of the file's length, this cross-reference
     // stream included, and objects keep their numbers: a file whose numbers are too high for its new length
@@ -1948,38 +1949,48 @@ fn objstm_body(
 /// Writes a cross-reference stream as object `xn` at the end of `out`, and `startxref` after it. `xd` is its
 /// dictionary but for how its rows are stored, `rows` its rows (of `cols` bytes each), and `structure` gives the
 /// settings for a file with that many more bytes of structure: the rows count too, as a file can claim object
-/// numbers far beyond what it holds. PNG "Up" prediction usually helps the column-structured rows: whichever is
-/// smaller is kept, counting the bytes its parameters take in the dictionary, unless the rule `xref_predictor`
-/// says plain or Up; the rule `string_form` says how strings are written.
+/// numbers far beyond what it holds. PNG "Up" prediction usually helps the column-structured rows, and a file of a
+/// few objects is smaller with no filter at all: the smallest object is kept, its dictionary counted, unless the
+/// rule `xref_predictor` says plain or Up; the rule `string_form` says how strings are written.
 fn write_xref(
     out: &mut Vec<u8>,
     xn: u32,
     mut xd: Dict,
-    (rows, cols): (&[u8], usize),
+    (rows, cols): (Vec<u8>, usize),
     structure: &dyn Fn(usize) -> flate::Options,
     pool: Option<&par::Pool>,
     rules: &RewriteRules,
 ) -> Result<(), String> {
-    let up = images::png_filter(rows, cols, 1, images::Choice::Fixed(2));
-    let mut both = deflate_each(pool, &[rows, &up], &structure(rows.len() + up.len()));
+    let up = images::png_filter(&rows, cols, 1, images::Choice::Fixed(2));
+    let mut both = deflate_each(pool, &[&rows, &up], &structure(rows.len() + up.len()));
     let (Some(z_up), Some(z_plain)) = (both.pop(), both.pop()) else {
         return Err("cross-reference stream not encoded".into());
     };
-    xd.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
     let mut p = Dict::default();
     p.set(b"Predictor", Obj::Int(12));
     p.set(b"Columns", Obj::Int(cols as i64));
     let parms = dict_len(&p) + b"/DecodeParms".len();
-    let up_wins = match rules.at(R::xref_predictor) {
-        0 => z_up.len() + parms < z_plain.len(),
-        choice => choice == 2,
+    let choice = rules.at(R::xref_predictor);
+    // (Flate, Up, data); on a tie the first is kept. The entries a form adds each begin with '/', so the rest of the
+    // dictionary is written the same in every form and only their bytes and the digits of /Length are counted.
+    let forms = [
+        (choice != 2).then_some((true, false, z_plain)),
+        (choice != 1).then_some((true, true, z_up)),
+        (choice == 0).then_some((false, false, rows)),
+    ];
+    let filter = b"/Filter/FlateDecode".len();
+    let size = |&(flate, up, ref z): &(bool, bool, Vec<u8>)| {
+        z.len() + z.len().to_string().len() + if flate { filter } else { 0 } + if up { parms } else { 0 }
     };
-    let zx = if up_wins {
+    let Some((flate, up_wins, zx)) = forms.into_iter().flatten().min_by_key(size) else {
+        return Err("cross-reference stream not encoded".into());
+    };
+    if flate {
+        xd.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
+    }
+    if up_wins {
         xd.set(b"DecodeParms", Obj::Dict(p));
-        z_up
-    } else {
-        z_plain
-    };
+    }
     xd.set(b"Length", Obj::Int(zx.len() as i64));
     let xref_off = out.len();
     out.extend_from_slice(format!("{xn} 0 obj\n").as_bytes());
