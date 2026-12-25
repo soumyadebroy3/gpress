@@ -234,18 +234,92 @@ fn links(o: &Obj, refs: &mut Vec<(u32, u16)>) {
     }
 }
 
+/// The most elements an array, and the most entries a parameters dictionary, may have where a stream's /Filter or
+/// /DecodeParms gives it through a reference, for it to be followed (`direct_filters`).
+const FILTER_ITEMS: usize = 16;
+
+/// Whether `o`, given through a reference, is what a stream's /Filter (`parms` false) or /DecodeParms (true) can
+/// hold, as the entry itself (`entry`) or an element of its array: a filter's name, or null or a parameters
+/// dictionary of numbers, names, booleans, nulls and references; as the entry itself also null, or an array of up
+/// to `FILTER_ITEMS` of those or of references.
+fn filter_value(o: &Obj, parms: bool, entry: bool) -> bool {
+    match o {
+        Obj::Null => parms || entry,
+        Obj::Name(_) => !parms,
+        Obj::Dict(p) => {
+            parms
+                && p.0.len() <= FILTER_ITEMS
+                && p.0.iter().all(|(_, v)| {
+                    matches!(v, Obj::Int(_) | Obj::Real(_) | Obj::Name(_) | Obj::Bool(_) | Obj::Null | Obj::Ref(..))
+                })
+        }
+        Obj::Array(a) => {
+            entry
+                && a.len() <= FILTER_ITEMS
+                && a.iter().all(|x| matches!(x, Obj::Ref(..)) || filter_value(x, parms, false))
+        }
+        _ => false,
+    }
+}
+
+/// A stream's /Filter and /DecodeParms given through a reference (the entry itself, or an element of its array)
+/// are read as the object referred to, as /Length is, when that is what such an entry holds (`filter_value`), and
+/// its generation is the reference's. They are then written direct, so the stream is re-encoded like any other;
+/// the object referred to is reachable only if something else refers to it. Anything else (a missing object, a
+/// stream, a long array) stays a reference, and the stream is kept as it is. Each object referred to is read once,
+/// for all the streams that name it: from `all` (read already) or `read`, where it is put the first time; `this` is
+/// the stream's own number, which is not read again.
+fn direct_filters(
+    doc: &Doc,
+    this: u32,
+    d: &mut Dict,
+    all: &BTreeMap<u32, (u16, Obj)>,
+    read: &mut BTreeMap<u32, (u16, Obj)>,
+) {
+    let mut target = |v: &Obj, parms: bool, entry: bool| -> Option<Obj> {
+        let &Obj::Ref(n, g) = v else { return None };
+        if n != this && !all.contains_key(&n) && !read.contains_key(&n) {
+            if matches!(doc.entries.get(&n), None | Some(Entry::Free)) {
+                return None;
+            }
+            read.insert(n, doc.load(n).ok()?);
+        }
+        let (gen, o) = all.get(&n).or_else(|| read.get(&n))?;
+        (*gen == g && filter_value(o, parms, entry)).then(|| o.clone())
+    };
+    for (k, parms) in [(&b"Filter"[..], false), (b"DecodeParms", true)] {
+        let Some(v) = d.get_mut(k) else { continue };
+        if let Some(t) = target(v, parms, true) {
+            *v = t;
+        }
+        if let Obj::Array(a) = v {
+            for x in a.iter_mut() {
+                if let Some(t) = target(x, parms, false) {
+                    *x = t;
+                }
+            }
+        }
+    }
+}
+
 /// Everything reachable from the trailer, in a stable order, with its generation and value.
 fn load_reachable(doc: &Doc) -> Result<BTreeMap<u32, (u16, Obj)>, String> {
     let mut all = BTreeMap::new();
+    // Objects read for streams' filter entries (`direct_filters`), taken from here when they are reached.
+    let mut read = BTreeMap::new();
     let mut todo: Vec<u32> = trailer_refs(doc).iter().map(|r| r.0).collect();
     while let Some(n) = todo.pop() {
         if all.contains_key(&n) {
             continue;
         }
-        let (g, o) = match doc.entries.get(&n) {
-            None | Some(Entry::Free) => continue, // a dangling reference stays a null reference
-            Some(_) => doc.load(n).map_err(|e| format!("unreadable {e}"))?,
+        let (g, mut o) = match (read.remove(&n), doc.entries.get(&n)) {
+            (Some(x), _) => x,
+            (None, None | Some(Entry::Free)) => continue, // a dangling reference stays a null reference
+            (None, Some(_)) => doc.load(n).map_err(|e| format!("unreadable {e}"))?,
         };
+        if let Obj::Stream(s) = &mut o {
+            direct_filters(doc, n, &mut s.dict, &all, &mut read);
+        }
         let mut refs = Vec::new();
         links(&o, &mut refs);
         todo.extend(refs.iter().map(|r| r.0).filter(|r| !all.contains_key(r)));
