@@ -47,6 +47,7 @@
 //! 3 archive version, 4 internal error (a caught panic: a bug), 5 invalid options, 6 time budget, 7 declared
 //! length over the limit, 8 needs the existing library, 9 decoded bytes over the limit, 10 needs a feature
 //! this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
+#![forbid(unsafe_code)]
 
 use gpress::{flate, par};
 use std::ffi::{OsStr, OsString};

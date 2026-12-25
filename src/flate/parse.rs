@@ -167,7 +167,8 @@ pub fn optimal_nice(
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") {
-            // Safe: the processor supports AVX2.
+            // Safe: the processor supports AVX2. The library's one unsafe block (`#![deny(unsafe_code)]`).
+            #[allow(unsafe_code)]
             return unsafe { parse_avx2(data, a, b, m, c, alt, nice, sc, out) };
         }
     }
@@ -177,7 +178,7 @@ pub fn optimal_nice(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn parse_avx2(
+fn parse_avx2(
     data: &[u8],
     a: usize,
     b: usize,

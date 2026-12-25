@@ -17,6 +17,8 @@
 //! step, the fax codecs and encrypted PDFs. Their code is then not compiled, a call that needs one returns
 //! [`Error::NeedsFeature`], and an `optimize` step that needs one is skipped.
 
+// Unsafe code is a compile error; the one exception, the call of the AVX2 parse (`flate::parse`), allows it there.
+#![deny(unsafe_code)]
 // Index loops read more clearly than iterator chains in the coding and model loops.
 #![allow(clippy::needless_range_loop)]
 
