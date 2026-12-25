@@ -239,13 +239,34 @@ fn links(o: &Obj, refs: &mut Vec<(u32, u16)>) {
 const FILTER_ITEMS: usize = 16;
 
 /// Whether `o`, given through a reference, is what a stream's /Filter (`parms` false) or /DecodeParms (true) can
-/// hold, as the entry itself (`entry`) or an element of its array: a filter's name, or null or a parameters
-/// dictionary of numbers, names, booleans, nulls and references; as the entry itself also null, or an array of up
-/// to `FILTER_ITEMS` of those or of references.
+/// hold, as the entry itself (`entry`) or an element of its array: the name of a standard filter that gpress may
+/// re-encode (any but Crypt), or null or a parameters dictionary of numbers, names, booleans, nulls and references;
+/// as the entry itself also null, or an array of up to `FILTER_ITEMS` of those or of references.
 fn filter_value(o: &Obj, parms: bool, entry: bool) -> bool {
     match o {
         Obj::Null => parms || entry,
-        Obj::Name(_) => !parms,
+        Obj::Name(n) => {
+            !parms
+                && matches!(
+                    n.as_slice(),
+                    b"ASCIIHexDecode"
+                        | b"AHx"
+                        | b"ASCII85Decode"
+                        | b"A85"
+                        | b"LZWDecode"
+                        | b"LZW"
+                        | b"FlateDecode"
+                        | b"Fl"
+                        | b"RunLengthDecode"
+                        | b"RL"
+                        | b"CCITTFaxDecode"
+                        | b"CCF"
+                        | b"JBIG2Decode"
+                        | b"DCTDecode"
+                        | b"DCT"
+                        | b"JPXDecode"
+                )
+        }
         Obj::Dict(p) => {
             parms
                 && p.0.len() <= FILTER_ITEMS
@@ -262,19 +283,33 @@ fn filter_value(o: &Obj, parms: bool, entry: bool) -> bool {
     }
 }
 
+/// About the bytes `o` takes written out, for what `direct_filters` copies: a name's or a real number's own, 8 for
+/// any other value that holds nothing, and what an array or a dictionary holds.
+fn written_weight(o: &Obj) -> usize {
+    match o {
+        Obj::Name(b) | Obj::Real(b) => b.len() + 1,
+        Obj::Array(a) => a.iter().map(written_weight).sum::<usize>() + 2,
+        Obj::Dict(d) => d.0.iter().map(|(k, v)| k.len() + 1 + written_weight(v)).sum::<usize>() + 4,
+        _ => 8,
+    }
+}
+
 /// A stream's /Filter and /DecodeParms given through a reference (the entry itself, or an element of its array)
 /// are read as the object referred to, as /Length is, when that is what such an entry holds (`filter_value`), and
 /// its generation is the reference's. They are then written direct, so the stream is re-encoded like any other;
 /// the object referred to is reachable only if something else refers to it. Anything else (a missing object, a
 /// stream, a long array) stays a reference, and the stream is kept as it is. Each object referred to is read once,
 /// for all the streams that name it: from `all` (read already) or `read`, where it is put the first time; `this` is
-/// the stream's own number, which is not read again.
+/// the stream's own number, which is not read again. The copies made take `room` (`written_weight`), which starts
+/// at the file's length, so that many streams naming one long value can't copy it past that: it is None once they
+/// would.
 fn direct_filters(
     doc: &Doc,
     this: u32,
     d: &mut Dict,
     all: &BTreeMap<u32, (u16, Obj)>,
     read: &mut BTreeMap<u32, (u16, Obj)>,
+    room: &mut Option<usize>,
 ) {
     let mut target = |v: &Obj, parms: bool, entry: bool| -> Option<Obj> {
         let &Obj::Ref(n, g) = v else { return None };
@@ -285,7 +320,11 @@ fn direct_filters(
             read.insert(n, doc.load(n).ok()?);
         }
         let (gen, o) = all.get(&n).or_else(|| read.get(&n))?;
-        (*gen == g && filter_value(o, parms, entry)).then(|| o.clone())
+        if *gen != g || !filter_value(o, parms, entry) {
+            return None;
+        }
+        *room = room.and_then(|r| r.checked_sub(written_weight(o)));
+        room.map(|_| o.clone())
     };
     for (k, parms) in [(&b"Filter"[..], false), (b"DecodeParms", true)] {
         let Some(v) = d.get_mut(k) else { continue };
@@ -307,6 +346,7 @@ fn load_reachable(doc: &Doc) -> Result<BTreeMap<u32, (u16, Obj)>, String> {
     let mut all = BTreeMap::new();
     // Objects read for streams' filter entries (`direct_filters`), taken from here when they are reached.
     let mut read = BTreeMap::new();
+    let mut room = Some(doc.data.len());
     let mut todo: Vec<u32> = trailer_refs(doc).iter().map(|r| r.0).collect();
     while let Some(n) = todo.pop() {
         if all.contains_key(&n) {
@@ -318,7 +358,10 @@ fn load_reachable(doc: &Doc) -> Result<BTreeMap<u32, (u16, Obj)>, String> {
             (None, Some(_)) => doc.load(n).map_err(|e| format!("unreadable {e}"))?,
         };
         if let Obj::Stream(s) = &mut o {
-            direct_filters(doc, n, &mut s.dict, &all, &mut read);
+            direct_filters(doc, n, &mut s.dict, &all, &mut read, &mut room);
+            if room.is_none() {
+                return Err("filter entries given through references copied past the file's length".into());
+            }
         }
         let mut refs = Vec::new();
         links(&o, &mut refs);
@@ -4517,6 +4560,35 @@ pub(super) mod job_tests {
             format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes(),
         );
         pdf
+    }
+
+    #[test]
+    fn filter_values_given_through_references_are_copied_only_when_short() {
+        // 60 streams name object 2 as their /Filter or /DecodeParms. A name that is no filter's stays a
+        // reference; a parameters dictionary with a key of 1,000 bytes, copied into every stream, would take more
+        // than the file: the file is refused.
+        let n = 60;
+        let kids: String = (0..n).map(|k| format!("{} 0 R ", k + 3)).collect();
+        let long = "A".repeat(1000);
+        let file = |two: String, entries: &str| {
+            let mut objs = vec![format!("<< /Type /Catalog /K [{kids}] >>").into_bytes(), two.into_bytes()];
+            objs.extend((0..n).map(|_| stream_of(entries, b"x")));
+            file_of(&objs)
+        };
+        let all = load_reachable(&xref::open(&file(format!("/{long}"), "/Filter 2 0 R")).unwrap()).unwrap();
+        for k in 3..3 + n as u32 {
+            match &all[&k].1 {
+                Obj::Stream(s) => assert_eq!(s.dict.get(b"Filter"), Some(&Obj::Ref(2, 0))),
+                o => panic!("{o:?}"),
+            }
+        }
+        let pdf = file(format!("<< /{long} 1 >>"), "/Filter /FlateDecode /DecodeParms 2 0 R");
+        let why = load_reachable(&xref::open(&pdf).unwrap()).unwrap_err();
+        assert!(why.contains("past the file's length"), "{why}");
+        // With a short key every stream gets the dictionary.
+        let all = load_reachable(&xref::open(&file("<< /K 1 >>".into(), "/DecodeParms 2 0 R")).unwrap()).unwrap();
+        assert!((3..3 + n as u32)
+            .all(|k| matches!(&all[&k].1, Obj::Stream(s) if matches!(s.dict.get(b"DecodeParms"), Some(Obj::Dict(_))))));
     }
 
     /// A stream object: `entries` and `/Length` (direct, unless `entries` has one) around `data`.
