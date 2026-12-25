@@ -1,11 +1,11 @@
 //! The values the lossless rewrite decides by, as rules a caller can set.
 //!
 //! A rule is one value with a name, a default (the value that was fixed in the code before), a lowest and a highest
-//! value. Three came later, with the cheaper ranking (`full_rank_level`, `sampled_rank_level`,
-//! `stored_rank_margin`); 0, 0 and 101 turn that off. Any value in a rule's range is safe: a rule only moves which
-//! candidates are tried or kept, how much work a stream gets, or how the output is laid out. Whatever the rules
-//! say, the output is read back and compared with the input before it is returned, and it is returned only when it
-//! is smaller than the input.
+//! value. Four came later, with the cheaper ranking (`full_rank_level`, `sampled_rank_level`,
+//! `stored_rank_margin`, `full_rank_sample`); 0, 0, 101 and 0 turn that off. Any value in a rule's range is safe: a
+//! rule only moves which candidates are tried or kept, how much work a stream gets, or how the output is laid out.
+//! Whatever the rules say, the output is read back and compared with the input before it is returned, and it is
+//! returned only when it is smaller than the input.
 //!
 //! What stays fixed: the facts of the formats, the bounds on hostile input, the rules kept for other PDF
 //! readers (the gate), and the scale of the effort itself (0 to 100, in bands of 20, the fast encoder below
