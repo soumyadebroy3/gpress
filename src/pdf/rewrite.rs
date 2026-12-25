@@ -2252,8 +2252,8 @@ fn self_check(
     // for a one-row image. On the pool each decoded copy is at most `CHECK_ON_POOL`; a fax image written as
     // JBIG2 has both images parsed, within the fax limits but for its trailing end-of-line codes. An output stream
     // behind one Flate stage (not a recoloured image) is first compared as it is inflated (`flate_decodes_to`,
-    // about 160 KiB of it and two rows held), and decoded whole only when that does not find it the same. The first difference in object order
-    // is the one reported, whatever the number of threads.
+    // about 160 KiB of it and two rows held), and decoded whole only when that does not find it the same. The
+    // first difference in object order is the one reported, whatever the number of threads.
     let all: Vec<(&u32, &(u16, Obj))> = objs.iter().collect();
     let mut order: Vec<usize> = (0..all.len()).collect();
     order.sort_by_key(|&k| (std::cmp::Reverse(if let Obj::Stream(s) = &all[k].1 .1 { s.data.len() } else { 0 }), k));
@@ -2501,6 +2501,10 @@ mod effort_tests {
             assert_eq!(flate_decodes_to(d, z, c).unwrap_or(*same), *same, "{what}");
             assert_eq!(decodes_to(d, z, c), *same, "{what}");
         }
+        // Parameters that are no whole numbers are left to the whole decode, even where the stored rows would be
+        // the content.
+        let (raw, _) = png_rows(0, 1, 6, false);
+        assert_eq!(flate_decodes_to(&png("/Predictor 15/Colors 1.0"), &zl(&raw), &(raw.clone(), none())), None);
     }
 
     #[test]

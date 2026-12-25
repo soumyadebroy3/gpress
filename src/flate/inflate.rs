@@ -222,7 +222,7 @@ pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
 
 /// `inflate` with room for `expected` bytes of output (never more than `limit`) taken at the start: a caller that
 /// has counted the output (`inflate_pieces`) gets a buffer of that size, which never grows. A count off the mark
-/// costs room or growth, never another result.
+/// costs room or growth, never another result, as long as the room it asks for can be had.
 pub fn inflate_to(input: &[u8], limit: usize, expected: usize) -> Result<Inflated, InflateError> {
     let mut out = Out::new(expected, limit, None);
     let consumed = run(input, &mut out)?;

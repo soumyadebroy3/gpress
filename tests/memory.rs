@@ -153,9 +153,9 @@ fn memory_follows_the_file_not_every_encode() {
 #[test]
 fn a_stream_under_two_flate_filters_is_decoded_into_one_buffer_of_its_size() {
     let _turn = ONE.lock();
-    // 18 MiB of page content under two Flate filters (a few hundred bytes in the file), and 2 MiB of noise so that effort
-    // 0's budget, 16 times the file, takes it in. A predictor that PDFium reads its own way (a negative /Columns)
-    // has it kept once decoded, so its decode is what takes the most memory.
+    // 18 MiB of page content under two Flate filters (a few hundred bytes in the file), and 2 MiB of noise so that
+    // effort 0's budget, 16 times the file, takes it in. A predictor that PDFium reads its own way (a negative
+    // /Columns) has it kept once decoded, so its decode is what takes the most memory.
     let content = b"0 0 m 100 100 l S\n".repeat(1 << 20);
     let z = |d: &[u8]| gpress::flate::deflate_zlib(d, &gpress::flate::Options::quick());
     let mut s = 0x9E37_79B9_7F4A_7C15u64;
@@ -181,7 +181,8 @@ fn a_stream_under_two_flate_filters_is_decoded_into_one_buffer_of_its_size() {
     let peak = peak_during(|| drop(optimize(&pdf, &opt)));
     eprintln!("{} bytes of content: peak {peak}", content.len());
     // The content in one buffer of its size, taken once, and the file's 2 MiB a few times (1.23 times the content,
-    // measured). Grown by doubling it took 1.48 times, with the first filter's output in a buffer of that size too 2.22.
+    // measured). Grown by doubling it took 1.48 times, with the first filter's output in a buffer of that size too
+    // 2.22.
     assert!(peak < content.len() * 4 / 3, "{peak}");
 }
 
