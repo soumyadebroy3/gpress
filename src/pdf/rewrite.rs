@@ -3190,7 +3190,7 @@ mod effort_tests {
         let filter = a.dict.get(b"Filter").cloned();
         let proof = Proof { of: 1, sha: crate::pack::sha256(&new.data), filter, parms: None };
         let objs = BTreeMap::from([(1, (0, Obj::Stream(Box::new(a.clone()))))]);
-        assert!(proof.holds(2, &c, &new, &objs));
+        assert!(proof.holds(2, &c, &new, &objs) && !proof.holds(2, &d, &new, &objs));
         for other in &others {
             assert_eq!(identical_streams(&[(1, &a), (2, other), (3, &c)]).0, vec![0, 1, 0], "{other:?}");
             let same_content = other.dict.has(b"F") || other.dict.has(b"Type");
