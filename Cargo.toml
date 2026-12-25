@@ -17,11 +17,7 @@ path = "src/bin/gpress.rs"
 # A test file that uses a part a build may leave out (see [features]) says so itself, with `#![cfg(...)]` for a
 # file whose every test needs the part and `#[cfg(...)]` on each test otherwise; tests/features.rs checks each
 # part's absence. Not with required-features here: CI runs the integration tests with `--test '*'`, which
-# refuses such a target in a build without its features (bench/check_test_split.py). The example is only
-# built, and `--examples` leaves it out of a build without the archive.
-[[example]]
-name = "type1_fonts"
-required-features = ["archive"]
+# refuses such a target in a build without its features (bench/check_test_split.py).
 
 # Our compression code has no dependencies. The "existing" feature adds one existing library, Lepton for JPEG
 # streams, as an extra candidate (the engine keeps whichever result is smaller after the checks). Every

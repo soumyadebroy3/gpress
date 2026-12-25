@@ -85,8 +85,8 @@ error.
 <details>
 <summary><b>Every command, and the exit status</b></summary>
 
-`gpress` without arguments lists every option, and the engine's measuring commands (`deflate`, `inflate`,
-`batch`, `jpeg`, `fax-decode`, `expand` (it decodes streams; restoring an archive is `unpack`), ...) used for checks
+`gpress` without arguments lists every option, and the engine's measuring commands (`deflate`, `batch`,
+`fax-decode`, `expand` (it decodes streams; restoring an archive is `unpack`), ...) used for checks
 and benchmarks; the comments at the top of
 [`src/bin/gpress.rs`](src/bin/gpress.rs) name them. For `optimize`, `pack` and `unpack` the exit status is 0 when the call worked,
 2 for a usage or file error, and otherwise the library's error code (for example 2 for a damaged archive, 6 when

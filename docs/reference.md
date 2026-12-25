@@ -917,7 +917,7 @@ crates.io. A default build depends on `aes`, `md-5` and `sha2` (RustCrypto, MIT 
   size, one bit of one pixel, one JPEG coefficient, a JPEG layout only pdf.js reads differently, an image of few
   colours as an Indexed one, which only MuPDF draws differently) and pass an unchanged copy, a JPEG with other
   Huffman tables and a 1-bit image as JBIG2.
-- `extract_streams.py`, `flate_bench.py`, `jpeg_bench.py`, `fax_bench.py`, `examples/type1_fonts.rs`: the
+- `extract_streams.py`, `flate_bench.py`, `jpeg_bench.py`, `fax_bench.py`: the
   codecs one at a time against zlib-9, libdeflate, Zopfli, jpegtran, mozjpeg, xz and jbig2enc.
 
 Results: [bench/RESULTS.md](../bench/RESULTS.md). The plan for making the engine faster and leaner without
