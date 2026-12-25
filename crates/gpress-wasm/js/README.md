@@ -47,19 +47,22 @@ g.close();                                                          // a call st
 ```
 
 - `optimize`, `optimizeToSize`, `compress` and `expand` take the wrapper's arguments and then `{ signal, timeoutMs }`,
-  and return a promise of the wrapper's result. Errors are the wrapper's `GpressError` and `GpressFeatureError`.
+  and return a promise of the wrapper's result. The engine's errors are the wrapper's `GpressError` and
+  `GpressFeatureError`; any other error comes back as an `Error` with the same name and message.
 - Calls run one at a time, in the order they were made. A call that is ended rejects: with the signal's reason
   (a `DOMException` named `AbortError` unless `abort()` was given another), with one named `TimeoutError` when its
   time limit passes, or with an `AbortError` after `close()`. Ending a call ends its worker, since the module
-  cannot be stopped any other way; the next call starts a fresh one.
+  cannot be stopped any other way; the next call starts a fresh one. A call still waiting for its turn when its
+  signal aborts rejects when its turn comes.
 - The input is copied to the worker and the caller keeps it; the result's bytes are moved back, not copied.
 - WebAssembly memory never shrinks. After a call that left its instance holding more than `recycleAboveBytes`
-  bytes (an option of `create`: default 16 MiB, `Infinity` keeps one instance), the worker drops the instance
+  bytes (an option of `create`: default 16 MiB, `Infinity` turns this off), the worker drops the instance
   and makes a fresh one from the compiled module for the next call. This is an option of the helper, not an
   engine rule. On the calling thread, a `Gpress` instance's `memoryBytes` is the memory it holds, and
   `Gpress.load(module)` with the module from `Gpress.compile` makes a fresh instance without compiling again.
-- In a browser the worker is a module worker (Chrome 80, Firefox 114, Safari 15), loaded from
-  `worker-thread.js` next to `worker.js`.
+- In a browser the worker is a module worker, loaded from `worker-thread.js` next to `worker.js`. With module
+  workers and `AbortSignal.throwIfAborted` (for a signal) it needs Chrome 100, Firefox 114 or Safari 15.4. In
+  Node a worker keeps the process running until `close()`.
 
 The options, the effort levels, the outcomes and the error codes are in the project's
 [README](https://github.com/soumyadebroy3/gpress#use-it-from-code) and

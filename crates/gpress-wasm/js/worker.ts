@@ -12,15 +12,18 @@
  * "AbortError" DOMException unless abort() was given another), a "TimeoutError" DOMException, or after close()
  * an "AbortError", and the next call starts a fresh worker. The input is copied to the worker
  * (the caller keeps its bytes); the result's bytes are moved back, not copied. In a browser the worker is a
- * module worker (Chrome 80, Firefox 114, Safari 15).
+ * module worker, and a signal needs AbortSignal.throwIfAborted: Chrome 100, Firefox 114, Safari 15.4.
  */
 import { Gpress, GpressError, GpressFeatureError } from "./gpress.js";
 import type { ExpandOptions, Feature, GpressOptions, GpressResult, SizedResult, Source } from "./gpress.js";
 
 export interface CallLimits {
-  /** Ends the call when it aborts. */
+  /** Ends the call when it aborts (a call still waiting for its turn rejects when its turn comes). */
   signal?: AbortSignal;
-  /** Ends the call this many milliseconds after it started (calls before it in the queue do not count). */
+  /**
+   * Ends the call this many milliseconds after it started (calls before it in the queue do not count). A value
+   * over 2^31 - 1 (about 24.8 days), Infinity too, sets no limit: a timer cannot hold it.
+   */
   timeoutMs?: number;
 }
 
@@ -28,7 +31,7 @@ export interface WorkerOptions {
   /**
    * WebAssembly memory never shrinks, so an instance holds the most its largest call took. After a call that
    * left the instance's memory over this many bytes the worker drops the instance and makes a fresh one for
-   * the next call. Default 16 MiB; Infinity keeps one instance.
+   * the next call. Default 16 MiB; Infinity turns this off (an instance is still replaced after an error).
    */
   recycleAboveBytes?: number;
 }
@@ -87,8 +90,19 @@ export class GpressWorker {
   }
 
   private end(): void {
-    this.thread?.terminate();
-    this.thread = null;
+    if (this.thread) this.drop(this.thread);
+  }
+
+  /** Ends a worker, and forgets it when it is the current one: an old worker's late error must not end a new one. */
+  private drop(thread: Thread): void {
+    thread.terminate();
+    if (this.thread === thread) this.thread = null;
+  }
+
+  /** Between calls a worker has no call to answer: an error drops it, and the next call starts a fresh one. */
+  private idle(thread: Thread): void {
+    thread.onmessage = null;
+    thread.onerror = () => this.drop(thread);
   }
 
   private call<T>(op: string, input: Uint8Array | ArrayBuffer, args: unknown[], limits: CallLimits): Promise<T> {
@@ -108,16 +122,17 @@ export class GpressWorker {
         return await new Promise<T>((resolve, reject) => {
           // Ending the worker is the only way to stop the module: it has no clock and takes no messages mid-call.
           const stop = (why: unknown) => {
-            this.end();
+            this.drop(thread);
             reject(why);
           };
           this.stopCall = stop;
           onAbort = () => stop(limits.signal!.reason);
           limits.signal?.addEventListener("abort", onAbort, { once: true });
-          if (limits.timeoutMs !== undefined) {
+          if (limits.timeoutMs !== undefined && limits.timeoutMs <= 0x7fffffff) {
             timer = setTimeout(() => stop(new DOMException(`gpress: no result after ${limits.timeoutMs} ms`, "TimeoutError")), limits.timeoutMs);
           }
-          thread.onerror = (e) => stop(e instanceof Error ? e : new Error(String(e?.message ?? e)));
+          // A worker that cannot load its script (in a browser) sends an Event with no message.
+          thread.onerror = (e) => stop(e instanceof Error ? e : new Error(e?.message ? String(e.message) : "gpress: the worker could not start, or it stopped"));
           thread.onmessage = ({ data }) => {
             if (data.error) reject(revive(data.error));
             else resolve(data.result as T);
@@ -129,18 +144,20 @@ export class GpressWorker {
         });
       } finally {
         this.stopCall = null;
+        this.idle(thread); // and lets go of this call's input and result
         clearTimeout(timer);
         if (onAbort) limits.signal?.removeEventListener("abort", onAbort);
       }
     };
     // One at a time, whether the call before ended well or not.
     const result = this.queue.then(run, run);
-    this.queue = result.catch(() => {});
+    this.queue = result.then(() => {}, () => {}); // waits for the call, without holding its result
     return result;
   }
 
   private async start(): Promise<Thread> {
     const thread = await spawn();
+    this.idle(thread);
     thread.postMessage({ module: this.module, recycleAbove: this.recycleAbove });
     return thread;
   }

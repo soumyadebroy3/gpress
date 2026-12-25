@@ -283,7 +283,13 @@ export class Gpress {
    * Each instance has its own memory and runs one call at a time.
    */
   static async load(source: Source): Promise<Gpress> {
-    const instance = await WebAssembly.instantiate(await Gpress.compile(source), {});
+    return Gpress.fromModule(await Gpress.compile(source));
+  }
+
+  /** A new instance from a compiled Module only: anything else is refused, never compiled. */
+  static async fromModule(module: WebAssembly.Module): Promise<Gpress> {
+    if (tagOf(module) !== "WebAssembly.Module") throw new TypeError(`the module is ${tagOf(module)}, not a compiled WebAssembly.Module`);
+    const instance = await WebAssembly.instantiate(module, {});
     return new Gpress(instance.exports as unknown as Exports);
   }
 

@@ -13,7 +13,7 @@ async function handle(m: any): Promise<void> {
     return;
   }
   try {
-    g ??= await Gpress.load(module);
+    g ??= await Gpress.fromModule(module); // a compiled module only: the worker never compiles what it is sent
     const result = (g as any)[m.op](m.input, ...m.args);
     const data: Uint8Array = result instanceof Uint8Array ? result : result.data;
     port.postMessage({ result }, [data.buffer as ArrayBuffer]);
