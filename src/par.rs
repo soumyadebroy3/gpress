@@ -21,6 +21,8 @@ pub struct Pool {
     threads: usize,
     /// Set when the system refused a thread: the job goes on with the threads it has.
     refused: AtomicBool,
+    /// Pieces of the job's maps not started yet (see `spare`).
+    waiting: AtomicUsize,
     /// Callers waiting for the slot they lent (see `map`), and slots handed to them.
     lent: Mutex<(usize, usize)>,
     back: Condvar,
@@ -34,6 +36,7 @@ impl Pool {
             free: AtomicUsize::new(threads - 1),
             threads,
             refused: AtomicBool::new(false),
+            waiting: AtomicUsize::new(0),
             lent: Mutex::new((0, 0)),
             back: Condvar::new(),
         })
@@ -180,6 +183,14 @@ impl Pool {
     pub fn threads(&self) -> usize {
         self.threads
     }
+
+    /// Whether a thread of the pool would sit idle now: a slot is free and no piece of the job's maps waits for
+    /// one.
+    pub fn spare(&self) -> bool {
+        !self.refused.load(Ordering::Relaxed)
+            && self.free.load(Ordering::Acquire) > 0
+            && self.waiting.load(Ordering::Acquire) == 0
+    }
 }
 
 /// `f(i)` for every `i` in `0..n`, results in index order. Indices are started in the order given by
@@ -206,7 +217,9 @@ pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: i
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let results: Vec<Mutex<Option<R>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    pool.waiting.fetch_add(n, Ordering::AcqRel);
     let run = |k: usize| {
+        pool.waiting.fetch_sub(1, Ordering::AcqRel);
         #[cfg(test)]
         jitter::pause();
         let i = at(k);
@@ -426,6 +439,27 @@ pub(crate) mod tests {
         }
         assert_eq!(map(None, 3, None, |i| i), vec![0, 1, 2]);
         assert!(map(None, 0, None, |i| i).is_empty());
+    }
+
+    #[test]
+    fn a_spare_thread_is_a_free_slot_no_piece_waits_for() {
+        assert!(!Pool::new(1).spare());
+        let pool = Pool::new(2);
+        assert!(pool.spare());
+        // With the free slot taken the caller runs every piece in order, and the later ones wait.
+        assert!(pool.take());
+        let waiting = map(Some(&pool), 8, None, |_| pool.waiting.load(Ordering::SeqCst));
+        assert_eq!(waiting, [7, 6, 5, 4, 3, 2, 1, 0]);
+        pool.give();
+        // A free slot is spare only while no piece waits for it.
+        pool.waiting.fetch_add(1, Ordering::SeqCst);
+        assert!(!pool.spare());
+        pool.waiting.fetch_sub(1, Ordering::SeqCst);
+        assert!(pool.spare());
+        // Nested maps on both threads leave nothing counted.
+        map(Some(&pool), 8, None, |_| map(Some(&pool), 3, None, |j| j));
+        assert_eq!(pool.waiting.load(Ordering::SeqCst), 0);
+        assert!(pool.spare());
     }
 
     #[test]
