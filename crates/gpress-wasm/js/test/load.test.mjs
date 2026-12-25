@@ -4,6 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { Gpress } from "../dist/gpress.js";
@@ -48,6 +50,12 @@ test("the module is built with fixed-width SIMD", () => {
     p = end;
   }
   assert.ok(vectors);
+});
+
+test("the module carries no path of this machine's cargo home", () => {
+  // build-wasm.mjs has the compiler write it as /cargo, so that the module does not depend on where it was built.
+  const home = process.env.CARGO_HOME || join(homedir(), ".cargo");
+  assert.ok(!wasm.includes(home), `the module has ${home} in it`);
 });
 
 test("the module loads from bytes of every kind", async () => {

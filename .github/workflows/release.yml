@@ -9,10 +9,10 @@ on:
         description: The tag to build and release, such as v0.1.0 (it must exist)
         required: true
         type: string
-  # A pull request that changes this file runs its builds and tests on every target, as a trial: the pull
-  # request's own source under a made-up tag, and no release.
+  # A pull request that changes this file (or the wasm-opt it installs) runs its builds and tests on every target,
+  # as a trial: the pull request's own source under a made-up tag, and no release.
   pull_request:
-    paths: [.github/workflows/release.yml]
+    paths: [.github/workflows/release.yml, .github/install-wasm-opt.sh]
 
 permissions:
   contents: read
@@ -27,6 +27,10 @@ env:
   # is empty and every job checks out the commit that started the run: a tag moved since then stops the job.
   TAG: ${{ github.event_name == 'pull_request' && 'v0.0.0-trial' || inputs.tag || github.ref_name }}
   SOURCE: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+  # The compiler every job here builds with: one version and not "stable", so that a second run on the same source
+  # builds with the same compiler. CI tests with the newest stable; to move this to it, change the number in a pull
+  # request, whose trial then builds and tests every target with it.
+  RUST: 1.101.0
 
 # Nothing here publishes: the last job makes a DRAFT release with the files attached, and the owner publishes
 # it by hand. This is also the only place gpress is built and tested off x86-64 Linux, each target on a runner
@@ -69,15 +73,20 @@ jobs:
       - if: github.event_name != 'pull_request'
         run: |
           v=${TAG#v}
+          # shellcheck disable=SC2015 # the message is for either grep failing
           grep -qxF "version = \"$v\"" Cargo.toml && grep -qF "\"version\": \"$v\"" crates/gpress-wasm/js/package.json ||
             { echo "tag $TAG is not the version in Cargo.toml and in the npm package.json" >&2; exit 1; }
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: stable
+          toolchain: ${{ env.RUST }}
       # The runner builds for its own kind of machine: stop if that is not the target the files are named after.
       - run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
           [ "$host" = "$TARGET" ] || { echo "this runner builds for $host, not for $TARGET" >&2; exit 1; }
+      # What is built must not say where the runner keeps cargo's files (CARGO_HOME, which the toolchain step
+      # sets): the paths of the dependencies' sources, which their panic messages carry, start with /cargo instead.
+      # For every cargo call below, so that the tests run what ships.
+      - run: echo "RUSTFLAGS=--remap-path-prefix=${CARGO_HOME:?}=/cargo" >> "$GITHUB_ENV"
       - run: cargo test --release --workspace --locked
       # The tool that ships is built by itself, so that no other member of the workspace decides how. The
       # command-line tests then run that very file.
@@ -85,12 +94,20 @@ jobs:
       - run: cargo test --release --locked -p gpress --test cli
       - name: Package the tool
         run: |
+          tool=target/release/gpress
+          [ "$RUNNER_OS" != Windows ] || tool+=.exe
+          if grep -aqF -- "$CARGO_HOME" "$tool"; then
+            echo "the tool carries the runner's cargo home, $CARGO_HOME" >&2
+            exit 1
+          fi
+          echo "paths of dependencies in the tool, all under /cargo: $(grep -aoE '/cargo[\\/]registry[\\/]src' "$tool" | wc -l)"
           name="gpress-$TAG-$TARGET"
           mkdir -p "out/$name"
           cp README.md LICENSE-MIT LICENSE-APACHE "out/$name/"
           cd out
           if [ "$RUNNER_OS" = Windows ]; then
             cp ../target/release/gpress.exe "$name/"
+            # shellcheck disable=SC2016 # PowerShell reads $env:NAME, not this shell
             NAME="$name" pwsh -NoProfile -Command 'Compress-Archive -Path $env:NAME -DestinationPath "$env:NAME.zip"'
           else
             cp ../target/release/gpress "$name/"
@@ -101,6 +118,10 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           cargo build --release --locked -p gpress-c
+          if grep -aqF -- "$CARGO_HOME" target/release/libgpress_c.so target/release/libgpress_c.a; then
+            echo "the C library carries the runner's cargo home, $CARGO_HOME" >&2
+            exit 1
+          fi
           name="gpress-c-$TAG-$TARGET"
           mkdir -p "out/$name/lib" "out/$name/include"
           cp target/release/libgpress_c.so target/release/libgpress_c.a "out/$name/lib/"
@@ -124,14 +145,14 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: stable
+          toolchain: ${{ env.RUST }}
           targets: wasm32-unknown-unknown
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
-      # binaryen's wasm-opt, which the package build runs on the modules (as CI's WebAssembly job does).
-      - run: sudo apt-get update && sudo apt-get install -y binaryen
+      # binaryen's wasm-opt, which the package build runs on the modules: the version CI's WebAssembly job uses.
+      - run: .github/install-wasm-opt.sh
       # The package as `npm pack` writes it: dist/ with both modules, the wrapper and its types.
       - working-directory: crates/gpress-wasm/js
         run: |
@@ -147,19 +168,58 @@ jobs:
           path: crates/gpress-wasm/js/out/
           if-no-files-found: error
 
+  # What the files are built from: every crate of Cargo.lock that is compiled into them, for every target, with
+  # its version, licence and checksum, as one CycloneDX file (an SBOM) beside them. Made in a job of its own: the
+  # tool that writes it is compiled here and runs where nothing that ships is built.
+  sbom:
+    name: List of the crates built in (SBOM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST }}
+      - run: cargo install cargo-cyclonedx --locked --version 0.5.10
+      # A list for each crate of the workspace, beside its Cargo.toml. The tool's is the one that ships: the C
+      # library and the modules are the same engine and nothing more, so their lists may name no crate that the
+      # tool's does not (but gpress itself).
+      - run: |
+          cargo cyclonedx --format json --spec-version 1.5 --target all
+          jq -r '.components[].purl' gpress.cdx.json > tool.txt
+          for other in crates/gpress-c/gpress-c.cdx.json crates/gpress-wasm/gpress-wasm.cdx.json; do
+            jq -r '.components[].purl' "$other" > other.txt
+            more=$(grep -vxFf tool.txt other.txt | grep -v '^pkg:cargo/gpress@' || true)
+            if [ -n "$more" ]; then
+              printf '%s names what gpress.cdx.json does not:\n%s\n' "$other" "$more" >&2
+              exit 1
+            fi
+          done
+          mkdir out
+          mv gpress.cdx.json "out/gpress-$TAG.cdx.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpress-sbom
+          path: out/
+          if-no-files-found: error
+
   release:
     name: Draft release
     if: github.event_name != 'pull_request'
-    needs: [build, npm]
+    needs: [build, npm, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write # to create the draft release and attach the files
+      id-token: write # this run's identity, which signs the provenance below
+      attestations: write # to store the provenance with the repository
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
           merge-multiple: true
-      # A draft: nobody but the repository's writers sees it until the owner publishes it.
+      # The files' checksums, which the release carries too.
       - working-directory: files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,4 +233,17 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           cat SHA256SUMS
-          gh release create "$TAG" --draft --verify-tag --title "gpress $TAG" --generate-notes -- *
+      # Provenance: a signed statement, kept by GitHub, that this run of this workflow built the files with those
+      # checksums from the tag's commit (`gh attestation verify FILE --repo OWNER/REPOSITORY` checks a download
+      # against it). Only for a tag's own push: a run started by hand builds the tag's source with a branch's copy
+      # of this workflow, and its files get none.
+      - if: github.event_name == 'push'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: files/SHA256SUMS
+      # A draft: nobody but the repository's writers sees it until the owner publishes it.
+      - working-directory: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$TAG" --draft --verify-tag --title "gpress $TAG" --generate-notes -- *

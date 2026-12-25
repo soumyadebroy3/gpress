@@ -112,6 +112,23 @@ jobs:
               exit 1 ;;
           esac
 
+  # The whole suite once more, built with the checks a release build leaves out: an integer that overflows or a
+  # debug assertion that fails stops the test here, where the tool would go on with a wrong number.
+  checked:
+    name: Tests with overflow checks and debug assertions
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C overflow-checks=on -C debug-assertions=on
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --release --workspace --features existing
+
   licences:
     name: Licence and advisory gate (cargo deny)
     runs-on: ubuntu-latest
@@ -149,15 +166,17 @@ jobs:
           node-version: 24
           # The action would cache npm downloads by itself once a package.json at the root named npm.
           package-manager-cache: false
-      # binaryen's wasm-opt: the package build runs it on the module when it is on PATH, and the size check
-      # below fails without it (the module would not be the package's).
-      - run: sudo apt-get update && sudo apt-get install -y binaryen
-      # Both modules: dist/gpress.wasm (every part) and dist/gpress-web.wasm (the "web" feature set).
+      # binaryen's wasm-opt, the version a release uses: the package build runs it on the module when it is on
+      # PATH, and the size check below fails without it (the module would not be the package's).
+      - run: .github/install-wasm-opt.sh
+      # Both modules: dist/gpress.wasm (every part) and dist/gpress-web.wasm (the "web" feature set). Their hashes
+      # are printed to hold beside a build made elsewhere: the modules do not depend on the folder they are built in.
       - id: build
         working-directory: crates/gpress-wasm/js
         run: |
           npm ci
           npm run build
+          sha256sum dist/*.wasm
       # The start-up test prints its median and the distance to the 50 ms target (bench/RESULTS.md, Start-up).
       - working-directory: crates/gpress-wasm/js
         run: npm test
@@ -182,6 +201,10 @@ jobs:
       fail-fast: false
       matrix:
         target: [expand, inflate, inflate_diff, pdf_optimize]
+        # PDF's own words for the PDF target, so that more of what it makes out of a seed is still a PDF.
+        include:
+          - target: pdf_optimize
+            dictionary: -dict=fuzz/pdf.dict
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,9 +213,14 @@ jobs:
         with:
           toolchain: nightly
       - run: cargo install cargo-fuzz --locked
+      # Each target starts from the test files and not from nothing: tests/data is read, its folders too. What
+      # the run finds is written into the folder named first, fuzz/corpus, which is not kept.
       - env:
           FUZZ_TARGET: ${{ matrix.target }}
-        run: cargo fuzz run "$FUZZ_TARGET" -- -max_total_time=120 -rss_limit_mb=2048
+          DICTIONARY: ${{ matrix.dictionary }}
+        run: |
+          mkdir -p "fuzz/corpus/$FUZZ_TARGET"
+          cargo fuzz run "$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET" tests/data -- -max_total_time=120 -rss_limit_mb=2048 ${DICTIONARY:+"$DICTIONARY"}
 
   secrets:
     name: Secret scan (gitleaks)
@@ -230,7 +258,7 @@ jobs:
   all:
     name: All checks passed
     if: ${{ always() }}
-    needs: [lint, test, licences, wasm, fuzz, secrets, workflows]
+    needs: [lint, test, checked, licences, wasm, fuzz, secrets, workflows]
     runs-on: ubuntu-latest
     steps:
       - env:

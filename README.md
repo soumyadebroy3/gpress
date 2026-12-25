@@ -583,6 +583,7 @@ cargo build --release --features existing         # also lepton_jpeg (Apache-2.0
 cargo test --release --workspace
 cargo test --release --workspace --features existing
 cargo test --release --workspace --no-default-features --features web   # or any other set of features
+RUSTFLAGS='-C overflow-checks=on -C debug-assertions=on' cargo test --release --workspace --features existing   # the suite with the checks a release build leaves out
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo deny check                                  # and python3 -I bench/check_dep_sources.py
@@ -590,7 +591,7 @@ cargo build --profile wasm -p gpress-wasm --target wasm32-unknown-unknown   # ne
 (cd crates/gpress-wasm/js && npm ci && npm run build && npm test)      # the npm package into js/dist/ (with wasm-opt if on PATH)
 (cd crates/gpress-wasm/js && npm run test:web)    # the same tests on the web module
 python3 -I bench/sizes.py check                   # fails if the web module's gzip size is over 1 MB or more than 5% over bench/sizes.json; needs wasm-opt
-(cd fuzz && cargo +nightly fuzz run expand -- -max_total_time=600)    # needs cargo-fuzz; also inflate, inflate_diff, pdf_optimize
+mkdir -p fuzz/corpus/expand && cargo +nightly fuzz run expand fuzz/corpus/expand tests/data -- -max_total_time=600    # needs cargo-fuzz; starts from the test files, as CI does; also inflate, inflate_diff, pdf_optimize (with -dict=fuzz/pdf.dict)
 ```
 
 </details>

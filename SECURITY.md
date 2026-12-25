@@ -85,9 +85,28 @@ needs more is compared afterwards, one at a time, which Peak(1) counts.
   pack and unpack runs with `max_decoded` at 64 MiB, the setting a service makes. Results: `bench/RESULTS.md`.
 - Fuzzing (`fuzz/`): the archive decoder, the Flate decoder and the PDF path run under libFuzzer with a
   memory limit, and the Flate decoder also beside C zlib on the same bytes (the two must agree on accept or
-  refuse, on the data and on the stream's length); CI runs a short pass on every push.
+  refuse, on the data and on the stream's length); CI runs a short pass on every push, each target starting
+  from the test files (`tests/data`), the PDF path with a dictionary of PDF's words as well.
+- Checked arithmetic: CI runs the test suite once more as a release build that keeps overflow checks and debug
+  assertions (`-C overflow-checks=on -C debug-assertions=on`), where an integer that overflows stops the test.
 - Independent verification in `bench/`: every normal-PDF output compared with its input by qpdf, pikepdf,
   PDFium, Poppler, pdf.js and MuPDF; every archive restored by a separate process.
+
+## Release files
+
+`.github/workflows/release.yml` builds a release from a pushed version tag, as a draft that the owner publishes.
+
+- Every file is built with one compiler version (`RUST` in the workflow), and the modules of the npm package with
+  one wasm-opt (`.github/install-wasm-opt.sh`, a binaryen release checked against its SHA-256).
+- No file carries the build machine's cargo home: the compiler writes the paths of the dependencies' sources with
+  `/cargo` in its place, and the workflow stops if the tool or the C library still has it. The package's build
+  script does the same for the modules wherever they are built, and a package test checks it.
+- `SHA256SUMS` lists the files' checksums.
+- Provenance: for a release that a tag's push built, GitHub keeps a signed statement that the release workflow
+  built the files with those checksums from the tag's commit. `gh attestation verify FILE --repo soumyadebroy3/gpress`
+  checks a download against it. A release whose run was started by hand has none.
+- `gpress-<tag>.cdx.json` is a CycloneDX list (an SBOM) of the crates from `Cargo.lock` that are built into the
+  files, each with its version, licence and checksum. Rust's standard library is not in it.
 
 ## Reporting a problem
 
