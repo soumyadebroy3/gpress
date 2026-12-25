@@ -38,7 +38,7 @@
 ---
 
 gpress is a library written in Rust, with C and WebAssembly bindings and a command-line tool. It makes two kinds
-of output, and checks each one before it returns it, except the archive's rare fallback and a file stored as it is (below).
+of output, and checks each one before it returns it, except an archive that stores the file as it is (below).
 
 > [!IMPORTANT]
 > Version 0.1.0, in active development: the API may still change, and nothing is published to crates.io or npm
@@ -53,7 +53,7 @@ of output, and checks each one before it returns it, except the archive's rare f
 | **Takes** | a PDF | any file, a PDF above all |
 | **Gives** | a smaller PDF that standard readers open, with every reachable object's value preserved (objects the trailer can't reach, directly or through other objects, are dropped); at efforts 60 and above images may change, within the floors of the [effort levels](#effort-levels) | an archive that restores the original byte for byte |
 | **How** | streams compressed again with gpress's Flate encoders, a better PNG predictor for images, optimal Huffman tables for JPEGs (the same coefficients), CCITT fax images as JBIG2 (the same pixels), objects in compressed object streams | a PDF-aware context-mixing model |
-| **Checked** | the output is read back and compared with the input before it is returned; anything uncertain is left as it was | the archive is restored and compared before it is returned; if that check ever fails, gpress writes a simpler model-only archive instead (not checked again). Either way the file is stored as it is when that is smaller. `expand` checks every archive's restored length and a 128-bit SHA-256 prefix against its header |
+| **Checked** | the output is read back and compared with the input before it is returned; anything uncertain is left as it was | the archive is restored and compared before it is returned; if that check ever fails, or nothing makes the file smaller, the archive stores the file as it is. `expand` checks every archive's restored length and a 128-bit SHA-256 prefix against its header |
 | **On bad input** | a file it can't safely touch comes back unchanged, with the reason | a damaged archive is refused with an error, or restored exactly when the damage misses what it needs; it is never restored wrongly |
 
 ## Quick start
@@ -310,8 +310,8 @@ assert_eq!(original, pdf_bytes);
 ```
 
 `optimize`, `compress` and `expand` each run inside a panic guard, so a bug that panics never reaches the
-caller: it comes back as an error, usually `Error::Internal`, or gpress takes its fallback (after a failed restore
-check, for example). In a build with `panic = "abort"`, such as the WebAssembly module
+caller: it comes back as an error, usually `Error::Internal`, or the archive stores the file as it is (after a failed
+restore check). In a build with `panic = "abort"`, such as the WebAssembly module
 below, it aborts. The engine's own types, public too for measuring ([reference](docs/reference.md#options)), have no guard.
 
 <details>
@@ -331,7 +331,7 @@ Errors are a plain `Error` enum with a stable numeric code and a message without
 streams, JPEGs given new tables, fax and other 1-bit images written as JBIG2, images written as Indexed, how the
 file is encrypted), or `Untouched` with
 the reason. `Compressed` carries the archive's statistics (streams rebuilt, through Lepton, Type 1 fonts opened,
-fax images, streams stored decrypted, decoded bytes, and `stored` when nothing could be made smaller).
+fax images, streams stored decrypted, decoded bytes, and `stored` when the archive holds the file as it is).
 
 </details>
 

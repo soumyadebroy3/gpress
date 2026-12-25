@@ -30,18 +30,17 @@ use crate::Feature;
 use std::borrow::Cow;
 
 pub const MAGIC: &[u8; 4] = b"\x89GPZ";
-/// The format version this build writes and reads (plus 0 and 2, the fallback and stored forms). Version 9
+/// The format version this build writes and reads (plus 2, the stored form). Version 9
 /// is version 8 with the model's logistic tables and adaptive probability maps written anew, so the coded body
 /// differs; the header is the same. Version 8 is version 7 (version 6, the first with Type 1 fonts, fax images
 /// and decrypted streams together, without the preflate part) with the decoded total in the header. Nothing
-/// earlier shipped, so earlier versions are refused. The fallback form is coded with this version's model, so a
-/// version-0 file from a build before version 9 is refused as damaged.
+/// earlier shipped, so earlier versions are refused.
 pub const VERSION: u8 = 9;
 /// Version 9 made with shared rules that are not all at their defaults (`ArchiveRules`): the header carries
 /// the changed values, the profile, between the decoded total and the hash, and the rest is the same. Written
 /// only then, so that an archive made with the defaults is still one every build since version 9 reads.
 pub const VERSION_PROFILE: u8 = 10;
-/// The bytes of the SHA-256 in the header of versions 0, 2 and 9 (in version 10, the rule `hash_bytes`).
+/// The bytes of the SHA-256 in the header of versions 2 and 9 (in version 10, the rule `hash_bytes`).
 const HASH_LEN: usize = 16;
 
 /// A typical PDF fragment both sides feed to the model first, so small files don't pay for a cold start.
@@ -143,7 +142,7 @@ fn plainly(x: &[u8], allowed: bool, r: &ArchiveRules) -> bool {
 }
 
 /// The header: magic, version, the original length, the decoded bytes the parts claim in all (0 for the
-/// stored and fallback forms, which have no such parts), the hash. They are what every version but 10 has,
+/// stored form, which has no such parts), the hash. They are what every version but 10 has,
 /// with the hash 16 bytes long: see `header_with`.
 fn header(version: u8, input: &[u8], claimed: u64) -> Vec<u8> {
     header_with(version, input, claimed, &[], HASH_LEN)
@@ -217,6 +216,7 @@ pub struct PackStats {
     /// Type 1 fonts coded with their encryption removed.
     pub type1: usize,
     pub leptons: usize,
+    /// The archive didn't pass its restore check, so the file is stored as it is.
     pub fallback: bool,
     pub stored: bool,
     /// Restore only: the file is damaged (it can't be restored; nothing wrong is ever returned).
@@ -1985,22 +1985,18 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
         stats.stored = true;
         return (stored(input), stats);
     }
-    let out = if restored {
-        out
-    } else {
-        stats.fallback = true;
-        fallback(input)
-    };
-    // Kept unless larger than the file stored as it is (or not smaller by the rule `min_saving`).
+    stats.fallback = !restored;
+    // Kept unless it doesn't restore, or is larger than the file stored as it is (or not smaller by the rule
+    // `min_saving`).
     let stored = stored(input);
-    if out.len() as u64 + opt.rules.min_saving() > stored.len() as u64 {
+    if !restored || out.len() as u64 + opt.rules.min_saving() > stored.len() as u64 {
         stats.stored = true;
         return (stored, stats);
     }
     (out, stats)
 }
 
-/// Version 2: the file as it is (when nothing makes it smaller).
+/// Version 2: the file as it is (when nothing makes it smaller, or the archive doesn't restore).
 fn stored(input: &[u8]) -> Vec<u8> {
     let mut out = header(2, input, 0);
     out.extend_from_slice(input);
@@ -2012,7 +2008,7 @@ fn stored(input: &[u8]) -> Vec<u8> {
 pub enum UnpackError {
     /// The bytes don't start like a gpress archive.
     NotAnArchive,
-    /// An archive version this build doesn't read (`VERSION`, `VERSION_PROFILE`, 0 and 2 are read).
+    /// An archive version this build doesn't read (`VERSION`, `VERSION_PROFILE` and 2 are read).
     UnknownVersion(u8),
     /// The header declares more than `UnpackOptions::max_len` bytes (nothing was decoded for it).
     TooLong { declared: u64, limit: u64 },
@@ -2076,7 +2072,7 @@ pub fn unpack_with(a: &[u8], opt: &UnpackOptions) -> Result<Vec<u8>, UnpackError
         return Err(NotAnArchive);
     }
     let ver = a[4];
-    if ver != VERSION && ver != VERSION_PROFILE && ver != 0 && ver != 2 {
+    if ver != VERSION && ver != VERSION_PROFILE && ver != 2 {
         return Err(UnknownVersion(ver));
     }
     let (len, i) = read_varint(a, 5).ok_or(Damaged("bad length"))?;
@@ -2119,46 +2115,10 @@ pub fn unpack_with(a: &[u8], opt: &UnpackOptions) -> Result<Vec<u8>, UnpackError
             }
             out
         }
-        0 => fallback_decode(body, len, opt.deadline)?,
         _ => body.to_vec(),
     };
     if out.len() != len || sha256(&out)[..hash_len] != want[..] {
         return Err(Damaged("the restored bytes don't match the checksum"));
-    }
-    Ok(out)
-}
-
-/// Version 0: the whole file as one raw part (always exact).
-fn fallback(input: &[u8]) -> Vec<u8> {
-    // Versions 0 and 2 have no profile: this form is always coded with the default rules.
-    let r = ArchiveRules::default();
-    let mut model = Model::new(table_bits(input.len(), &r), &r);
-    model.set_kind(Kind::Raw, Geom::default(), 0);
-    let mut e = Encoder::new();
-    for &b in input {
-        model.code_byte(&mut e, Some(b));
-    }
-    let mut out = header(0, input, 0);
-    out.extend_from_slice(&e.finish());
-    out
-}
-
-fn fallback_decode(body: &[u8], len: usize, deadline: Deadline) -> Result<Vec<u8>, UnpackError> {
-    let r = ArchiveRules::default();
-    let mut model = Model::new(table_bits(len, &r), &r);
-    model.set_kind(Kind::Raw, Geom::default(), 0);
-    let mut dcd = Decoder::new(body);
-    let mut out = Vec::with_capacity(reserve(len));
-    for i in 0..len {
-        if i & 0xfff == 0 {
-            if dcd.exhausted() {
-                return Err(UnpackError::Damaged("the data ran out"));
-            }
-            if deadline.passed() {
-                return Err(UnpackError::TimedOut);
-            }
-        }
-        out.push(model.code_byte(&mut dcd, None));
     }
     Ok(out)
 }
@@ -2553,11 +2513,8 @@ mod tests {
             deadline: Deadline::after(std::time::Duration::from_secs(600)),
             ..UnpackOptions::default()
         };
-        // The second is the version 0 form, one raw part.
-        for a in [packed, fallback(&pdf)] {
-            assert_eq!(unpack_with(&a, &passed).unwrap_err(), UnpackError::TimedOut);
-            assert_eq!(unpack_with(&a, &ample).unwrap(), pdf);
-        }
+        assert_eq!(unpack_with(&packed, &passed).unwrap_err(), UnpackError::TimedOut);
+        assert_eq!(unpack_with(&packed, &ample).unwrap(), pdf);
     }
 
     /// A build without the existing library meets a part it made: the error says what the file needs instead

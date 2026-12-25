@@ -1177,7 +1177,7 @@ fn the_decoder_refuses_a_declared_length_over_its_limit() {
     // A crafted header declaring 1 GiB over 16 KB of zeros (the review's file grew past 800 MB before failing):
     // refused at once under a limit, before anything is decoded.
     let mut crafted = MAGIC.to_vec();
-    crafted.push(0);
+    crafted.push(gpress::pack::VERSION);
     let mut n: u64 = 1 << 30;
     loop {
         let b = (n & 0x7f) as u8;

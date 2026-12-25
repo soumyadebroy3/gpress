@@ -601,7 +601,8 @@ pub struct Picked {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Compressed {
     pub data: Vec<u8>,
-    /// The archive is the whole input stored as it was: nothing could be made smaller.
+    /// The archive is the whole input stored as it was: nothing could be made smaller, or the archive didn't
+    /// pass its restore check.
     pub stored: bool,
     /// Streams the model saw: decoded, with the existing library's help, or stored as they were.
     pub streams: usize,
