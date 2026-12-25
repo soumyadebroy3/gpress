@@ -261,23 +261,6 @@ pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: i
         .collect()
 }
 
-/// A fast 64-bit hash of bytes (for finding identical inputs; matches are always checked).
-pub fn hash64(d: &[u8]) -> u64 {
-    const M: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut h = (d.len() as u64).wrapping_mul(M) ^ 0x2545_F491_4F6C_DD1D;
-    let (chunks, rest) = d.as_chunks::<8>();
-    for c in chunks {
-        let v = u64::from_le_bytes(*c);
-        h = (h ^ v).wrapping_mul(M).rotate_left(29);
-    }
-    for &b in rest {
-        h = (h ^ b as u64).wrapping_mul(M).rotate_left(29);
-    }
-    h ^= h >> 32;
-    h = h.wrapping_mul(0xD6E8_FEB8_6659_FD93);
-    h ^ (h >> 32)
-}
-
 /// Random pauses in the pool, so that tests see many orders of events (tests only; nothing in a release
 /// build).
 #[cfg(test)]
@@ -648,15 +631,5 @@ pub(crate) mod tests {
                 all_back(&pool);
             }
         }
-    }
-
-    #[test]
-    fn hash_differs_for_small_changes() {
-        let a = vec![0u8; 1000];
-        let mut b = a.clone();
-        b[999] = 1;
-        assert_ne!(hash64(&a), hash64(&b));
-        assert_ne!(hash64(&a[..999]), hash64(&a));
-        assert_eq!(hash64(b"abc"), hash64(b"abc"));
     }
 }

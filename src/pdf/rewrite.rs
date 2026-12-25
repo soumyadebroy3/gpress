@@ -1549,11 +1549,7 @@ fn run_job(job: &Job, opt: &Options, dbg: bool) -> (Option<Reencoded>, Option<Pr
     let t = clock::now();
     let mut content = None;
     let r = job.settings.as_ref().and_then(|o| {
-        let o = Options {
-            flate: flate::Options { pool: opt.flate.pool.clone(), ..o.flate.clone() },
-            palette: o.palette && job.palette,
-            ..o.clone()
-        };
+        let o = Options { palette: o.palette && job.palette, ..o.clone() };
         if job.xmp {
             reencode_xmp(s, &o)
         } else {
@@ -2054,9 +2050,14 @@ struct Proof {
 impl Proof {
     /// Whether output stream `s2`, written for stream `n` (`s1`), is what the job checked: `s1` is the
     /// stream it checked (or one with the same data and filters), and the output has the same data under the same
-    /// filter entries, so it decodes to the content of `s1`.
+    /// filter entries, so it decodes to the content of `s1`. Compared here, not with the planner's `encoded_by`:
+    /// a mistake there must not pass its own check.
     fn holds(&self, n: u32, s1: &Stream, s2: &Stream, objs: &BTreeMap<u32, (u16, Obj)>) -> bool {
-        (self.of == n || matches!(objs.get(&self.of), Some((_, Obj::Stream(s))) if encoded_by(s) == encoded_by(s1)))
+        let same = |s: &Stream| {
+            let entries = [&b"Filter"[..], b"DecodeParms", b"DP"];
+            s.data == s1.data && entries.iter().all(|k| s.dict.get(k) == s1.dict.get(k))
+        };
+        (self.of == n || matches!(objs.get(&self.of), Some((_, Obj::Stream(s))) if same(s)))
             && s2.dict.get(b"Filter") == self.filter.as_ref()
             && s2.dict.get(b"DecodeParms") == self.parms.as_ref()
             && crate::pack::sha256(&s2.data) == self.sha
@@ -3175,19 +3176,38 @@ mod effort_tests {
             |w| flate_stream(b"same bytes", &[(b"Subtype", Obj::Name(b"Image".to_vec())), (b"Width", Obj::Int(w))]);
         let (e, f) = (image(1), image(2));
         assert_eq!(identical_streams(&[(1, &a), (2, &e), (3, &f), (4, &e)]).0, vec![0, 1, 2, 1]);
-        // A stream with a /DP is kept as it is.
-        let g = flate_stream(b"same bytes", &[(b"DP", Obj::Dict(Dict::default()))]);
-        assert_eq!(identical_streams(&[(1, &a), (2, &g), (3, &c)]).0, vec![0, 1, 0]);
+        // Kept as they are: a stream with a /DP, an external file and (by `reencode`) metadata. The same bytes under
+        // other filters are other content.
+        let others = [
+            flate_stream(b"same bytes", &[(b"DP", Obj::Dict(Dict::default()))]),
+            flate_stream(b"same bytes", &[(b"F", Obj::Str(b"file".to_vec()))]),
+            flate_stream(b"same bytes", &[(b"Type", Obj::Name(b"Metadata".to_vec()))]),
+            flate_stream(b"same bytes", &[(b"DecodeParms", Obj::Dict(Dict::default()))]),
+            Stream { dict: Dict::default(), data: a.data.clone() },
+        ];
+        // A job's check of the first stream's new data holds for a stream with the same content, and for no other.
+        let new = Stream { dict: a.dict.clone(), data: b"new data".to_vec() };
+        let filter = a.dict.get(b"Filter").cloned();
+        let proof = Proof { of: 1, sha: crate::pack::sha256(&new.data), filter, parms: None };
+        let objs = BTreeMap::from([(1, (0, Obj::Stream(Box::new(a.clone()))))]);
+        assert!(proof.holds(2, &c, &new, &objs));
+        for other in &others {
+            assert_eq!(identical_streams(&[(1, &a), (2, other), (3, &c)]).0, vec![0, 1, 0], "{other:?}");
+            let same_content = other.dict.has(b"F") || other.dict.has(b"Type");
+            assert_eq!(proof.holds(2, other, &new, &objs), same_content, "{other:?}");
+        }
     }
 
     #[test]
     fn identical_streams_match_the_pairwise_reference() {
         let data = [b"some data, 16 by".to_vec(), b"more data, 16 by".to_vec(), b"other data, 16 b".to_vec()];
-        // The O(n^2) answer: the first equal stream, and the firsts.
+        // The O(n^2) answer: the first stream with the same data and filters, and the firsts.
+        let equal = |a: &Stream, b: &Stream| {
+            a.data == b.data && [&b"Filter"[..], b"DecodeParms"].iter().all(|k| a.dict.get(k) == b.dict.get(k))
+        };
         let reference = |streams: &[(u32, &Stream)]| {
-            let same: Vec<usize> = (0..streams.len())
-                .map(|i| (0..=i).find(|&j| encoded_by(streams[j].1) == encoded_by(streams[i].1)).unwrap())
-                .collect();
+            let same: Vec<usize> =
+                (0..streams.len()).map(|i| (0..=i).find(|&j| equal(streams[j].1, streams[i].1)).unwrap()).collect();
             let unique: Vec<usize> = (0..streams.len()).filter(|&i| same[i] == i).collect();
             (same, unique)
         };
@@ -4058,6 +4078,16 @@ pub(super) mod job_tests {
                 assert!((1..=threads).contains(&most), "{threads} threads, seed {seed}: {most} jobs at once");
             }
         }
+    }
+
+    #[test]
+    fn a_shared_encoding_replaces_both_filter_entries() {
+        let own = dict("<< /Filter [/AHx /Fl] /DecodeParms [null null] /Length1 3 >>");
+        let plain = dict("<< /BBox [0 0 1 1] /Filter /FlateDecode >>");
+        assert_eq!(with_filters_of(&own, &plain), dict("<< /Length1 3 /Filter /FlateDecode >>"));
+        let predicted = dict("<< /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>");
+        let want = dict("<< /Length1 3 /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>");
+        assert_eq!(with_filters_of(&own, &predicted), want);
     }
 
     #[test]

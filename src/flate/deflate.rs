@@ -112,24 +112,11 @@ impl Options {
     /// Whether two settings give the same output (`pool` and `deadline` never change it; the rules count as a
     /// whole, also those the settings do not use).
     pub fn same_output(&self, other: &Options) -> bool {
-        self.fingerprint() == other.fingerprint()
-    }
-
-    /// The settings that decide the output (everything but `pool` and `deadline`; the rules as their hash).
-    fn fingerprint(&self) -> [usize; 11] {
-        [
-            self.iterations,
-            self.exact_rounds,
-            self.max_chain,
-            self.segment,
-            self.split as usize,
-            self.alternatives as usize,
-            self.multi_start_limit,
-            self.nice,
-            self.polish as usize,
-            self.fast as usize,
-            self.rules.hash() as usize,
-        ]
+        let numbers = |o: &Options| {
+            [o.iterations, o.exact_rounds, o.max_chain, o.segment, o.multi_start_limit, o.nice, o.fast as usize]
+        };
+        let switches = |o: &Options| [o.split, o.alternatives, o.polish];
+        numbers(self) == numbers(other) && switches(self) == switches(other) && self.rules == other.rules
     }
 }
 

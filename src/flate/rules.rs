@@ -341,11 +341,6 @@ impl FlateRules {
         self.0[i] as usize
     }
 
-    /// A hash of all the values (see `Options::same_output`).
-    pub(crate) fn hash(&self) -> u64 {
-        crate::par::hash64(self.0.map(u32::to_le_bytes).as_flattened())
-    }
-
     /// Sets a rule. false: no such rule, or a value outside lowest..=highest; nothing is changed then, and
     /// nothing is ever clamped silently.
     pub fn set(&mut self, name: &str, value: u64) -> bool {
@@ -547,12 +542,11 @@ mod tests {
             for inside in [lowest, highest] {
                 assert!(r.set(name, inside) && r.get(name) == Some(inside), "{name} = {inside}");
                 assert_eq!(r == unset, inside == default, "{name} = {inside}");
-                assert_eq!(r.hash() == unset.hash(), inside == default, "{name} = {inside}");
             }
             assert!(by_hand.set(name, default));
         }
         // Every default set by hand is the same as nothing set; a copy keeps its own values.
-        assert!(by_hand == unset && by_hand.hash() == unset.hash());
+        assert!(by_hand == unset);
         assert_eq!(unset.get("hash_bits"), Some(16));
         // No such rule (a name carries no prefix here).
         let mut r = unset.clone();
