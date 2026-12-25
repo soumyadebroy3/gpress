@@ -47,6 +47,18 @@ fn every_rule_has_a_sound_range_and_its_default_is_unset() {
     assert!(ArchiveRules::SHARED < 256 && ArchiveRules::SHARED < ArchiveRules::RULES.len());
 }
 
+/// `one_thread_below` acts only at the default thread count (0): there, on or off, the archive is the one of one
+/// thread.
+#[test]
+fn one_thread_below_never_changes_the_archive() {
+    let one = pack_by(PLAIN_PDF, &ArchiveRules::default(), 40, 1);
+    for v in [0, 1 << 40] {
+        let mut r = ArchiveRules::default();
+        assert!(r.set("one_thread_below", v));
+        assert!(pack_by(PLAIN_PDF, &r, 40, 0) == one, "{v}");
+    }
+}
+
 /// A profile names a rule by its row, so the shared rows are part of the format: a new shared rule goes after
 /// the last one, and none is ever moved or removed.
 #[test]
@@ -110,19 +122,19 @@ fn every_rule_at_its_ends_restores_and_changes_the_archive() {
         workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
     });
     unchanged.sort_unstable();
-    // `deadline_step` never changes the output. The others decide nothing on these files: `decrypt_recheck` and
-    // `decrypt_tie` choose between two packs that are far apart here; no fax stream is left partly undecoded
-    // (`fax_max_leftover`); the font's /Length1 finds its encrypted part at once, and that part decrypts to
-    // plain text (`font_tries`, `font_text_bytes`); the random stream is smaller than the 16 windows
+    // `deadline_step` and `one_thread_below` never change the output. The others decide nothing on these files:
+    // `decrypt_recheck` and `decrypt_tie` choose between two packs that are far apart here; no fax stream is left
+    // partly undecoded (`fax_max_leftover`); the font's /Length1 finds its encrypted part at once, and that part
+    // decrypts to plain text (`font_tries`, `font_text_bytes`); the random stream is smaller than the 16 windows
     // (`plain_windows`); zlib's "filtered" strategy made no stream (`zlib_filtered`). Without Lepton its rules
     // decide nothing; with it, the JPEG of the document is a stream of its own (not behind Flate) and small
     // enough for one partition, and as Lepton takes it, only the random stream is judged for plain coding, which
     // looks random at any distance (`plain_distances`). `each_packing_choice_can_change_the_archive` gives each
-    // of these but `deadline_step` and `decrypt_tie` an input where it does.
+    // of these but `deadline_step`, `one_thread_below` and `decrypt_tie` an input where it does.
     #[rustfmt::skip]
     let mut want = vec![
         "deadline_step", "decrypt_recheck", "decrypt_tie", "fax_max_leftover", "font_text_bytes", "font_tries",
-        "lepton_min_saving", "lepton_partitions", "plain_windows", "zlib_filtered",
+        "lepton_min_saving", "lepton_partitions", "one_thread_below", "plain_windows", "zlib_filtered",
     ];
     if cfg!(feature = "existing") {
         want.push("plain_distances");
@@ -186,8 +198,8 @@ fn encrypted_twice(data: &[u8]) -> Vec<u8> {
 }
 
 /// The rules of the packing side that the mixed document leaves unchanged, each on an input where one value
-/// changes the archive (and both archives restore). `deadline_step` never changes it; `decrypt_tie` decides
-/// only between two packs of exactly the same length, with decryption and without.
+/// changes the archive (and both archives restore). `deadline_step` and `one_thread_below` never change it;
+/// `decrypt_tie` decides only between two packs of exactly the same length, with decryption and without.
 #[cfg(all(feature = "fax", feature = "encryption"))]
 #[test]
 fn each_packing_choice_can_change_the_archive() {

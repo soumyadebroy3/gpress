@@ -623,8 +623,8 @@ pub struct PackOptions {
     /// still finds a little in. A Type 1 font program is never coded plainly: encrypted it looks random, but
     /// opened (see `type1`) it is text and charstrings the model codes to a third or less.
     pub effort: u8,
-    /// Threads for looking at the streams (0: every core the machine offers, at most 8; at most 64). Never
-    /// changes the output.
+    /// Threads for looking at the streams (0: every core the machine offers, at most 8, but one for a file under
+    /// the rule `one_thread_below`; at most 64). Never changes the output.
     pub threads: usize,
     /// Store the encrypted streams of a file the empty password opens decrypted, so the usual plan applies
     /// to them (see `sealed`); they are encrypted again exactly on restore. When the pack isn't clearly
@@ -1913,6 +1913,9 @@ pub fn pack(input: &[u8]) -> (Vec<u8>, PackStats) {
 
 /// `pack` with the encoder's choices set by `opt`; any file it makes restores with `unpack`.
 pub fn pack_with(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
+    // A small file at the default thread count gets the calling thread alone (rule `one_thread_below`).
+    let small = opt.threads == 0 && (input.len() as u64) < opt.rules.one_thread_below();
+    let opt = &PackOptions { threads: if small { 1 } else { opt.threads }, ..opt.clone() };
     let (out, stats) = pack_pass(input, opt);
     // Storing encrypted streams decrypted costs the file key and each stream's settings. The encrypted bytes
     // can't be compressed, so a pack well below their size can only win; otherwise (above 98% of it, the rule

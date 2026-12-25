@@ -45,7 +45,8 @@ pub struct Options {
     /// budget too (16 per byte of the file at effort 0, twice as much every 10 points, at least 4 MiB): a
     /// stream beyond it is kept as it is. Decided from sizes only, never from time, so the output is repeatable.
     pub effort: u8,
-    /// Threads to use (0: every core the machine offers, at most 8; at most 64). Never changes the output.
+    /// Threads to use (0: every core the machine offers, at most 8, but one for a file under the rule
+    /// `one_thread_below` below `FAST_BELOW`; at most 64). Never changes the output.
     pub threads: usize,
     /// Leave files that claim a conformance or carry a signature untouched: PDF/A, PDF/X, signed, certified,
     /// usage rights (the safe default). With `false` every object's value is still kept, but those
@@ -1627,8 +1628,14 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     };
     stats.encryption = crypt.map(|c| c.describe()).unwrap_or_default();
 
-    // One pool of threads for everything this file needs.
-    let workers = par::Pool::new(if opt.threads == 0 { par::default_threads() } else { opt.threads });
+    // One pool of threads for everything this file needs. At the default count a small file on the fast path
+    // gets the calling thread alone: starting threads would cost it more than they save (rule
+    // `one_thread_below`).
+    let workers = par::Pool::new(match opt.threads {
+        0 if opt.effort < FAST_BELOW && input.len() < opt.rewrite_rules.size(R::one_thread_below) => 1,
+        0 => par::default_threads(),
+        n => n,
+    });
     let pool = Some(&*workers);
     let opt = &Options {
         flate: flate::Options { pool: Some(workers.clone()), deadline: opt.deadline, ..opt.flate.clone() },

@@ -12,7 +12,7 @@
 //! most V, which is bytes, with k or m for KiB or MiB, or N% of the input; up to six runs of the engine; the
 //! output line then ends with effort=E target=reached|missed, missed meaning the smallest of the six),
 //! --engine-effort N (for measuring: the engine's own lossless level, 0 to 100, in place of what the effort
-//! means, and nothing lossy unless a flag below asks), --threads N (0: every core the machine offers, at most 8; at most 64), --max-input BYTES,
+//! means, and nothing lossy unless a flag below asks), --threads N (0: every core the machine offers, at most 8, one for a small file; at most 64), --max-input BYTES,
 //! --max-stream BYTES (normal PDF), --max-stream-archive BYTES, --max-decoded BYTES (the archive's decoded-bytes
 //! budget, for pack and unpack), --max-len BYTES (unpack: a file declaring more is refused),
 //! --objects-per-stream N, --time-budget MS (give up after that long), --ignore-conformance,

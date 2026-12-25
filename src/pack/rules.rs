@@ -248,6 +248,10 @@ rules! {
     /// next 4 KiB of a part). Never changes the output. Lowest 1: a look every 4 KiB; highest 2^31 (2 GiB, the
     /// largest part): in effect a look only where a run of coded bytes starts.
     deadline_step = 65536, 1, 1 << 31;
+    /// At the default thread count (`threads` 0) a file shorter than this is packed on the calling thread alone,
+    /// its restore check after the encoder rather than beside it: for so little work, threads cost more than
+    /// they save. 0: never. Never changes the output. Highest 2^40 (1 TiB, more than any input): always.
+    one_thread_below = 64 << 10, 0, 1 << 40;
 }
 
 /// The number of shared rules: rows `0..SHARED` (see the module's text).
