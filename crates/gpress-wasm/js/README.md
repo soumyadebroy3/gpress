@@ -18,7 +18,7 @@ const original = g.expand(archive.data);                            // throws Gp
 ```
 
 In a page, the same calls work on the file a visitor picks. A call blocks its thread until it returns, so a
-page that must stay responsive makes it in a Web Worker (the caller's choice; the module needs none):
+page that must stay responsive makes it in a Web Worker (`gpress/worker`, below, does that for you):
 
 ```ts
 const g = await Gpress.load(fetch("/gpress-web.wasm"));
@@ -32,6 +32,37 @@ g.optimize(bytes, { effort: 60 });                                  // one effor
 g.optimize(bytes, { effort: 100, photoPpi: 200 });                  // effort 100 with photos kept at 200 pixels per inch
 g.optimize(bytes, { effort: 100, rules: { lossy_min_saving: 25 } }); // a tuning value by name: keep a lossy result only when 25% smaller
 ```
+
+## Off the calling thread: `gpress/worker`
+
+`GpressWorker` makes the same calls in a Web Worker (in Node, a `worker_threads` worker), so the page stays
+responsive while a call runs, and a call can be ended:
+
+```ts
+import { GpressWorker } from "gpress/worker";
+const g = await GpressWorker.create(fetch("/gpress-web.wasm"));    // compiles the module once, on this thread
+const stop = new AbortController();                                 // stop.abort() ends the call
+const r = await g.optimize(bytes, { effort: 40 }, { signal: stop.signal, timeoutMs: 60_000 });
+g.close();                                                          // a call still running or waiting rejects
+```
+
+- `optimize`, `optimizeToSize`, `compress` and `expand` take the wrapper's arguments and then `{ signal, timeoutMs }`,
+  and return a promise of the wrapper's result. The engine's errors are the wrapper's `GpressError` and
+  `GpressFeatureError`; any other error comes back as an `Error` with the same name and message.
+- Calls run one at a time, in the order they were made. A call that is ended rejects: with the signal's reason
+  (a `DOMException` named `AbortError` unless `abort()` was given another), with one named `TimeoutError` when its
+  time limit passes, or with an `AbortError` after `close()`. Ending a call ends its worker, since the module
+  cannot be stopped any other way; the next call starts a fresh one. A call still waiting for its turn when its
+  signal aborts rejects when its turn comes.
+- The input is copied to the worker and the caller keeps it; the result's bytes are moved back, not copied.
+- WebAssembly memory never shrinks. After a call that left its instance holding more than `recycleAboveBytes`
+  bytes (an option of `create`: default 16 MiB, `Infinity` turns this off), the worker drops the instance
+  and makes a fresh one from the compiled module for the next call. This is an option of the helper, not an
+  engine rule. On the calling thread, a `Gpress` instance's `memoryBytes` is the memory it holds, and
+  `Gpress.load(module)` with the module from `Gpress.compile` makes a fresh instance without compiling again.
+- In a browser the worker is a module worker, loaded from `worker-thread.js` next to `worker.js`. With module
+  workers and `AbortSignal.throwIfAborted` (for a signal) it needs Chrome 100, Firefox 114 or Safari 15.4. In
+  Node a worker keeps the process running until `close()`.
 
 The options, the effort levels, the outcomes and the error codes are in the project's
 [README](https://github.com/soumyadebroy3/gpress#use-it-from-code) and

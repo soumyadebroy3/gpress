@@ -73,3 +73,10 @@ test("the module loads from an http URL", async () => {
     server.close();
   }
 });
+
+test("fromModule takes a compiled module only, and never compiles bytes", async () => {
+  const g = await Gpress.fromModule(await Gpress.compile(url));
+  g.optimize(pdf, { effort: 0 });
+  await assert.rejects(Gpress.fromModule(wasm), TypeError);
+  await assert.rejects(Gpress.fromModule(new Uint8Array(wasm)), TypeError);
+});
