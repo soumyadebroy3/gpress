@@ -323,7 +323,7 @@ Errors are a plain `Error` enum with a stable numeric code and a message without
 | Code | Meaning | Code | Meaning |
 | ---: | --- | ---: | --- |
 | 1 | input too large | 6 | time budget ran out |
-| 2 | damaged archive | 7 | declared length over the limit |
+| 2 | damaged archive | 7 | declared length over the limit or memory |
 | 3 | unsupported archive version | 8 | needs the existing library |
 | 4 | internal | 9 | declared decoded total over the limit |
 | 5 | invalid options | 10 | needs a part this build leaves out ([building only what a product needs](docs/reference.md#building-only-what-a-product-needs)) |

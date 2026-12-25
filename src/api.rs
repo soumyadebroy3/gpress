@@ -514,7 +514,7 @@ impl std::fmt::Display for Error {
             Error::InvalidOptions(why) => write!(f, "invalid options: {why}"),
             Error::TimeBudget(budget) => write!(f, "the time budget of {} ms ran out", budget.as_millis()),
             Error::DeclaredTooLarge { declared, limit } => {
-                write!(f, "the archive restores to {declared} bytes, more than the limit of {limit}")
+                write!(f, "the archive restores to {declared} bytes, more than the length limit or memory has room for ({limit})")
             }
             Error::NeedsExistingLibrary => write!(
                 f,

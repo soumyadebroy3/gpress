@@ -45,8 +45,8 @@
 //!
 //! Exit status: 0 done; a library error exits with its code (1 input too large, 2 not an archive or damaged,
 //! 3 archive version, 4 internal error (a caught panic: a bug), 5 invalid options, 6 time budget, 7 declared
-//! length over the limit, 8 needs the existing library, 9 decoded bytes over the limit, 10 needs a feature
-//! this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
+//! length over the limit or memory, 8 needs the existing library, 9 decoded bytes over the limit, 10 needs a
+//! feature this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
 
 use gpress::{flate, par};
 use std::ffi::{OsStr, OsString};
@@ -62,9 +62,9 @@ fn die(msg: &str) -> ! {
 }
 
 /// A library error: its message and its stable code as the exit status (1 too large, 2 damaged, 3 version,
-/// 4 internal, 5 options, 6 time budget, 7 declared length, 8 needs the existing library, 9 decoded bytes,
-/// 10 needs a feature). 4 is a caught panic, a bug, and the security suite counts it as one rather than as
-/// a refusal.
+/// 4 internal, 5 options, 6 time budget, 7 declared length (limit or memory), 8 needs the existing library,
+/// 9 decoded bytes, 10 needs a feature). 4 is a caught panic, a bug, and the security suite counts it as one
+/// rather than as a refusal.
 fn fail(e: &gpress::Error) -> ! {
     eprintln!("gpress: {e}");
     std::process::exit(e.code());

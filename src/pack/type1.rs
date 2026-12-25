@@ -494,8 +494,9 @@ pub(super) fn expanded<'a>(prev: &[u8], data: &'a [u8]) -> (Cow<'a, [u8]>, usize
     (Cow::Borrowed(data), 0)
 }
 
-/// Codes a Type 1 font program of `n` bytes (`src` when encoding) and hands it to `keep`: opened when it
-/// closes back to exactly the same bytes, as it is (model set to `plain`) otherwise. Both sides run this; the
+/// Codes a Type 1 font program of `n` bytes (`src` when encoding) and hands it to `keep` (which says whether to
+/// go on, see `Io::bytes_to`): opened when it closes back to exactly the same bytes, as it is (model set to
+/// `plain`) otherwise. Both sides run this; the
 /// encoder hands on `src` itself, which `opened` checked the opened font closes back to.
 pub(super) fn code<C: Coder>(
     io: &mut Io<C>,
@@ -503,7 +504,7 @@ pub(super) fn code<C: Coder>(
     n: usize,
     dict: Option<&Dict>,
     plain: Kind,
-    mut keep: impl FnMut(&[u8]),
+    mut keep: impl FnMut(&[u8]) -> bool,
     stats: &mut PackStats,
 ) {
     let (h1, h2) = hints(dict, n);
@@ -913,7 +914,18 @@ mod tests {
             timed_out: false,
         };
         let (mut out, mut stats) = (Vec::new(), PackStats::default());
-        code(&mut io, None, n, None, Kind::Font, |x| out.extend_from_slice(x), &mut stats);
+        code(
+            &mut io,
+            None,
+            n,
+            None,
+            Kind::Font,
+            |x| {
+                out.extend_from_slice(x);
+                true
+            },
+            &mut stats,
+        );
         (out, io.damaged, io.c.decisions)
     }
 

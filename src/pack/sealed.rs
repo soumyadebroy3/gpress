@@ -321,7 +321,15 @@ mod tests {
     fn pack_parts(d: &[u8], plans: Vec<Plan>) -> Vec<u8> {
         let mut stats = PackStats::default();
         let claimed = plans.iter().map(claim).sum();
-        let (_, enc) = run(Encoder::new(), Some(d), Some(plans), d.len(), &PackOptions::default(), &mut stats, claimed);
+        let (_, enc) = run(
+            Encoder::new(),
+            Restored::Counted(d, 0),
+            Some(plans),
+            d.len(),
+            &PackOptions::default(),
+            &mut stats,
+            claimed,
+        );
         let mut out = header(VERSION, d, claimed);
         out.extend_from_slice(&enc.finish());
         out

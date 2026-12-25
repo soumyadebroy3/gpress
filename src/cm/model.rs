@@ -1500,8 +1500,9 @@ impl Model {
         }
     }
 
-    /// The history's room stays within `n` bytes while it is shorter (an archive's declared bytes): a history of
-    /// 128 MiB takes 128 MiB, not the 256 MiB that doubling gives. Past `n` it grows as a vector does.
+    /// The history's room stays within `n` bytes while it is shorter (what an archive declares): a history of
+    /// 128 MiB takes no more than `n`, not the 256 MiB that doubling gives. Past `n` it grows by an eighth at a
+    /// time (`grown_room`).
     pub fn bound_history(&mut self, n: usize) {
         self.hist_bound = n;
     }
@@ -1516,6 +1517,11 @@ impl Model {
     /// The number of bytes coded so far: the history's length.
     pub fn hist_len(&self) -> usize {
         self.hist.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hist_room(&self) -> usize {
+        self.hist.capacity()
     }
 
     /// `n` bytes of the history from `at`, or None when it doesn't hold them. Every byte coded is added to the
