@@ -505,6 +505,7 @@ fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
         case("predictor_sample_40", 0, 40, MixedRows, &[]),
         case("predictor_sample_60", 0, 60, MixedRows, &[]),
         case("predictor_sample_80", 0, 80, MixedRows, &[]),
+        case("full_rank_sample", 1, 100, MixedRows, &[]),
         case("trial_predictors_from", 0, 5, Averaged, &[]),
         // The layout of the output.
         case("object_streams", 0, 0, Text, &[]),
@@ -733,7 +734,7 @@ fn the_ranking_level_decides_between_predictors_that_are_close() {
 
 #[test]
 fn the_ranking_levels_decide_between_predictors_that_are_close() {
-    // The same at engine level 100, where the candidates are ranked on the whole image with `full_rank_level`, and
+    // The same at engine level 100, where the candidates of this image are ranked whole with `full_rank_level`, and
     // at 20, where they are ranked on a sample with `sampled_rank_level` (0: the strong encoder's quick settings).
     // At 19 too: the bridge gives this image to the strong encoder.
     for (effort, rule) in [(100, "full_rank_level"), (20, "sampled_rank_level"), (19, "sampled_rank_level")] {

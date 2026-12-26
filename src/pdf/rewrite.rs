@@ -1013,7 +1013,7 @@ fn best_of(scores: &[u64]) -> Option<usize> {
 /// The ranking of an image's predictor candidates (see `rank`): the winner (None: no predictor), and whether
 /// the data as stored loses to it by more than the rule `stored_rank_margin`, so that its full encode is not
 /// made. Only the choice is kept: `repredict` makes the winner's bytes again, so that no copy of the image waits
-/// through the encode of the data as stored.
+/// through the encode of the data as stored, unless the two encodes run side by side (see `reencode`).
 struct Ranked {
     winner: Option<images::Choice>,
     stored_loses: bool,
@@ -1028,12 +1028,13 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     let candidates = candidates(rules);
     // The candidates are ranked by their size with a quick encode (see below) plus the size of their stream
     // dictionary (the predictor parameters take room too), and only the best one gets the full encode. Below
-    // effort 100 the data is a sample of rows across the image, so the dictionary counts in proportion. The
-    // first of equal sizes wins. They are ranked side by side when threads are free.
+    // effort 100, and from it on past `full_rank_sample`, the data is a sample of rows across the image, so the
+    // dictionary counts in proportion. The first of equal sizes wins. They are ranked side by side when threads
+    // are free.
     // On the fast path the candidates are ranked with the fast encoder's level of the rule
     // `predictor_rank_level` (the level effort 0 gives images); from `full_from` on, where they are ranked on the
-    // whole image, with the level of `full_rank_level`; else, on a sample, with that of `sampled_rank_level`. Where
-    // the rule is 0, with the quick settings.
+    // whole image up to `full_rank_sample`, with the level of `full_rank_level`; else, on a sample, with that of
+    // `sampled_rank_level`. Where the rule is 0, with the quick settings.
     let full = opt.effort as u64 >= rules.at(R::full_from);
     let level = if opt.flate.fast > 0 {
         rules.at(R::predictor_rank_level) as u8
@@ -1057,7 +1058,7 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     let png = png_parms(&g);
     let (dict_plain, dict_png) = (with(None), with(Some(&png)));
     // A candidate's score: (data for all rows + dictionary) x sampled rows, in whole numbers. Its input (the
-    // sampled rows below effort 100) is dropped once encoded; the winner is filtered again below.
+    // sampled rows, on a sample) is dropped once encoded; the winner is filtered again below.
     let score = |k: usize| -> u64 {
         // Out of time, the candidates left are not ranked (the rewrite is given up).
         if quick.deadline.passed() {
@@ -1073,16 +1074,16 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
         let dict = if candidates[k].is_none() { dict_plain } else { dict_png };
         data_len * nrows as u64 + dict * sampled as u64
     };
-    // The size of a filtered candidate's input (the biggest): up to the rule `rank_together` (8 MiB) the
-    // candidates are ranked side by side, above it one at a time (their segments still run in parallel), so a
-    // big image never has more than two copies alive.
+    // The size of a filtered candidate's input (the biggest; the bands', on a sample): up to the rule
+    // `rank_together` (8 MiB) the candidates are ranked side by side, above it one at a time (their segments
+    // still run in parallel), so beside the image no more than one input over `rank_together` is alive.
     let input_len = rows.as_ref().map_or(px.len() + nrows, |r| r.iter().map(|&(a, b)| (b - a) * (row + 1)).sum());
     let pool = quick.pool.as_deref().filter(|_| input_len <= rules.size(R::rank_together));
     let scores = par::map(pool, candidates.len(), None, score);
     let k = best_of(&scores)?;
     let winner = candidates[k];
-    // From `full_from` on, the data as stored is scored too (the whole image, so `sampled` is every row): the
-    // plain samples' score when it is those, else one more quick encode. It loses when it is not the winner's
+    // From `full_from` on, the data as stored is scored too, on the same rows: the plain samples' score when it
+    // is those, else one more quick encode. It loses when it is not the winner's
     // bytes and its score is more than the margin above the winner's.
     let margin = rules.at(R::stored_rank_margin);
     let stored_loses = full
@@ -1096,7 +1097,20 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
         && {
             let stored = match candidates.iter().position(|c| c.is_none()) {
                 Some(i) if carried.is_none() => scores[i],
-                _ => flate::deflate_zlib(data, &quick).len() as u64 * nrows as u64 + with(carried) * sampled as u64,
+                _ => {
+                    // The stored rows of the same bands, when the stored data is whole rows of one length;
+                    // else all of it, counted for as many rows as were sampled.
+                    let stride = data.len() / nrows;
+                    let (z, of) = match &rows {
+                        Some(r) if stride * nrows == data.len() => {
+                            let part: Vec<u8> =
+                                r.iter().flat_map(|&(a, b)| &data[a * stride..b * stride]).copied().collect();
+                            (flate::deflate_zlib(&part, &quick).len() as u64, nrows as u64)
+                        }
+                        _ => (flate::deflate_zlib(data, &quick).len() as u64, sampled as u64),
+                    };
+                    z * of + with(carried) * sampled as u64
+                }
             };
             stored as u128 * 100 > scores[k] as u128 * (100 + margin as u128)
         };
@@ -1171,9 +1185,10 @@ fn predictor_budget(effort: u8, rules: &RewriteRules) -> usize {
     usize::try_from(rules.cell(R::predictor_sample_0, effort.min(99) as usize / 20)).unwrap_or(usize::MAX)
 }
 
-/// Rows for ranking the predictor candidates of an image below effort 100 (the rule `full_from`): bands of
-/// whole rows spread over the image (see `sample_bands`), at most a budget of bytes that grows with the
-/// effort. None: rank on the whole image (effort 100, or a small image).
+/// Rows for ranking the predictor candidates of an image: bands of whole rows spread over the image (see
+/// `sample_bands`), at most a budget of bytes that grows with the effort, and from effort 100 (the rule
+/// `full_from`) that of `full_rank_sample`. None: rank on the whole image (an image within the budget, or
+/// `full_rank_sample` 0).
 pub(super) fn predictor_sample(
     nrows: usize,
     row: usize,
@@ -1181,7 +1196,11 @@ pub(super) fn predictor_sample(
     rules: &RewriteRules,
 ) -> Option<Vec<(usize, usize)>> {
     if effort as u64 >= rules.at(R::full_from) {
-        return None;
+        // The rule `full_rank_sample`; 0: the whole image.
+        return match rules.size(R::full_rank_sample) {
+            0 => None,
+            budget => sample_bands(nrows, row, budget, rules),
+        };
     }
     sample_bands(nrows, row, predictor_budget(effort, rules), rules)
 }
@@ -2627,9 +2646,18 @@ mod effort_tests {
 
     #[test]
     fn predictor_samples_are_whole_rows_inside_the_image() {
-        let rules = RewriteRules::default();
+        let mut rules = RewriteRules::default();
         assert_eq!(predictor_sample(1000, 300, 100, &rules), None);
         assert_eq!(predictor_sample(100, 300, 0, &rules), None, "small images are ranked whole");
+        // From `full_from` on an image over `full_rank_sample` (4 MiB) is ranked on bands within it; 0: whole.
+        let bands = predictor_sample(4000, 4000, 100, &rules).unwrap();
+        let rows: usize = bands.iter().map(|&(a, b)| b - a).sum();
+        // Within one row a band of the budget, in order inside the image.
+        assert!(rows * 4000 <= 4 << 20 && rows * 4000 > (4 << 20) - 8 * 4000, "{bands:?}");
+        assert!(bands.windows(2).all(|w| w[0].1 <= w[1].0) && bands.iter().all(|&(a, b)| a < b && b <= 4000));
+        assert!(rules.set("full_rank_sample", 0));
+        assert_eq!(predictor_sample(4000, 4000, 100, &rules), None);
+        let rules = RewriteRules::default();
         for (nrows, row, effort) in
             [(3000usize, 1000usize, 0u8), (5000, 4000, 50), (7, 200_000, 10), (1_000_000, 3, 99)]
         {
@@ -3027,7 +3055,7 @@ mod effort_tests {
 
     #[test]
     fn out_of_time_no_predictor_is_ranked() {
-        // The ranking filters and encodes the whole image once for each candidate at effort 100. Once the deadline
+        // The ranking filters and encodes this whole image once for each candidate at effort 100. Once the deadline
         // has passed it does neither, for plain samples and for samples stored with a predictor; the rewrite is
         // given up afterwards. The size to beat is one that a stored stream beats, so None says nothing was ranked.
         let resolve = |_: u32| None;
@@ -3535,9 +3563,26 @@ mod effort_tests {
         // full encode is the winner's.
         let how = rank(&s, &px, None, &opt(0), &resolve).and_then(|r| r.winner).expect("a predictor wins");
         let (d, _) = ranked_winner(&s, &px, s.data.len(), None, &opt(0), &resolve).expect("a predictor");
-        let mut parms = d.get(b"DecodeParms").and_then(Obj::as_dict).expect("parameters").clone();
+        let png = d.get(b"DecodeParms").and_then(Obj::as_dict).expect("parameters").clone();
+        let mut parms = png.clone();
         parms.set(b"EarlyChange", Obj::Int(1));
         assert!(!loses(&images::png_filter(&px, 128, 1, how), Some(&parms), 0));
+        // Stored with another predictor and ranked on bands of 32 of the 128 rows (`full_rank_sample` 4096), the
+        // stored rows of the bands are scored, and the decision is the one made on the whole image.
+        let on = |data: &[u8], margin: u64, sample: u64| {
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("stored_rank_margin", margin) && rules.set("full_rank_sample", sample));
+            let opt = Options { jbig2: false, palette: false, rewrite_rules: Arc::new(rules), ..Options::effort(100) };
+            rank(&s, data, Some(&png), &opt, &resolve).map(|r| (r.winner, r.stored_loses))
+        };
+        for other in
+            [images::Choice::MinSum, images::Choice::Fixed(1), images::Choice::Fixed(2), images::Choice::Fixed(4)]
+        {
+            let data = images::png_filter(&px, 128, 1, other);
+            for margin in [0, 10, 100] {
+                assert_eq!(on(&data, margin, 4096), on(&data, margin, 0), "{other:?}, margin {margin}");
+            }
+        }
     }
 
     #[test]
