@@ -52,12 +52,12 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   search. A stream tried as a table of records (the rule `rewrite_table_predictor_widths`, under the same 48 MiB)
   adds its differences, as many bytes as its content, and their encodes, the ranking's and then the full one.
 - E: one encoder's working set at the effort, about 42 MB at effort 40 (measured).
-- BUDGET, 64 MiB (the rule `rewrite_jobs_decoded_budget`; raised, the bound grows with it): the decoded bytes the
+- BUDGET, 128 MiB (the rule `rewrite_jobs_decoded_budget`; raised, the bound grows with it): the decoded bytes the
   stream jobs running at once hold between them (below). J holds three copies of a job's decoded bytes, and up to
   six for an image whose predictor is chosen again: with the budget, the copies the jobs running at once hold come
   to at most 6 x BUDGET between them, or six of one job heavier than that, which runs alone (Peak(1) counts it),
   however many threads; that is less than (T - 1) x J when the jobs are large. What J holds besides (a 1-bit
-  image's changing elements in a JBIG2 trial, up to 64 MiB twice, whose job weighs its stored bytes; the
+  image's changing elements in a JBIG2 trial, up to 64 MiB twice, which its job's weight does not count; the
   self-check's copies) is not under the budget.
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
   candidates are ranked side by side only up to this size, and one after another above it; so are its two full
@@ -93,8 +93,9 @@ at least 1. HEAP is the 64 MiB of address space glibc maps for each helper threa
 THREAD is the rule `rewrite_thread_memory`, 64 MiB, for E, 2 x RANK_TOGETHER and a stack; three copies of the
 jobs' bytes, and the output and its check. What is mapped is VmSize when the threads start, after the file is
 read. The limit and VmSize come from /proc/self/limits and /proc/self/status, read with the standard library;
-without them, or without a limit, the count stays as asked. With the defaults and a small file that is 2 threads
-under 512 MB, 6 under 1 GB and 8 from about 1.2 GB. Only the speed changes, never the output;
+without them, or without a limit, the count stays as asked. With the defaults and a small file that is 1 thread
+under 512 MB, 4 under 1 GB and 8 from about 1.4 GB; with the budget at 64 MiB, 2, 6 and about 1.2 GB, so a host
+under a tight limit can set it to 64 MiB to fit more threads. Only the speed changes, never the output;
 `Optimized::fewer_threads` says how many ran, and the CLI says it in a line on stderr. It counts three copies: a
 run of images whose predictor is chosen again can hold up to six, a 1-bit image tried as JBIG2 holds its changing
 elements beside its weight, the buffers of earlier filters can have up to twice their length reserved while they
@@ -103,6 +104,20 @@ A second rewrite in one process (`optimize_to_size`, the lossy step's retry at a
 the library again) counts the helper threads' heaps again, although glibc keeps those of the first and gives them
 to the new threads, so it can run on fewer threads than fit: slower, with the same output.
 (`src/par.rs` `with_room`; the test `the_threads_that_fit_an_address_space_limit`.)
+
+Measured at the default effort (40) and budget, with glibc's mmap threshold held at 640 KiB and its trim threshold
+at 1 MiB, one run each, the peak RSS at 1, 4 and 8 threads in MiB: 16 RGB images of 60 MiB 80, 181, 183; 16 1-bit
+images of 55 MiB 74, 171, 172; 16 page contents of 60 MiB 81, 184, 184; 8 gray images of 47 MiB 66, 148, 154; 16
+streams of ASCIIHex text in Flate, up to 60 MiB of text each, 97, 127, 127; 40 Flate streams of up to 20 MiB of
+zeros 39, 140, 227, and 150 of up to 33 MiB 59, 196, 250; of the corpus, GeoTopo.pdf 64, 172, 272, 2400dpi.pdf 40,
+105, 155 and multipage.pdf 32, 91, 134. A run's jobs start together, so their peaks fall together: with the same
+settings and no budget, the 150 streams of zeros took about the same at 4 threads (200 MiB, two runs) and more at 8
+(367 to 380); with glibc's own settings, as a program using the library runs, they take more with the budget than
+without at 4 threads (314 to 347 MiB against 265 to 270, three runs each) and about the same at 8 (490 to 546
+against 494 to 502); with the budget at 64 MiB their jobs run one at a time and take 131 to 135 MiB at 4 and 8
+threads with the settings above. Under an address-space limit of 512 MB with 8 threads asked and glibc's own
+settings, each file of images or contents and each of the three of the corpus ran on 1 thread and was written;
+without the budget and the fitting each aborted.
 
 The self-check runs on the same threads once the stream jobs are done, and their data and the
 rankings are gone by then. On the pool each decoded copy is at most 16 MiB (`CHECK_ON_POOL`); a stream that

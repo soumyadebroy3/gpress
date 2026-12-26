@@ -525,9 +525,9 @@ fn lzw_zeros(n: usize) -> Vec<u8> {
 
 /// Eight streams of 20 MiB each at eight threads under an address-space limit of 500,000 KiB: fewer threads run, the
 /// CLI says so, and the output is the same as at one thread without a limit (at eight threads the decoded copies and
-/// glibc's heaps took more than the limit, and the process aborted). With glibc on a 64-bit machine that is 2: each
-/// thread counts 64 MiB and, but the calling one, a heap of 64 MiB, on top of three copies of the 64 MiB budget, so 3
-/// would need more than 500 MiB.
+/// glibc's heaps took more than the limit, and the process aborted). With glibc on a 64-bit machine each thread counts
+/// 64 MiB and, but the calling one, a heap of 64 MiB, on top of three copies of the jobs' budget: at its default,
+/// 128 MiB, 2 threads would need more than 500 MiB, so 1 runs; with the budget at 64 MiB, 2 run, and 3 would need more.
 #[cfg(target_os = "linux")]
 #[test]
 fn threads_that_do_not_fit_an_address_space_limit_do_not_run() {
@@ -540,23 +540,31 @@ fn threads_that_do_not_fit_an_address_space_limit_do_not_run() {
         })
         .collect();
     std::fs::write(dir.join("big.pdf"), page_pdf(&streams)).unwrap();
-    let run = |limit_kib: &str, threads: &str, out: &str| {
+    let run = |limit_kib: &str, threads: &str, out: &str, rules: &[&str]| {
         Command::new("bash")
             .current_dir(&dir)
             .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
             .args(["optimize", "big.pdf", out, "--threads", threads])
+            .args(rules)
             .output()
             .unwrap()
     };
-    let r = run("500000", "8", "limited.pdf");
-    let said = String::from_utf8_lossy(&r.stderr);
-    assert!(r.status.success() && said.contains("fewer than asked"), "{:?} {said}", r.status);
-    if cfg!(all(target_env = "gnu", target_pointer_width = "64")) {
-        assert!(said.contains("ran on 2 threads"), "{said}");
+    for (out, rules, ran) in [
+        ("limited.pdf", &[][..], "ran on 1 thread,"),
+        ("limited64.pdf", &["--rule", "rewrite_jobs_decoded_budget=67108864"][..], "ran on 2 threads"),
+    ] {
+        let r = run("500000", "8", out, rules);
+        let said = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success() && said.contains("fewer than asked"), "{:?} {said}", r.status);
+        if cfg!(all(target_env = "gnu", target_pointer_width = "64")) {
+            assert!(said.contains(ran), "{said}");
+        }
     }
-    let r = run("unlimited", "1", "one.pdf");
+    let r = run("unlimited", "1", "one.pdf", &[]);
     assert!(r.status.success() && !String::from_utf8_lossy(&r.stderr).contains("fewer than asked"));
-    assert!(std::fs::read(dir.join("limited.pdf")).unwrap() == std::fs::read(dir.join("one.pdf")).unwrap());
+    let one = std::fs::read(dir.join("one.pdf")).unwrap();
+    assert!(std::fs::read(dir.join("limited.pdf")).unwrap() == one);
+    assert!(std::fs::read(dir.join("limited64.pdf")).unwrap() == one);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
