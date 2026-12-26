@@ -34,10 +34,11 @@ env:
   RUST: 1.101.0
 
 # Nothing here publishes a release or a package: the last job makes a DRAFT release with the files attached, and
-# the owner publishes it by hand. One thing is public before that, when a tag's push started the run: the
-# provenance statement that job signs (the files' names and checksums, the tag and its commit), see there. This
-# is also the only place gpress is built and tested off x86-64 Linux, each target on a runner of its own kind, so
-# a target whose tests fail stops the release.
+# the owner publishes it by hand. Before that, anyone signed in to GitHub can download the files from the run's
+# artifacts (kept 90 days) and read their names and checksums in its logs; and when a tag's push started the run,
+# the provenance statement that job signs (the files' names and checksums, the tag and its commit) is public, see
+# there. This is also the only place gpress is built and tested off x86-64 Linux, each target on a runner of its
+# own kind, so a target whose tests fail stops the release.
 jobs:
   build:
     name: Build and test (${{ matrix.target }})
@@ -223,9 +224,11 @@ jobs:
 
   # The release's files in one folder, with their checksums. A job's artifact may hold the files that job is there
   # to build and no others: a file too many, one missing or one in another job's artifact stops the run here. So
-  # the job that lists the crates and the one that packs the npm package, which run tools the builds of the tool
-  # do not (cargo-cyclonedx; wasm-opt and npm's development tools), cannot put a file in the place of one they
-  # did not build. This job has none of the next one's rights, so a pull request's trial runs it as well.
+  # a file that the job listing the crates or the one packing the npm package (which run tools the builds of the
+  # tool do not: cargo-cyclonedx; wasm-opt and npm's development tools) puts into its own artifact cannot take the
+  # place of one they did not build. It is no defence against a hostile tool there: any job of the run can
+  # replace another job's artifact by its name. This job has none of the next one's rights, so a pull request's
+  # trial runs it as well.
   files:
     name: The release's files and their checksums
     needs: [build, npm, sbom]

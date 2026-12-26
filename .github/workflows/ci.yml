@@ -228,7 +228,7 @@ jobs:
       # Each target starts from the test files and not from nothing: tests/data is read, its folders too. What
       # the run finds is written into the folder named first, fuzz/corpus, which is not kept. Reading the seeds
       # counts in the 120 s: for inflate, which packs every stream that decodes and unpacks it again, twice, it
-      # takes between a fifth and two fifths of them on a GitHub runner.
+      # has taken 28 to 53 s of them on a GitHub runner.
       - env:
           FUZZ_TARGET: ${{ matrix.target }}
           DICTIONARY: ${{ matrix.dictionary }}
