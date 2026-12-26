@@ -66,13 +66,13 @@ went from 199.1 to 171.0 MiB and the sum from 8,523 to 7,881 MiB (-7.5%), in abo
 cuts of the sum; 128 KiB is not used because it maps and unmaps each buffer of 128 to 512 KiB taken again and again
 (packing `bench/security.py`'s unlinked_saves.pdf took two to three times the CPU of no pin on an idle machine, at
 512 KiB the same). At one thread the pin costs up to about 3% more CPU (in four runs on a shared machine, +1.3% and
-+2.0% at effort 0, +2.8% and -1.0% at effort 20), and the system time rises in every run, by 0.4 to 2.3 s over the
-corpus: a buffer over 512 KiB is mapped afresh each time it is taken, and its pages faulted in. A host that prefers
-the CPU sets `MALLOC_MMAP_THRESHOLD_` itself, which turns the pin off; a program using the library gets the pin's
-effect with `MALLOC_MMAP_THRESHOLD_=524288`. Measured in October, before the pin: the case that holds the most per
-job of those measured, a file of eight RGB images of 8.3 MB of samples each (44.9 MB) at effort 40, took 193 MiB with
-1 thread, 335 to 352 MiB with 2, 566 to 569 with 4 and 953 with 8: up to about 10% over the formula with 2 threads,
-under it with 4 and 8. On the 120-file sample it holds by a wide margin.
++2.0% at effort 0, +2.8% and -1.0% at effort 20), and the system time rises in every run, by 0.1 to 2.3 s for each
+pass over the corpus: a buffer over 512 KiB is mapped afresh each time it is taken, and its pages faulted in. A host
+that prefers the CPU sets `MALLOC_MMAP_THRESHOLD_` itself, which turns the pin off; a program using the library gets
+the pin's effect with `MALLOC_MMAP_THRESHOLD_=524288`. Measured in October, before the pin: the case that holds the
+most per job of those measured, a file of eight RGB images of 8.3 MB of samples each (44.9 MB) at effort 40, took 193
+MiB with 1 thread, 335 to 352 MiB with 2, 566 to 569 with 4 and 953 with 8: up to about 10% over the formula with 2
+threads, under it with 4 and 8. On the 120-file sample it holds by a wide margin.
 
 No more stream jobs run at once than there are threads. The stream map takes every free thread when it
 starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no stream job is left

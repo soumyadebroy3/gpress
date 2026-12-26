@@ -471,9 +471,9 @@ fn standard_output_takes_the_file_alone() {
 
 /// On Linux with glibc the tool holds the allocator's mmap threshold at 512 KiB (`pin_mmap_threshold`): a buffer of
 /// more freed goes back to the system, so the heap the allocator keeps (`[heap]`), which holds the smaller blocks,
-/// stays under 2 MiB while 4 MB of text is encoded. A threshold the host set (`MALLOC_MMAP_THRESHOLD_`) is kept: at
-/// 32 MiB, glibc's highest, the large buffers come from that heap too, which then holds several times as much when the
-/// work is done (as it does with the threshold left to move).
+/// stays under 2 MiB while 4 MB of text is encoded. A threshold the host set (`MALLOC_MMAP_THRESHOLD_`, or in
+/// `GLIBC_TUNABLES`) is kept: at 32 MiB, glibc's highest, the large buffers come from that heap too, which then holds
+/// several times as much when the work is done (as it does with the threshold left to move).
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
 fn large_buffers_go_back_to_the_system() {
