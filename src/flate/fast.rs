@@ -62,8 +62,10 @@ use super::huffman::lengths_into;
 use super::lz::{Hist, Sym};
 use super::rules::{rule, FlateRules};
 use super::tables::*;
+use super::{filled, room, run_room};
 use crate::clock::Deadline;
 use crate::par::{self, Pool};
+use std::collections::TryReserveError;
 
 /// The strongest level.
 pub const LEVELS: u8 = 12;
@@ -209,25 +211,33 @@ impl Level {
 /// Raw Deflate data for `data` at fast level 1 to `LEVELS` (others are clamped to that range) under the rules
 /// `r`. Segments run on `pool`; once `deadline` has passed, the segments still to do are written stored (the
 /// caller drops such an output). The output never depends on the number of threads.
-pub fn deflate(data: &[u8], level: u8, pool: Option<&Pool>, deadline: Deadline, r: &FlateRules) -> Vec<u8> {
+pub fn deflate(
+    data: &[u8],
+    level: u8,
+    pool: Option<&Pool>,
+    deadline: Deadline,
+    r: &FlateRules,
+) -> Result<Vec<u8>, TryReserveError> {
     let lv = Level::of(level, r);
     if data.is_empty() {
         let mut w = BitWriter::new();
+        w.room(10)?;
         write_fixed(&mut w, &[], true);
-        return w.finish();
+        w.align_room()?;
+        return Ok(w.finish());
     }
     let n = data.len().div_ceil(lv.segment);
     if n == 1 {
-        let mut pieces = segment(data, 0, &lv, deadline);
+        let mut pieces = segment(data, 0, &lv, deadline)?;
         // Usual case: the segment's bits are the whole stream.
         if let [Piece::Bits(..)] = pieces[..] {
             if let Some(Piece::Bits(bytes, ..)) = pieces.pop() {
-                return bytes;
+                return Ok(bytes);
             }
         }
         let mut s = Stream { w: BitWriter::with_capacity(data.len() / 3 + 64), pending: None };
         for p in pieces {
-            s.add(data, p);
+            s.add(data, p)?;
         }
         return s.finish(data);
     }
@@ -237,8 +247,8 @@ pub fn deflate(data: &[u8], level: u8, pool: Option<&Pool>, deadline: Deadline, 
         let m = lv.group.min(n - k);
         let outs = par::map(pool, m, None, |i| segment(data, k + i, &lv, deadline));
         for pieces in outs {
-            for p in pieces {
-                s.add(data, p);
+            for p in pieces? {
+                s.add(data, p)?;
             }
         }
         k += m;
@@ -270,38 +280,64 @@ impl Out {
         Out { pieces: Vec::new(), w: BitWriter::with_capacity(cap), before: 0, tie }
     }
 
-    fn close(&mut self) {
+    fn close(&mut self) -> Result<(), TryReserveError> {
         let n = self.w.bit_len();
         if n > 0 {
+            self.w.align_room()?;
             let w = std::mem::take(&mut self.w);
             self.before += n;
             let reach = w.reach;
             self.pieces.push(Piece::Bits(w.finish(), n, reach));
         }
+        Ok(())
     }
 
     /// Writes the block of `syms` (counted in `h`, end-of-block included; `code` is their `dynamic_code`) for
     /// input `a..b` as the smallest of dynamic, fixed and stored (see `block::smallest`).
-    fn block(&mut self, syms: &[Sym], h: &Hist, code: &DynCode, a: usize, b: usize, last: bool) {
+    fn block(
+        &mut self,
+        syms: &[Sym],
+        h: &Hist,
+        code: &DynCode,
+        a: usize,
+        b: usize,
+        last: bool,
+    ) -> Result<(), TryReserveError> {
         let dyn_bits = 3 + code.bits;
         let fix_bits = 3 + fixed_bits(h);
         let here = self.before + self.w.bit_len();
         let st_bits = stored_bits(b - a, here);
+        // Room for a coded block's exact bits first: writing it never grows the output.
         match smallest(st_bits, fix_bits, dyn_bits, self.tie) {
             BlockType::Stored => {
                 // The final pass writes it, as the last block of the stream when nothing follows.
-                self.close();
+                self.close()?;
                 self.before = here + st_bits;
                 self.pieces.push(Piece::Stored(a, b));
             }
-            BlockType::Fixed => write_fixed(&mut self.w, syms, last),
-            BlockType::Dynamic => write_dynamic(&mut self.w, syms, code, last),
+            BlockType::Fixed => {
+                self.w.room(fix_bits)?;
+                #[cfg(test)]
+                let cap = self.w.out.capacity();
+                write_fixed(&mut self.w, syms, last);
+                #[cfg(test)]
+                assert_eq!(self.w.out.capacity(), cap, "a fixed block grew the output");
+            }
+            BlockType::Dynamic => {
+                self.w.room(dyn_bits)?;
+                #[cfg(test)]
+                let cap = self.w.out.capacity();
+                write_dynamic(&mut self.w, syms, code, last);
+                #[cfg(test)]
+                assert_eq!(self.w.out.capacity(), cap, "a dynamic block grew the output");
+            }
         }
+        Ok(())
     }
 
-    fn finish(mut self) -> Vec<Piece> {
-        self.close();
-        self.pieces
+    fn finish(mut self) -> Result<Vec<Piece>, TryReserveError> {
+        self.close()?;
+        Ok(self.pieces)
     }
 }
 
@@ -315,34 +351,42 @@ struct Stream {
 }
 
 impl Stream {
-    fn add(&mut self, data: &[u8], p: Piece) {
+    fn add(&mut self, data: &[u8], p: Piece) -> Result<(), TryReserveError> {
         match p {
             Piece::Stored(a, b) => match self.pending {
                 Some((pa, pb)) if pb == a => self.pending = Some((pa, b)),
                 _ => {
-                    self.flush(data, false);
+                    self.flush(data, false)?;
                     self.pending = Some((a, b));
                 }
             },
             Piece::Bits(bytes, n, reach) => {
-                self.flush(data, false);
+                self.flush(data, false)?;
                 let at = self.w.bit_len();
+                self.w.room(n)?;
+                #[cfg(test)]
+                let cap = self.w.out.capacity();
                 splice(&mut self.w, &bytes, n);
+                #[cfg(test)]
+                assert_eq!(self.w.out.capacity(), cap, "a splice grew the output");
                 self.w.reach = self.w.reach.max(at + reach);
             }
         }
+        Ok(())
     }
 
-    fn flush(&mut self, data: &[u8], last: bool) {
+    fn flush(&mut self, data: &[u8], last: bool) -> Result<(), TryReserveError> {
         if let Some((a, b)) = self.pending.take() {
-            write_stored(&mut self.w, &data[a..b], last);
+            write_stored(&mut self.w, &data[a..b], last)?;
         }
+        Ok(())
     }
 
-    fn finish(mut self, data: &[u8]) -> Vec<u8> {
+    fn finish(mut self, data: &[u8]) -> Result<Vec<u8>, TryReserveError> {
         // A stored piece left at the end is the last block; otherwise the last segment's bits end with one.
-        self.flush(data, true);
-        self.w.finish()
+        self.flush(data, true)?;
+        self.w.align_room()?;
+        Ok(self.w.finish())
     }
 }
 
@@ -494,25 +538,33 @@ struct Seg<'a> {
 }
 
 impl Seg<'_> {
-    fn block(&mut self, syms: &[Sym], h: &Hist, code: &DynCode, a: usize, b: usize, last: bool) {
-        self.out.block(syms, h, code, self.base + a, self.base + b, last);
+    fn block(
+        &mut self,
+        syms: &[Sym],
+        h: &Hist,
+        code: &DynCode,
+        a: usize,
+        b: usize,
+        last: bool,
+    ) -> Result<(), TryReserveError> {
+        self.out.block(syms, h, code, self.base + a, self.base + b, last)
     }
 }
 
 /// The pieces of segment `k`.
-fn segment(data: &[u8], k: usize, lv: &Level, deadline: Deadline) -> Vec<Piece> {
+fn segment(data: &[u8], k: usize, lv: &Level, deadline: Deadline) -> Result<Vec<Piece>, TryReserveError> {
     let a = k * lv.segment;
     let b = (a + lv.segment).min(data.len());
     // Out of time: stored (the caller drops the output).
     if deadline.passed() {
-        return vec![Piece::Stored(a, b)];
+        return Ok(vec![Piece::Stored(a, b)]);
     }
     let base = a.saturating_sub(lv.dict);
     let out = Out::new((b - a) / 3, lv.tie);
     let mut seg = Seg { buf: &data[base..b], base, start: a - base, last: b == data.len(), out };
     match lv.mode {
-        Mode::Optimal => optimal(&mut seg, lv),
-        _ => hashed(&mut seg, lv),
+        Mode::Optimal => optimal(&mut seg, lv)?,
+        _ => hashed(&mut seg, lv)?,
     }
     seg.out.finish()
 }
@@ -607,21 +659,21 @@ struct Chains {
 }
 
 impl Chains {
-    fn new(len: usize, lv: &Level) -> Chains {
+    fn new(len: usize, lv: &Level) -> Result<Chains, TryReserveError> {
         let short = lv.short;
         let b4 = table_bits(len, lv.hash4_bits);
         let b3 = if short { table_bits(len, lv.hash3_bits) } else { 1 };
         let w = window_slots(len);
-        Chains {
+        Ok(Chains {
             base: Base::default(),
-            head4: vec![0; 1 << b4],
+            head4: filled(1 << b4, 0)?,
             shift4: 32 - b4,
-            head3: vec![0; 1 << b3],
+            head3: filled(1 << b3, 0)?,
             shift3: 32 - b3,
-            prev: vec![0; w],
+            prev: filled(w, 0)?,
             wmask: w - 1,
             short,
-        }
+        })
     }
 
     /// Adds position `p` (`p + 4 <= buf.len()`).
@@ -724,19 +776,21 @@ struct Blocks<'a> {
 }
 
 impl<'a> Blocks<'a> {
-    fn new(start: usize, cap: usize, lv: &'a Level) -> Blocks<'a> {
-        Blocks {
+    fn new(start: usize, cap: usize, lv: &'a Level) -> Result<Blocks<'a>, TryReserveError> {
+        let mut syms = Vec::new();
+        room(&mut syms, cap, true)?;
+        Ok(Blocks {
             lv,
             batch: lv.batch,
             max_block: lv.max_block,
-            syms: Vec::with_capacity(cap),
+            syms,
             seen: Hist::empty(),
             now: zero_hist(),
             split: Split::new(),
             start,
             mark: start,
             mark_sym: 0,
-        }
+        })
     }
 
     #[inline(always)]
@@ -756,17 +810,18 @@ impl<'a> Blocks<'a> {
     /// After each step, with the position reached: ends the block when it is long enough, or when the
     /// latest batch of symbols differs from the block so far.
     #[inline(always)]
-    fn step(&mut self, p: usize, seg: &mut Seg) {
+    fn step(&mut self, p: usize, seg: &mut Seg) -> Result<(), TryReserveError> {
         if self.split.n_now >= self.batch || p - self.start >= self.max_block {
-            self.check(p, seg);
+            self.check(p, seg)?;
         }
+        Ok(())
     }
 
-    fn check(&mut self, p: usize, seg: &mut Seg) {
+    fn check(&mut self, p: usize, seg: &mut Seg) -> Result<(), TryReserveError> {
         // (Never at the end of the segment, which would leave an empty last block.)
         if p - self.start >= self.max_block && p < seg.buf.len() {
             take_into(&mut self.seen, &mut self.now);
-            seg.block(&self.syms, &self.seen, &dynamic_code(&self.seen), self.start, p, false);
+            seg.block(&self.syms, &self.seen, &dynamic_code(&self.seen), self.start, p, false)?;
             self.syms.clear();
             self.seen = Hist::empty();
             self.split = Split::new();
@@ -777,7 +832,7 @@ impl<'a> Blocks<'a> {
         {
             // The block ends where the batch began; the batch starts the next one.
             let code = dynamic_code(&self.seen);
-            seg.block(&self.syms[..self.mark_sym], &self.seen, &code, self.start, self.mark, false);
+            seg.block(&self.syms[..self.mark_sym], &self.seen, &code, self.start, self.mark, false)?;
             self.syms.drain(..self.mark_sym);
             self.seen = std::mem::replace(&mut self.now, zero_hist());
             self.seen.ll[END_OF_BLOCK] = 1;
@@ -789,28 +844,30 @@ impl<'a> Blocks<'a> {
         }
         self.mark = p;
         self.mark_sym = self.syms.len();
+        Ok(())
     }
 
-    fn finish(mut self, seg: &mut Seg) {
+    fn finish(mut self, seg: &mut Seg) -> Result<(), TryReserveError> {
         let end = seg.buf.len();
         if self.start < end || seg.last {
             take_into(&mut self.seen, &mut self.now);
-            seg.block(&self.syms, &self.seen, &dynamic_code(&self.seen), self.start, end, seg.last);
+            seg.block(&self.syms, &self.seen, &dynamic_code(&self.seen), self.start, end, seg.last)?;
         }
+        Ok(())
     }
 }
 
 /// Levels 1 to 7: greedy or lazy matching over hash chains.
-fn hashed(seg: &mut Seg, lv: &Level) {
+fn hashed(seg: &mut Seg, lv: &Level) -> Result<(), TryReserveError> {
     let buf = seg.buf;
     let end = buf.len();
     // Positions below `stop` have four bytes to hash.
     let stop = end.saturating_sub(3);
-    let mut mf = Chains::new(end, lv);
+    let mut mf = Chains::new(end, lv)?;
     for q in 0..seg.start.min(stop) {
         mf.insert(buf, q);
     }
-    let mut bk = Blocks::new(seg.start, (end - seg.start).min(lv.max_block) + 2 * MAX_MATCH, lv);
+    let mut bk = Blocks::new(seg.start, (end - seg.start).min(lv.max_block) + 2 * MAX_MATCH, lv)?;
     let lazy = lv.mode != Mode::Greedy;
     let two = lv.mode == Mode::Lazy2;
     let (per_byte, per_halving) = (lv.gain_per_byte, lv.gain_per_halving);
@@ -820,14 +877,14 @@ fn hashed(seg: &mut Seg, lv: &Level) {
         if p >= stop {
             bk.lit(buf[p]);
             p += 1;
-            bk.step(p, seg);
+            bk.step(p, seg)?;
             continue;
         }
         let (mut len, mut dist) = mf.find(buf, p, (end - p).min(MAX_MATCH), lv.nice, lv.depth, 2);
         if len < MIN_MATCH {
             bk.lit(buf[p]);
             p += 1;
-            bk.step(p, seg);
+            bk.step(p, seg)?;
             continue;
         }
         // Positions below `ins` are in the chains.
@@ -839,7 +896,7 @@ fn hashed(seg: &mut Seg, lv: &Level) {
                 if gain(l1, d1, len, dist, per_byte, per_halving) > lazy_gain {
                     bk.lit(buf[p]);
                     p += 1;
-                    bk.step(p, seg);
+                    bk.step(p, seg)?;
                     (len, dist) = (l1, d1);
                     continue;
                 }
@@ -850,7 +907,7 @@ fn hashed(seg: &mut Seg, lv: &Level) {
                         bk.lit(buf[p]);
                         bk.lit(buf[p + 1]);
                         p += 2;
-                        bk.step(p, seg);
+                        bk.step(p, seg)?;
                         (len, dist) = (l2, d2);
                         continue;
                     }
@@ -863,9 +920,9 @@ fn hashed(seg: &mut Seg, lv: &Level) {
             mf.insert(buf, q);
         }
         p += len;
-        bk.step(p, seg);
+        bk.step(p, seg)?;
     }
-    bk.finish(seg);
+    bk.finish(seg)
 }
 
 // ---------------------------------------------------------------- binary trees (levels 8 to 12)
@@ -884,20 +941,20 @@ struct Tree {
 }
 
 impl Tree {
-    fn new(len: usize, lv: &Level) -> Tree {
+    fn new(len: usize, lv: &Level) -> Result<Tree, TryReserveError> {
         let b4 = table_bits(len, lv.hash4_bits);
         let b3 = table_bits(len, lv.hash3_bits);
         let w = window_slots(len);
-        Tree {
+        Ok(Tree {
             base: Base::default(),
-            head4: vec![0; 1 << b4],
+            head4: filled(1 << b4, 0)?,
             shift4: 32 - b4,
-            head3: vec![0; 1 << b3],
+            head3: filled(1 << b3, 0)?,
             shift3: 32 - b3,
-            son: vec![0; 2 * w],
+            son: filled(2 * w, 0)?,
             wmask: w - 1,
             max_cands: lv.max_cands,
-        }
+        })
     }
 
     /// Adds position `p` to its tree. With `RECORD`, appends to `out` the matches found, longer and
@@ -1053,12 +1110,14 @@ fn parse(
     c: &Costs,
     nice: usize,
     o: &mut Parse,
-) -> Hist {
+) -> Result<Hist, TryReserveError> {
     const COST: u64 = u64::MAX << 32;
     let text = &buf[a..b];
     let n = text.len();
     // From the end on, nothing is left to pay. (After it `MAX_MATCH` steps, never read, so that every position has as
     // many ahead.)
+    let more = (n + 1 + MAX_MATCH).saturating_sub(o.steps.len());
+    room(&mut o.steps, more, false)?;
     o.steps.resize(n + 1 + MAX_MATCH, 0);
     o.steps[n] = 0;
     let mut cands = cands;
@@ -1105,18 +1164,22 @@ fn parse(
     let mut h = Hist::empty();
     let mut i = 0;
     while i < n {
-        let (l, d) = (o.steps[i] as u32 as usize >> 16, o.steps[i] as u16 as usize);
-        if d == 0 {
-            let x = text[i];
-            o.syms.push(Sym::lit(x));
-            h.ll[x as usize] += 1;
-        } else {
-            o.syms.push(Sym::mat(l, d));
-            count_match(&mut h, l, d);
+        // A symbol covers a position or more: a run of as many positions as `o.syms` has room for pushes no more.
+        let stop = n.min(i + run_room(&mut o.syms)?);
+        while i < stop {
+            let (l, d) = (o.steps[i] as u32 as usize >> 16, o.steps[i] as u16 as usize);
+            if d == 0 {
+                let x = text[i];
+                o.syms.push(Sym::lit(x));
+                h.ll[x as usize] += 1;
+            } else {
+                o.syms.push(Sym::mat(l, d));
+                count_match(&mut h, l, d);
+            }
+            i += l;
         }
-        i += l;
     }
-    h
+    Ok(h)
 }
 
 /// Parses `buf[a..b]` (passes as the level says) and writes it.
@@ -1131,7 +1194,7 @@ fn optimal_block(
     greedy: &Hist,
     lv: &Level,
     last: bool,
-) {
+) -> Result<(), TryReserveError> {
     let buf = seg.buf;
     let (nice, passes) = (lv.nice, lv.passes);
     // The first costs: the greedy pass's counts, with those of the previous block's path when there is one
@@ -1140,11 +1203,11 @@ fn optimal_block(
         Some(p) => Costs::of(&blend(greedy, p, lv.blend_percent), lv),
         None => Costs::of(greedy, lv),
     };
-    let mut h = parse(buf, a, b, counts, cands, &first, nice, o);
+    let mut h = parse(buf, a, b, counts, cands, &first, nice, o)?;
     let mut code = dynamic_code(&h);
     for _ in 1..passes {
         std::mem::swap(&mut o.syms, &mut o.before);
-        let h2 = parse(buf, a, b, counts, cands, &Costs::of(&h, lv), nice, o);
+        let h2 = parse(buf, a, b, counts, cands, &Costs::of(&h, lv), nice, o)?;
         let code2 = dynamic_code(&h2);
         if code2.bits.min(fixed_bits(&h2)) >= code.bits.min(fixed_bits(&h)) {
             std::mem::swap(&mut o.syms, &mut o.before);
@@ -1152,8 +1215,9 @@ fn optimal_block(
         }
         (h, code) = (h2, code2);
     }
-    seg.block(&o.syms, &h, &code, a, b, last);
+    seg.block(&o.syms, &h, &code, a, b, last)?;
     o.prev = Some(h);
+    Ok(())
 }
 
 /// `g` plus `percent` (100) hundredths of `p` scaled to the same number of literal/length symbols.
@@ -1171,7 +1235,8 @@ fn blend(g: &Hist, p: &Hist, percent: u64) -> Hist {
 }
 
 /// Levels 8 to 12: candidate matches from binary trees, then the cheapest path through each block.
-fn optimal(seg: &mut Seg, lv: &Level) {
+#[inline(always)]
+fn optimal(seg: &mut Seg, lv: &Level) -> Result<(), TryReserveError> {
     let buf = seg.buf;
     let end = buf.len();
     let stop = end.saturating_sub(3);
@@ -1179,12 +1244,17 @@ fn optimal(seg: &mut Seg, lv: &Level) {
     let (far3, max_cands, max_opt_block) = (lv.far3, lv.max_cands, lv.max_opt_block);
     // Candidate matches of one block at most (a block ends early when they would not fit).
     let cand_cap = 3 * max_opt_block;
-    let mut mf = Tree::new(end, lv);
-    let mut cands: Vec<(u16, u16)> = Vec::with_capacity(cand_cap.min(4 * (end - seg.start)) + max_cands);
+    let mut mf = Tree::new(end, lv)?;
+    let mut cands: Vec<(u16, u16)> = Vec::new();
+    room(&mut cands, cand_cap.min(4 * (end - seg.start)) + max_cands, true)?;
+    // A position adds at most `max_cands` candidates. Below `roof` there is room for them and the block is not
+    // full: one comparison for both, where the block is checked for being full.
+    let mut roof = cand_cap.min(cands.capacity());
     for q in 0..seg.start.min(stop) {
         mf.walk::<false>(buf, q, (end - q).min(MAX_MATCH), nice, lv.depth, &mut cands);
     }
-    let mut counts: Vec<u8> = Vec::with_capacity((end - seg.start).min(max_opt_block) + MAX_MATCH);
+    let mut counts: Vec<u8> = Vec::new();
+    room(&mut counts, (end - seg.start).min(max_opt_block) + MAX_MATCH, true)?;
     let mut o = Parse::default();
     let mut split = Split::new();
     // Counts of a greedy parse (before the mark, end-of-block included, and since): the first costs.
@@ -1253,18 +1323,27 @@ fn optimal(seg: &mut Seg, lv: &Level) {
             }
         }
         p += step;
-        let full = (p - start >= max_opt_block || cands.len() + max_cands > cand_cap) && p < end;
+        let mut full = p - start >= max_opt_block;
+        if cands.len() + max_cands > roof {
+            if cands.len() + max_cands > cand_cap {
+                full = true;
+            } else {
+                room(&mut cands, max_cands, false)?;
+                roof = cand_cap.min(cands.capacity());
+            }
+        }
+        let full = full && p < end;
         if split.n_now >= lv.batch || full {
             if full {
                 take_into(&mut seen, &mut now);
-                optimal_block(seg, &mut o, start, p, &counts, &cands, &seen, lv, false);
+                optimal_block(seg, &mut o, start, p, &counts, &cands, &seen, lv, false)?;
                 counts.clear();
                 cands.clear();
                 seen = Hist::empty();
                 split = Split::new();
                 start = p;
             } else if mark - start >= lv.min_block && end - mark >= lv.min_block && split.changed(mark - start, lv) {
-                optimal_block(seg, &mut o, start, mark, &counts[..mark - start], &cands[..mark_k], &seen, lv, false);
+                optimal_block(seg, &mut o, start, mark, &counts[..mark - start], &cands[..mark_k], &seen, lv, false)?;
                 counts.drain(..mark - start);
                 cands.drain(..mark_k);
                 seen = std::mem::replace(&mut now, zero_hist());
@@ -1281,8 +1360,9 @@ fn optimal(seg: &mut Seg, lv: &Level) {
     }
     if start < end || seg.last {
         take_into(&mut seen, &mut now);
-        optimal_block(seg, &mut o, start, end, &counts, &cands, &seen, lv, seg.last);
+        optimal_block(seg, &mut o, start, end, &counts, &cands, &seen, lv, seg.last)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1296,14 +1376,14 @@ mod tests {
         let (syms, code, bytes) = crate::flate::block::tests::short_end_of_block();
         let mut seg = Out::new(64, 0);
         write_dynamic(&mut seg.w, &syms, &code, false);
-        let Some(Piece::Bits(piece, n, reach)) = seg.finish().pop() else { panic!() };
+        let Some(Piece::Bits(piece, n, reach)) = seg.finish().unwrap().pop() else { panic!() };
         let mut padded = 0;
         for lead in 0..8 {
             let mut s = Stream { w: BitWriter::new(), pending: None };
             write_fixed(&mut s.w, &vec![Sym { litlen: 200, dist: 0 }; lead], false);
-            s.add(b"stored", Piece::Bits(piece.clone(), n, reach));
-            s.add(b"stored", Piece::Stored(0, 6));
-            let z = s.finish(b"stored");
+            s.add(b"stored", Piece::Bits(piece.clone(), n, reach)).unwrap();
+            s.add(b"stored", Piece::Stored(0, 6)).unwrap();
+            let z = s.finish(b"stored").unwrap();
             let want = [vec![200; lead], bytes.clone(), b"stored".to_vec()].concat();
             let (back, empty) = crate::flate::poppler::read(&z).unwrap_or_else(|| panic!("{lead}"));
             assert_eq!(back, want, "{lead}");
@@ -1317,7 +1397,7 @@ mod tests {
 
     /// `super::deflate` under the default rules.
     fn deflate(data: &[u8], level: u8, pool: Option<&Pool>, deadline: Deadline) -> Vec<u8> {
-        super::deflate(data, level, pool, deadline, &FlateRules::default())
+        super::deflate(data, level, pool, deadline, &FlateRules::default()).unwrap()
     }
 
     fn rng(s: &mut u64) -> u64 {
@@ -1565,7 +1645,7 @@ mod tests {
             let c = Costs::of(&h, &Level::of(12, &FlateRules::default()));
             let nice = 3 + rng(&mut s) as usize % 12;
             let mut o = Parse::default();
-            parse(&text, 0, n, &counts, &cands, &c, nice, &mut o);
+            parse(&text, 0, n, &counts, &cands, &c, nice, &mut o).unwrap();
             // Each length of a candidate in turn: up to `nice` (or the first it has), and its full length.
             const COST: u64 = u64::MAX << 32;
             let (mut want, mut at) = (vec![0u64; n + 1], cands.len());

@@ -1,7 +1,7 @@
 //! Image rows and PNG predictors: undoing them and choosing better ones. A predictor only changes how the
 //! samples are stored; the decoded image is the same.
 
-use super::filters::{room, FilterError};
+use super::filters::{room, zeros, FilterError};
 use super::object::{Dict, Lookup, Obj};
 use super::rules::{RewriteRules, Rule};
 
@@ -170,7 +170,19 @@ pub(crate) fn residuals(px: &[u8], row: usize, bpp: usize, r: usize, t: u8, out:
     if r > 0 {
         filter_row(t, cur, &px[(r - 1) * row..r * row], bpp, out);
     } else {
-        filter_row(t, cur, &vec![0; row], bpp, out);
+        first_row(t, cur, bpp, out);
+    }
+}
+
+/// `filter_row` for the first row, without a row of zeros above it: Up is then None, Average halves the sample to
+/// the left, and Paeth takes it, as Sub does.
+fn first_row(t: u8, cur: &[u8], bpp: usize, out: &mut [u8]) {
+    if matches!(t, 0 | 2) {
+        return out.copy_from_slice(cur);
+    }
+    out[..bpp.min(cur.len())].copy_from_slice(&cur[..bpp.min(cur.len())]);
+    for i in bpp..cur.len() {
+        out[i] = cur[i].wrapping_sub(if t == 3 { cur[i - bpp] / 2 } else { cur[i - bpp] });
     }
 }
 
@@ -227,9 +239,9 @@ pub fn filter_rows(
     bands: &[(usize, usize)],
 ) -> Result<Vec<u8>, FilterError> {
     let mut out = room(bands.iter().map(|&(a, b)| (b - a) * (row + 1)).sum())?;
-    let mut cand = vec![0u8; row];
+    let mut cand = zeros(row)?;
     // `row_type`'s scratch, for a type chosen for each row only (a table of records is one row of its whole size).
-    let mut other = if matches!(how, Choice::Fixed(_)) { Vec::new() } else { vec![0u8; row] };
+    let mut other = if matches!(how, Choice::Fixed(_)) { Vec::new() } else { zeros(row)? };
     for &(a, b) in bands {
         for r in a..b {
             let t = match how {
@@ -253,7 +265,8 @@ pub fn filter_rows(
 /// `fast_predictor_candidates` can leave some of the six out. Below 8 bits per component (the rule
 /// `fast_predictor_min_bits`) always None: a predictor works on whole bytes, so it mixes
 /// neighbouring samples (on the sample's 44 such images it never paid). The caller keeps the samples as they
-/// are when the chosen predictor's encode is not smaller, so a wrong guess costs time, never size.
+/// are when the chosen predictor's encode is not smaller, so a wrong guess costs time, never size. Its scratch rows
+/// are taken with `filters::zeros` (`NoMemory` without room).
 pub fn estimate_choice(
     px: &[u8],
     row: usize,
@@ -261,12 +274,12 @@ pub fn estimate_choice(
     bpc: usize,
     bands: &[(usize, usize)],
     rules: &RewriteRules,
-) -> Option<Choice> {
+) -> Result<Option<Choice>, FilterError> {
     if (bpc as u64) < rules.at(Rule::fast_predictor_min_bits) || row == 0 {
-        return None;
+        return Ok(None);
     }
     let per_row = Choice::per_row(rules);
-    let bits = candidate_bits(px, row, bpp, bands, per_row);
+    let bits = candidate_bits(px, row, bpp, bands, per_row)?;
     let asked = rules.at(Rule::fast_predictor_candidates);
     let mut best = (u64::MAX, None);
     for (k, how) in [
@@ -284,16 +297,22 @@ pub fn estimate_choice(
             best = (bits[k], how);
         }
     }
-    best.1
+    Ok(best.1)
 }
 
 /// The order-0 cost of the rows in `bands` stored as they are, with PNG types 1 to 4, and with a type for each
 /// row as `per_row` chooses it (type bytes counted), in 1/65536 bits.
-fn candidate_bits(px: &[u8], row: usize, bpp: usize, bands: &[(usize, usize)], per_row: Choice) -> [u64; 6] {
+fn candidate_bits(
+    px: &[u8],
+    row: usize,
+    bpp: usize,
+    bands: &[(usize, usize)],
+    per_row: Choice,
+) -> Result<[u64; 6], FilterError> {
     let rows = px.len() / row;
     // Counts for: as they are, PNG types 1 to 4, a type for each row.
     let mut counts = [[0u32; 256]; 6];
-    let (mut cand, mut other) = (vec![0u8; row], vec![0u8; row]);
+    let (mut cand, mut other) = (zeros(row)?, zeros(row)?);
     for &(a, b) in bands {
         for r in a..b.min(rows) {
             for &x in &px[r * row..(r + 1) * row] {
@@ -314,7 +333,7 @@ fn candidate_bits(px: &[u8], row: usize, bpp: usize, bands: &[(usize, usize)], p
             }
         }
     }
-    counts.map(|c| entropy_bits(&c))
+    Ok(counts.map(|c| entropy_bits(&c)))
 }
 
 /// Order-0 entropy of byte counts, in 1/65536 bits, with integer arithmetic only (so the choice is the same on
@@ -405,6 +424,31 @@ mod tests {
     }
 
     #[test]
+    fn the_first_row_is_filtered_as_below_a_row_of_zeros() {
+        // `first_row` takes no row of zeros (a stream's job would hold one as long as a row); it gives what
+        // `filter_row` gives over one, for every type, sample width and short row.
+        let mut s = 3u64;
+        for len in 0..40 {
+            let cur: Vec<u8> = (0..len)
+                .map(|_| {
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
+                    s as u8
+                })
+                .collect();
+            for bpp in 1..=8 {
+                for t in 0..6u8 {
+                    let (mut want, mut got) = (vec![0; len], vec![1; len]);
+                    filter_row(t, &cur, &vec![0; len], bpp, &mut want);
+                    first_row(t, &cur, bpp, &mut got);
+                    assert_eq!(got, want, "type {t}, {bpp} bytes a pixel, {len} bytes");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn each_candidate_is_scored_on_the_bytes_its_filter_writes() {
         // Every candidate's cost is the order-0 entropy of exactly what png_filter writes for it (type bytes and
         // residuals) on the rows sampled: the minimum sum too, which was once scored with the last type's
@@ -429,7 +473,7 @@ mod tests {
             }
             let nrows = px.len() / row;
             for bands in [vec![(0, nrows)], vec![(3, 11), (40, 52), (90, 96)]] {
-                let bits = candidate_bits(&px, row, bpp, &bands, Choice::MinSum);
+                let bits = candidate_bits(&px, row, bpp, &bands, Choice::MinSum).unwrap();
                 let written = |how: Option<Choice>| -> u64 {
                     let (data, stride) = match how {
                         None => (px.clone(), row),
@@ -481,12 +525,12 @@ mod tests {
         let all = [(0usize, rows)];
         // A smooth gradient: a predictor leaves almost nothing.
         let smooth: Vec<u8> = (0..row * rows).map(|i| ((i % row) + (i / row) * 2) as u8).collect();
-        assert!(estimate_choice(&smooth, row, 3, 8, &all, &rules).is_some());
+        assert!(estimate_choice(&smooth, row, 3, 8, &all, &rules).unwrap().is_some());
         // Identical rows: Up leaves only zeros below the first row, and so do Paeth (on identical rows it predicts
         // the row above) and the minimum sum; Paeth also takes the first row as Sub does, which suits this one.
         let stripes: Vec<u8> = (0..row * rows).map(|i| ((i % row) * 37 % 251) as u8).collect();
         assert!(matches!(
-            estimate_choice(&stripes, row, 3, 8, &all, &rules),
+            estimate_choice(&stripes, row, 3, 8, &all, &rules).unwrap(),
             Some(Choice::Fixed(2) | Choice::Fixed(4) | Choice::MinSum)
         ));
         // Noise: the residuals are noise as well, and the type bytes cost extra.
@@ -499,13 +543,13 @@ mod tests {
                 s as u8
             })
             .collect();
-        assert_eq!(estimate_choice(&noise, row, 3, 8, &all, &rules), None);
+        assert_eq!(estimate_choice(&noise, row, 3, 8, &all, &rules), Ok(None));
         // Below 8 bits per component never; nor for a blank image (nothing to gain).
-        assert_eq!(estimate_choice(&smooth, row, 1, 4, &all, &rules), None);
-        assert_eq!(estimate_choice(&vec![255u8; row * rows], row, 1, 8, &all, &rules), None);
+        assert_eq!(estimate_choice(&smooth, row, 1, 4, &all, &rules), Ok(None));
+        assert_eq!(estimate_choice(&vec![255u8; row * rows], row, 1, 8, &all, &rules), Ok(None));
         // Bands past the end are cut, and an empty band list wants nothing.
-        assert!(estimate_choice(&smooth, row, 3, 8, &[(0, 10), (150, 1000)], &rules).is_some());
-        assert_eq!(estimate_choice(&smooth, row, 3, 8, &[], &rules), None);
+        assert!(estimate_choice(&smooth, row, 3, 8, &[(0, 10), (150, 1000)], &rules).unwrap().is_some());
+        assert_eq!(estimate_choice(&smooth, row, 3, 8, &[], &rules), Ok(None));
         // The integer entropy: two equally likely bytes cost one bit each.
         let mut c = [0u32; 256];
         c[1] = 1000;

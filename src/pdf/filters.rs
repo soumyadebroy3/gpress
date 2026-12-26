@@ -136,16 +136,29 @@ pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<u
     }
 }
 
+/// `decode_stage` for a stage nothing has counted yet: counted first (`decoded_size`), then decoded into room for
+/// that many bytes (`decode_stage_to`); the same result, or `NoMemory` where there is no room for it.
+pub fn decode_counted(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
+    decode_stage_to(st, data, limit, Some(decoded_size(st, data, limit)?))
+}
+
 /// Room for `n` bytes (an empty buffer of that capacity), asked for without an abort: `NoMemory` when memory has
-/// none (in WebAssembly, a `memory.grow` that fails). A stream's job takes here the copies it makes of its decoded
+/// none (in WebAssembly, a `memory.grow` that fails). A stream's job takes here the buffers it sizes by its decoded
 /// bytes after their decode (SECURITY.md lists them): a predictor undone (`unpredict_in`), the predictor candidates
-/// and the winner (`images::filter_rows`), and its other copies of them.
+/// and the winner (`images::filter_rows`), the content its checks decode again (`content_with`), and its copies.
 pub fn room(n: usize) -> Result<Vec<u8>, FilterError> {
     #[cfg(test)]
     let n = no_room_fault(n);
     let mut out = Vec::new();
     out.try_reserve_exact(n).map_err(|_| FilterError::NoMemory)?;
     Ok(out)
+}
+
+/// `n` zero bytes, taken with `room`: the scratch rows a stream's job fills.
+pub fn zeros(n: usize) -> Result<Vec<u8>, FilterError> {
+    let mut v = room(n)?;
+    v.resize(n, 0);
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -237,11 +250,12 @@ pub fn unpredict(st: &Stage, data: &[u8]) -> Result<Vec<u8>, FilterError> {
     unpredict_in(st, data, |n| Ok(Vec::with_capacity(n)))
 }
 
-/// `unpredict` with its output from `room` (`filters::room` in a stream's job), asked for once the parameters are good.
+/// `unpredict` with its output, and a PNG predictor's row of zeros above the first row, from `room` (`filters::room`
+/// in a stream's job), asked for once the parameters are good.
 pub fn unpredict_in(
     st: &Stage,
     data: &[u8],
-    room: impl FnOnce(usize) -> Result<Vec<u8>, FilterError>,
+    room: impl Fn(usize) -> Result<Vec<u8>, FilterError>,
 ) -> Result<Vec<u8>, FilterError> {
     let (pred, colors, bpc, cols) = predictor(st).ok_or(FilterError::Bad("predictor parameters"))?;
     if pred == 1 {
@@ -274,7 +288,8 @@ pub fn unpredict_in(
         return Err(FilterError::Bad("unknown predictor"));
     }
     let mut out = room(data.len())?;
-    let first = vec![0u8; row];
+    let mut first = room(row)?;
+    first.resize(row, 0);
     for chunk in data.chunks(row + 1) {
         if chunk.len() < 2 {
             break;

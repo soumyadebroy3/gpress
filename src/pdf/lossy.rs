@@ -444,7 +444,12 @@ fn quick_flate(px: &[u8], w: usize, ch: usize, opt: &Options) -> (Option<Dict>, 
         deadline: opt.deadline,
         ..flate::Options::effort_with(0, &opt.flate.rules)
     };
-    match images::estimate_choice(px, row, bpp, 8, &bands, rules) {
+    let Ok(choice) = images::estimate_choice(px, row, bpp, 8, &bands, rules) else {
+        // The lossy step may abort when memory is short (SECURITY.md), as an allocation that fails does.
+        eprintln!("no memory for the rows of a predictor estimate");
+        std::process::abort()
+    };
+    match choice {
         Some(how) => (Some(png_parms(&g)), flate::deflate_zlib(&images::png_filter(px, row, bpp, how), &settings)),
         None => (None, flate::deflate_zlib(px, &settings)),
     }
@@ -1174,7 +1179,7 @@ mod tests {
         let (parms, z) = quick_flate(&px, w, 1, &opt);
         let rules = &*opt.rewrite_rules;
         let bands = sample_bands(h, w, rules.size(R::fast_predictor_sample), rules).unwrap_or_else(|| vec![(0, h)]);
-        let data = match images::estimate_choice(&px, w, 1, 8, &bands, rules) {
+        let data = match images::estimate_choice(&px, w, 1, 8, &bands, rules).unwrap() {
             Some(how) => images::png_filter(&px, w, 1, how),
             None => px.clone(),
         };

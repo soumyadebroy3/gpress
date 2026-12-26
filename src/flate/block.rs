@@ -975,34 +975,44 @@ fn write_symbols(w: &mut BitWriter, syms: &[Sym], ll: &[u8], d: &[u8]) {
     w.put(llc[END_OF_BLOCK] as u32, ll[END_OF_BLOCK] as u32);
 }
 
-pub fn write_stored(w: &mut BitWriter, bytes: &[u8], last: bool) {
+pub fn write_stored(w: &mut BitWriter, bytes: &[u8], last: bool) -> Result<(), std::collections::TryReserveError> {
+    // Each write asks for its room first, as much as it would take (so the capacities are the ones they were).
     // Poppler's FlateStream reads a stored block's length straight from the input and drops the bits it had
     // fetched ahead (`reach`), so the whole bytes fetched past the 3-bit header (one or two) would be lost and
     // the length read that many bytes late. An empty fixed block (10 bits) moves the header on; its own
     // end-of-block code reaches 9 bits, which the header's 3 bits and padding cover, so at most two are needed
     // (`reach` is at most 14 bits on).
     while w.reach.div_ceil(8) > (w.bit_len() + 3).div_ceil(8) {
+        w.room(10)?;
         write_fixed(w, &[], false);
     }
     let mut chunks = bytes.chunks(65535).peekable();
     if bytes.is_empty() {
+        w.room(3)?;
         w.put(last as u32, 1);
         w.put(0, 2);
+        w.align_room()?;
         w.align();
+        w.room(32)?;
         w.put(0, 16);
         w.put(0xffff, 16);
-        return;
+        return Ok(());
     }
     while let Some(c) = chunks.next() {
         let is_last = last && chunks.peek().is_none();
+        w.room(3)?;
         w.put(is_last as u32, 1);
         w.put(0, 2);
+        w.align_room()?;
         w.align();
+        w.room(32)?;
         w.put(c.len() as u32, 16);
         w.put(!(c.len() as u32) & 0xffff, 16);
         w.align();
+        super::room(&mut w.out, c.len(), false)?;
         w.put_bytes(c);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1049,7 +1059,7 @@ pub(crate) mod tests {
                 let mut w = BitWriter::new();
                 write_fixed(&mut w, &first, false);
                 write_dynamic(&mut w, &syms, &code, false);
-                write_stored(&mut w, b"stored", true);
+                write_stored(&mut w, b"stored", true).unwrap();
                 let z = w.finish();
                 let want = [vec![200; lead], bytes.clone(), b"stored".to_vec()].concat();
                 assert_eq!(super::super::inflate(&z, 1000).unwrap().data, want, "case {case}, {lead}");

@@ -5,6 +5,8 @@ use super::lz::{d_extra, ll_extra, Hist, Sym};
 use super::matcher::{Matches, Step, CANDIDATES};
 use super::rules::{rule, FlateRules};
 use super::tables::*;
+use super::{room, run_room};
+use std::collections::TryReserveError;
 
 /// Bits charged for each choice. `len[l]` includes the length symbol and its extra bits; `dist[c]` the
 /// distance symbol and its extra bits.
@@ -93,11 +95,12 @@ struct Finished {
 }
 
 impl Finished {
-    fn clear(&mut self, groups: usize) {
+    fn clear(&mut self, groups: usize) -> Result<(), TryReserveError> {
         self.choices.clear();
-        self.choices.reserve(groups);
+        room(&mut self.choices, groups, false)?;
         #[cfg(test)]
         self.costs.clear();
+        Ok(())
     }
 
     #[inline(always)]
@@ -162,7 +165,7 @@ pub fn optimal_nice(
     nice: usize,
     sc: &mut ParseScratch,
     out: &mut Vec<Sym>,
-) {
+) -> Result<(), TryReserveError> {
     // The same code built for AVX2 where the processor has it (wider vectors, the same arithmetic).
     #[cfg(target_arch = "x86_64")]
     {
@@ -188,7 +191,7 @@ fn parse_avx2(
     nice: usize,
     sc: &mut ParseScratch,
     out: &mut Vec<Sym>,
-) {
+) -> Result<(), TryReserveError> {
     parse::<false>(data, a, b, m, c, alt, nice, sc, out)
 }
 
@@ -204,7 +207,7 @@ fn parse<const EACH: bool>(
     nice: usize,
     sc: &mut ParseScratch,
     out: &mut Vec<Sym>,
-) {
+) -> Result<(), TryReserveError> {
     let n = b - a;
     // Position `k` is lane `k % 8` of group `k / 8`. At most `RING` groups are kept, from group `base` on
     // (group `g` is `cells[g - base]`): a position writes at most `MAX_MATCH` ahead and never behind, so the
@@ -213,9 +216,10 @@ fn parse<const EACH: bool>(
     let fresh = Cell { cost: Lanes([f32::INFINITY; 8]), choice: Lanes([0; 8]) };
     let ring = (n / 8 + WG + 1).min(RING);
     sc.cells.clear();
+    room(&mut sc.cells, ring, false)?;
     sc.cells.resize(ring, fresh);
     let (cells, done) = (&mut sc.cells[..ring], &mut sc.done);
-    done.clear(n / 8 + 1);
+    done.clear(n / 8 + 1)?;
     cells[0].cost.0[0] = 0.0;
     let mut base = 0;
     let run_cost = c.len[MAX_MATCH] + c.dist[0];
@@ -424,17 +428,22 @@ fn parse<const EACH: bool>(
     let first = out.len();
     let mut k = n;
     while k > 0 {
-        let ch = choices[k / 8].0[k % 8];
-        let (l, d) = (ch & 0xffff, ch >> 16);
-        if d == 0 {
-            out.push(Sym::lit(data[k - 1]));
-            k -= 1;
-        } else {
-            out.push(Sym::mat(l as usize, d as usize));
-            k -= l as usize;
+        // A symbol covers a position or more: a run of as many positions as `out` has room for pushes no more.
+        let stop = k.saturating_sub(run_room(out)?);
+        while k > stop {
+            let ch = choices[k / 8].0[k % 8];
+            let (l, d) = (ch & 0xffff, ch >> 16);
+            if d == 0 {
+                out.push(Sym::lit(data[k - 1]));
+                k -= 1;
+            } else {
+                out.push(Sym::mat(l as usize, d as usize));
+                k -= l as usize;
+            }
         }
     }
     out[first..].reverse();
+    Ok(())
 }
 
 /// A match choice: length in the low 16 bits, distance in the high 16 bits (0 for a literal).
@@ -648,31 +657,36 @@ fn relax_whole(cell: &mut Cell, shift: &Shift, base: f32, tag: u32) {
 }
 
 /// Greedy parse: the longest match wherever there is one (closest distance), otherwise a literal.
-pub fn greedy(data: &[u8], a: usize, b: usize, m: &Matches, out: &mut Vec<Sym>) {
+pub fn greedy(data: &[u8], a: usize, b: usize, m: &Matches, out: &mut Vec<Sym>) -> Result<(), TryReserveError> {
     let mut i = a;
     while i < b {
-        let maxl = (b - i).min(MAX_MATCH);
-        let mut best: Option<(usize, usize)> = None;
-        if maxl >= MIN_MATCH {
-            // Every step: an alternative is never longer than an earlier step, so the chain's choice wins.
-            for (ml, d) in m.at(i).iter().map(|s| s.get()) {
-                let l = (ml as usize).min(maxl);
-                if l >= MIN_MATCH && best.is_none_or(|(bl, _)| l > bl) {
-                    best = Some((l, d as usize));
+        // As in `parse`'s walk back: a symbol for each position at most.
+        let stop = b.min(i + run_room(out)?);
+        while i < stop {
+            let maxl = (b - i).min(MAX_MATCH);
+            let mut best: Option<(usize, usize)> = None;
+            if maxl >= MIN_MATCH {
+                // Every step: an alternative is never longer than an earlier step, so the chain's choice wins.
+                for (ml, d) in m.at(i).iter().map(|s| s.get()) {
+                    let l = (ml as usize).min(maxl);
+                    if l >= MIN_MATCH && best.is_none_or(|(bl, _)| l > bl) {
+                        best = Some((l, d as usize));
+                    }
+                }
+            }
+            match best {
+                Some((l, d)) => {
+                    out.push(Sym::mat(l, d));
+                    i += l;
+                }
+                None => {
+                    out.push(Sym::lit(data[i]));
+                    i += 1;
                 }
             }
         }
-        match best {
-            Some((l, d)) => {
-                out.push(Sym::mat(l, d));
-                i += l;
-            }
-            None => {
-                out.push(Sym::lit(data[i]));
-                i += 1;
-            }
-        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -688,7 +702,7 @@ mod tests {
 
     /// `matcher::find_matches` under the default rules.
     fn find_matches(data: &[u8], from: usize, to: usize, max_depth: usize, alternatives: bool) -> Matches {
-        matcher::find_matches(data, from, to, max_depth, alternatives, &FlateRules::default())
+        matcher::find_matches(data, from, to, max_depth, alternatives, &FlateRules::default()).unwrap()
     }
 
     /// The parse as it was before the windows: one range of lengths at a time, through the accessors.
@@ -923,13 +937,13 @@ mod tests {
                 // The plain build, one length at a time, then the dispatching entry (the AVX2 build where the
                 // processor has it).
                 let mut got = Vec::new();
-                parse::<false>(&data, a, b, &m, &c, alt, nice, &mut sc, &mut got);
+                parse::<false>(&data, a, b, &m, &c, alt, nice, &mut sc, &mut got).unwrap();
                 check(&sc, &got, "plain");
                 got.clear();
-                parse::<true>(&data, a, b, &m, &c, alt, nice, &mut sc, &mut got);
+                parse::<true>(&data, a, b, &m, &c, alt, nice, &mut sc, &mut got).unwrap();
                 check(&sc, &got, "each");
                 got.clear();
-                optimal_nice(&data, a, b, &m, &c, alt, nice, &mut sc, &mut got);
+                optimal_nice(&data, a, b, &m, &c, alt, nice, &mut sc, &mut got).unwrap();
                 check(&sc, &got, "dispatched");
             }
         }
@@ -977,6 +991,7 @@ mod tests {
                     "each" => parse::<true>(&data, a, b, &m, &c, true, MAX_MATCH + 1, &mut sc, &mut got),
                     _ => optimal_nice(&data, a, b, &m, &c, true, MAX_MATCH + 1, &mut sc, &mut got),
                 }
+                .unwrap();
                 assert_eq!(got, want, "case {case}, {which}");
                 for k in 0..=b - a {
                     let (gc, gh) = (sc.done.costs[k / 8].0[k % 8], sc.done.choices[k / 8].0[k % 8]);

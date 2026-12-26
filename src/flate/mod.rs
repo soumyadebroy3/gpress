@@ -17,9 +17,75 @@ pub mod zlib;
 #[cfg(feature = "archive")]
 pub mod zlibexact;
 
-pub use deflate::{deflate, deflate_zlib, Options};
+pub use deflate::{deflate, deflate_zlib, try_deflate_zlib, Options};
 pub use inflate::{inflate, InflateError};
 pub use rules::FlateRules;
+
+use std::collections::TryReserveError;
+
+/// Room in `v` for `more` elements, asked for without an abort: amortized as `v` grows by itself (`exact`: just
+/// that). The encoders take here, before a block, a chunk of positions or a segment, all they push until the next
+/// call, so a push never grows a vector (no memory there is an error the job gives as code 11, not an abort).
+pub(crate) fn room<T>(v: &mut Vec<T>, more: usize, exact: bool) -> Result<(), TryReserveError> {
+    #[cfg(test)]
+    let more = fault::at(more);
+    if exact {
+        v.try_reserve_exact(more)
+    } else {
+        v.try_reserve(more)
+    }
+}
+
+/// How many pushes `v` has room for, room for one asked for (`room`) when it has none: so a run of pushes no longer
+/// than that never grows `v`, and `v` grows when and as a push would grow it.
+pub(crate) fn run_room<T>(v: &mut Vec<T>) -> Result<usize, TryReserveError> {
+    if v.len() == v.capacity() {
+        room(v, 1, false)?;
+    }
+    Ok(v.capacity() - v.len())
+}
+
+/// `n` copies of `x` (as `vec![x; n]`), asked for without an abort.
+pub(crate) fn filled<T: Clone>(n: usize, x: T) -> Result<Vec<T>, TryReserveError> {
+    let mut v = Vec::new();
+    room(&mut v, n, true)?;
+    v.resize(n, x);
+    Ok(v)
+}
+
+/// An empty vector with room for `n` (as `Vec::with_capacity`), asked for without an abort.
+pub(crate) fn with_room<T>(n: usize) -> Result<Vec<T>, TryReserveError> {
+    let mut v = Vec::new();
+    room(&mut v, n, true)?;
+    Ok(v)
+}
+
+/// A copy of `s` (as `s.to_vec()`), asked for without an abort.
+pub(crate) fn copied<T: Clone>(s: &[T]) -> Result<Vec<T>, TryReserveError> {
+    let mut v = Vec::new();
+    room(&mut v, s.len(), true)?;
+    v.extend_from_slice(s);
+    Ok(v)
+}
+
+#[cfg(test)]
+pub(crate) mod fault {
+    thread_local! {
+        /// `room`'s calls on this thread so far, and the one of them (counted from 1) that has no room.
+        pub(crate) static ROOMS: std::cell::Cell<(usize, Option<usize>)> = const { std::cell::Cell::new((0, None)) };
+    }
+
+    /// `n`, or more than any memory holds at the call `ROOMS` names.
+    pub(super) fn at(n: usize) -> usize {
+        let (calls, fail) = ROOMS.get();
+        ROOMS.set((calls + 1, fail));
+        if fail == Some(calls + 1) {
+            usize::MAX
+        } else {
+            n
+        }
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod poppler {
