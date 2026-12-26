@@ -3,10 +3,10 @@
 //! A rule is one value with a name, a default (the value that was fixed in the code before), a lowest and a highest
 //! value. Four came later, with the cheaper ranking (`full_rank_level`, `sampled_rank_level`,
 //! `stored_rank_margin`, `full_rank_sample`); 0, 0, 101 and 0 turn that off. So did `full_decoded_factor`, of
-//! which 0 is no limit, as before. Any value in a rule's range is safe: a rule only moves which candidates are
-//! tried or kept, how much work a stream gets, or how the output is laid out. Whatever the rules say, the output is
-//! read back and compared with the input before it is returned, and it is returned only when it is smaller than
-//! the input.
+//! which 0 is no limit, as before, and `table_predictor_widths`, of which 0 is no predictor for tables of records,
+//! as before. Any value in a rule's range is safe: a rule only moves which candidates are tried or kept, how much
+//! work a stream gets, or how the output is laid out. Whatever the rules say, the output is read back and compared
+//! with the input before it is returned, and it is returned only when it is smaller than the input.
 //!
 //! What stays fixed: the facts of the formats, the bounds on hostile input, the rules kept for other PDF
 //! readers (the gate), and the scale of the effort itself (0 to 100, in bands of 20, the fast encoder below
@@ -44,8 +44,10 @@ rules! {
     min_file_saving = 1, 1, ANY;
 
     // A stream: a new encoding is written only when one saves at least this many bytes of its stored data, or of the
-    // whole stream (the dictionaries counted) where the fast path chooses an image's predictor and where an image
-    // stored without an image codec becomes JBIG2 or Indexed; one found after that replaces it only when smaller.
+    // whole stream (the dictionaries counted) where the fast path chooses an image's predictor, where a table gets a
+    // predictor (`table_predictor_widths`) and where an image stored without an image codec becomes JBIG2 or
+    // Indexed; one found after that replaces it only when smaller. A stream whose /Filter or /DecodeParms were read
+    // through references must also beat itself as it would be kept, its references back, by this many bytes.
     min_stream_saving = 1, 1, ANY;
     // Flate in front of an image codec that had no general filter: only when it saves more than this
     // percentage (over the JPEG with its new tables, when there is one).
@@ -103,8 +105,9 @@ rules! {
     // encoder gets: every one from effort 20 on, and on the bridge those that take the most room (0: the strong
     // encoder's quick settings, as before).
     sampled_rank_level = 12, 0, TOP;
-    // From `full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only
-    // when the ranking puts it at most this percentage above the winner (101: always, as before).
+    // From `full_from` on, an image's data as it is stored, or a table's (`table_predictor_widths`), gets its full
+    // encode beside the ranking's winner only when the ranking puts it at most this percentage above the winner
+    // (101: always, as before).
     stored_rank_margin = 10, 0, 101;
     // From `full_from` on, the bytes of an image the candidates are ranked on, taken as bands like the samples
     // below it (0: the whole image, as before; the whole image too when the bands would hold every row). The

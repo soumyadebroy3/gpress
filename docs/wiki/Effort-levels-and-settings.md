@@ -1,4 +1,4 @@
-_As on `main` on 2026-12-25. The README's [Effort levels](https://github.com/soumyadebroy3/gpress#effort-levels) and [Options](https://github.com/soumyadebroy3/gpress#options), and the [reference](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#options), have every detail._
+_As on `main` on 2026-12-26. The README's [Effort levels](https://github.com/soumyadebroy3/gpress#effort-levels) and [Options](https://github.com/soumyadebroy3/gpress#options), and the [reference](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#options), have every detail._
 
 ## Effort levels
 
@@ -12,14 +12,14 @@ _As on `main` on 2026-12-25. The README's [Effort levels](https://github.com/sou
 | Effort | | 907 test files | Photo set (23 files) | What it does to a normal PDF |
 | ---: | --- | ---: | ---: | --- |
 | the input | | 130,469,001 | 22,715,581 | |
-| 0 (`--quick`) | lossless | 107,823,817 (82.6%) | 20,900,103 (92.0%) | The fast path: gpress's fast Flate encoder and the cheap steps. |
-| 20 | lossless | 106,568,898 (81.7%) | 20,585,098 (90.6%) | The strong encoder's first step. |
-| 40 (default) | lossless | 106,256,124 (81.4%) | 20,439,028 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
-| 60 | lossy | 104,684,448 (80.2%) | 16,404,997 (72.2%) | As 40, then an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85. Line art never becomes a JPEG: it stays samples behind Flate (still resampled down to 300 when shown at 375 or more). |
-| 80 | lossy | 104,166,496 (79.8%) | 15,887,045 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
-| 100 | lossy | 104,133,227 (79.8%) | 15,747,069 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
+| 0 (`--quick`) | lossless | 107,738,942 (82.6%) | 20,899,619 (92.0%) | The fast path: gpress's fast Flate encoder and the cheap steps. |
+| 20 | lossless | 106,418,088 (81.6%) | 20,584,641 (90.6%) | The strong encoder's first step. |
+| 40 (default) | lossless | 105,750,031 (81.1%) | 20,437,435 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
+| 60 | lossy | 104,178,338 (79.8%) | 16,403,354 (72.2%) | As 40, then an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85. Line art never becomes a JPEG: it stays samples behind Flate (still resampled down to 300 when shown at 375 or more). |
+| 80 | lossy | 103,660,393 (79.5%) | 15,885,409 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
+| 100 | lossy | 103,627,124 (79.4%) | 15,745,406 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
-The sizes are all outputs together in bytes and their share of the input, one thread (`bench/effort_table.py`). A file gpress leaves untouched counts with its own size: 177 of the 907 test files. The lossy efforts change 4 of the 907. The photo set is 23 files that `bench/photo_set.py` puts together to show the lossy step; [#52](https://github.com/soumyadebroy3/gpress/pull/52) let its sharp photographs become JPEGs (its lossy rows were 18,255,139, 17,737,195 and 17,703,925 before); bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the photo set.
+The sizes are all outputs together in bytes and their share of the input, one thread (`bench/effort_table.py`). A file gpress leaves untouched counts with its own size: 174 of the 907 test files. The lossy efforts change 4 of the 907. The photo set is 23 files that `bench/photo_set.py` puts together to show the lossy step; [#52](https://github.com/soumyadebroy3/gpress/pull/52) let its sharp photographs become JPEGs (its lossy rows were 18,255,139, 17,737,195 and 17,703,925 before); bench/RESULTS.md, "Sizes at the six efforts", has a row per file of the photo set.
 
 ### Floors that hold at every lossy level
 
@@ -60,7 +60,7 @@ The library takes all of them at once as `lossy` (`Lossy::level(1)`, `(2)` and `
 | Option | Flag | Default | What it does |
 | --- | --- | --- | --- |
 | `effort` | `--effort N`, `--quick` | 40 | See above. |
-| `threads` | `--threads N` | 0 | 0: every core the machine offers, at most 8; at most 64. The output is the same for any count. |
+| `threads` | `--threads N` | 0 | 0: every core the machine offers, at most 8 (one for a file under 32 KiB at effort 0, and for packing one under 64 KiB); at most 64. Under an address-space limit (`ulimit -v`, Linux) `optimize` runs fewer when they don't fit, and the command line says so on standard error. The output is the same for any count. |
 | `time_budget` | `--time-budget MS` | none | Give up after this much wall time: an error and no output, the input unchanged. |
 | `max_input` | `--max-input BYTES` | 1 GiB | Larger inputs are refused at once. |
 | `max_len` | `--max-len BYTES` | 1 GiB | Expand: an archive declaring a larger original is refused before anything is decoded. |
@@ -73,13 +73,13 @@ For measuring there is also `engine_effort` (`--engine-effort N`): the engine's 
 
 ## Settings: every tuning value by name
 
-The project's aim is no hard-coded tuning values: each value that decides whether or how a file is changed is becoming a setting (a "rule"), with today's value as its default and a lowest and a highest value. A rule's value out of range is refused, never clamped. Format facts, limits that mirror what other PDF readers accept, and choices that exist in one variant only (listed in each group's pull request) stay fixed. Bounds on memory and on what a hostile file can cost stay fixed too, or, where they are rules (such as `lossy_walk_operators` and four of `rewrite_`), can be lowered but not raised.
+The project's aim is no hard-coded tuning values: each value that decides whether or how a file is changed is becoming a setting (a "rule"), with today's value as its default and a lowest and a highest value. A rule's value out of range is refused, never clamped. Format facts, limits that mirror what other PDF readers accept, and choices that exist in one variant only (listed in each group's pull request) stay fixed. Bounds on memory and on what a hostile file can cost stay fixed too, or, where they are rules (such as `lossy_walk_operators` and four of `rewrite_`), can be lowered but not raised. Three later rules are exceptions: `rewrite_table_max_columns` ([#100](https://github.com/soumyadebroy3/gpress/pull/100)) defaults to the 250,000 records pypdf reads and can be raised up to the 16,777,216 gpress reads; `rewrite_full_decoded_factor` ([#105](https://github.com/soumyadebroy3/gpress/pull/105)), which bounds the decoded bytes effort 40 re-encodes to 4,096 per byte of the file, can be raised, or set to 0 for no limit; and `rewrite_jobs_decoded_budget` ([#108](https://github.com/soumyadebroy3/gpress/pull/108)), the decoded bytes the stream jobs hold at once (128 MiB), can be raised by a host with memory to spare.
 
 | Group | Part of the engine | Rules | State |
 | --- | --- | ---: | --- |
 | `flate_` | the Flate encoders | 181 | on `main` ([#45](https://github.com/soumyadebroy3/gpress/pull/45), less `remember_up_to`, which went with the store of encoded outputs), and `split_skip_margin` from [#81](https://github.com/soumyadebroy3/gpress/pull/81) |
-| `archive_` | the archive | 76 | on `main` ([#46](https://github.com/soumyadebroy3/gpress/pull/46)). A change to one of the 51 rules the model shares with `expand` writes a version-10 archive that carries the changed values. |
+| `archive_` | the archive | 77 | on `main` ([#46](https://github.com/soumyadebroy3/gpress/pull/46)), and `one_thread_below` from [#95](https://github.com/soumyadebroy3/gpress/pull/95). A change to one of the 51 rules the model shares with `expand` writes a version-10 archive that carries the changed values. |
 | `lossy_` | the lossy image step | 29 | on `main`: 15 from [#49](https://github.com/soumyadebroy3/gpress/pull/49), and the photo test's 14 from [#52](https://github.com/soumyadebroy3/gpress/pull/52) |
-| `rewrite_` | the normal-PDF rewrite | 91 | on `main` ([#55](https://github.com/soumyadebroy3/gpress/pull/55)), and the three of the cheaper image ranking from effort 20 on (`full_rank_level`, `sampled_rank_level`, `stored_rank_margin`) |
+| `rewrite_` | the normal-PDF rewrite | 100 | on `main` ([#55](https://github.com/soumyadebroy3/gpress/pull/55)), the four of the cheaper image ranking from effort 20 on (`full_rank_level`, `sampled_rank_level`, `stored_rank_margin`, and `full_rank_sample` from [#101](https://github.com/soumyadebroy3/gpress/pull/101)), `one_thread_below` from [#95](https://github.com/soumyadebroy3/gpress/pull/95), `full_decoded_factor` from [#105](https://github.com/soumyadebroy3/gpress/pull/105), the four `table_` rules of the table-of-records predictor from [#100](https://github.com/soumyadebroy3/gpress/pull/100), and `jobs_decoded_budget` and `thread_memory` from [#108](https://github.com/soumyadebroy3/gpress/pull/108) |
 
 Any rule is set by name on every surface: `--rule name=value` on the command line (the flag again, or commas between, for more), `Options::set_rule(name, value)` or `set_rules("a=1,b=2")` in Rust, a `name=value,...` text in the C options struct, `gpress_rule` in WebAssembly, and a `rules` option by name in TypeScript. A name that is no rule, or a value outside the rule's range, is an error. The reference's [Rules](https://github.com/soumyadebroy3/gpress/blob/main/docs/reference.md#rules) has one table per group, with each rule's default and range, held equal to the code by a test.
