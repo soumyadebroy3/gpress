@@ -32,10 +32,11 @@ regression test, and name it in the pull request so the merge is easy.
 **S1. An unsafe gate.** `#![deny(unsafe_code)]` at the top of `src/lib.rs`, with `#[allow(unsafe_code)]`
 only on the one place that needs it: the AVX2 dispatch in `src/flate/parse.rs` (a `#[target_feature]`
 function called after the run-time check, the standard pattern), with its reason on the line above. Any new
-`unsafe` anywhere else then fails the build. `bench/security.py supply` counts 3 blocks, each with a reason:
-that call (#92 made `parse_avx2` itself safe) and, since #103, the command line's `unsafe extern` declaration
-of `mallopt` and its calls. The C and WebAssembly crates are exempt (a foreign interface needs `unsafe`), but
-every `unsafe` block there gets its reason too.
+`unsafe` anywhere else then fails the build. `bench/security.py supply` still counts 2 blocks, both with a
+reason (added 2026-12-26: it counts 3 since #103, each with a reason: that call, as #92 made `parse_avx2`
+itself safe, and the command line's `unsafe extern` declaration of `mallopt` and its calls). The C and
+WebAssembly crates are exempt (a foreign interface needs `unsafe`), but every `unsafe` block there gets its
+reason too.
 
 **S2. Fuzzing at length.** Run every target in `fuzz/` (expand, inflate, inflate_diff, pdf_optimize) for 30 minutes each
 with `-rss_limit_mb=2048 -timeout=60`, and add three targets: `pack_roundtrip` (any input: pack, then unpack,

@@ -1316,12 +1316,6 @@ Seeds left out because their clean pack at effort 0 does not fit the limit with 
 - `unsafe` in our own code: 2 blocks, each with a reason next to it.
   - `src/flate/parse.rs:85` (reason given) `return unsafe { parse_avx2(data, a, b, m, c, alt, nice, sc, out) };`
   - `src/flate/parse.rs:94` (reason given) `unsafe fn parse_avx2(data: &[u8], a: usize, b: usize, m: &Matches, c: &Costs, alt: bool, nice: usize, sc: &mut ParseScra`
-- Since this run, unsafe code is a compile error in the library and the command line except where an
-  `#[allow(unsafe_code)]` lets it through (#92, #103). `parse_avx2` is a safe function with
-  `#[target_feature(enable = "avx2")]`, so the library's one unsafe block is its call in `src/flate/parse.rs` (#92).
-  The command line's is `pin_mmap_threshold` in `src/bin/gpress.rs` (#103): an `unsafe extern` declaration of glibc's
-  `mallopt` and an unsafe block with its two calls. `supply` counts `unsafe extern` blocks too since #103, and now
-  finds these 3, each with a reason next to it.
 
 ### The suite tests itself
 
