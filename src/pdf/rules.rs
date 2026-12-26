@@ -133,8 +133,8 @@ rules! {
     // weighs what its last general filter decodes to and what its earlier filters hold. Past it they start in runs
     // that fit, one alone when it is heavier; 0: one at a time, but those that weigh nothing (a stream kept as it is,
     // the count of a lone filter) together. Speed and memory only; it bounds the memory of the threads (SECURITY.md),
-    // so its highest value is its default.
-    jobs_decoded_budget = 64 << 20, 0, 64 << 20;
+    // and a host with memory to spare can raise that bound with it.
+    jobs_decoded_budget = 64 << 20, 0, ANY;
     // Under an address-space limit (`ulimit -v`, Linux), the bytes each thread is counted for when the threads are
     // fitted to it, on top of the jobs' budget; fewer threads run than asked when they don't fit. Speed only.
     thread_memory = 64 << 20, 0, ANY;

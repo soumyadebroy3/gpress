@@ -563,7 +563,7 @@ fast path does at engine level 0, so `rewrite_image_level_0` and the rules of th
 | `rewrite_table_predictor_min_gain` | 10 | 0 | 100 | A width of `rewrite_table_predictor_widths` is tried only when the order-0 cost of its differences is this percent or more under that of the plain bytes. |
 | `rewrite_table_rank_level` | 10 | 1 | 12 | The fast encoder's level that the width of `rewrite_table_predictor_widths` and the plain bytes are ranked with. |
 | `rewrite_table_max_columns` | 250,000 | 1 | 16,777,216 | A width of `rewrite_table_predictor_widths` is tried only when its row holds at most this many records (its /Columns): pypdf reads at most 250,000. |
-| `rewrite_jobs_decoded_budget` | 67,108,864 | 0 | 67,108,864 | The decoded bytes the stream jobs running at once hold between them, and so do the plan's counts: a job weighs what its last general filter decodes to and what its earlier filters hold (two of their outputs at a time, each at most what its input can decode to). Past it they start in runs that fit, in the order they would start, one alone when it is heavier; 0: one at a time, but those that weigh nothing (a stream kept as it is, the count of a lone filter) together. Speed and memory only; never changes the output. |
+| `rewrite_jobs_decoded_budget` | 67,108,864 | 0 | 1,099,511,627,776 | The decoded bytes the stream jobs running at once hold between them, and so do the plan's counts: a job weighs what its last general filter decodes to and what its earlier filters hold (two of their outputs at a time, each at most what its input can decode to). Past it they start in runs that fit, in the order they would start, one alone when it is heavier; 0: one at a time, but those that weigh nothing (a stream kept as it is, the count of a lone filter) together. Speed and memory only; never changes the output. Raised, more jobs run side by side and the memory `SECURITY.md` counts grows with it. |
 | `rewrite_thread_memory` | 67,108,864 | 0 | 1,099,511,627,776 | Under an address-space limit (`ulimit -v`, Linux), the bytes each thread is counted for when `optimize` fits the threads to it (see `threads`); fewer run than asked when they don't fit. Speed only; never changes the output. |
 | `rewrite_object_streams` | 1 | 0 | 1 | Small objects are packed into object streams (1) or written one by one (0). |
 | `rewrite_object_stream_order` | 0 | 0 | 1 | The order of the objects in the object streams: 0 by kind (dictionaries by type and subtype, then arrays, then the rest), 1 by object number. |
@@ -639,12 +639,12 @@ Why the ranges end where they do:
   are at least 1, so an output is never as large as what it replaces.
 - A highest value of 1,099,511,627,776 (1 TiB) is more than any input at the default `max_input` (1 GiB):
   it means "never" or "always".
-- `rewrite_max_predictor_image`, `rewrite_rank_together`, `rewrite_jobs_decoded_budget`, `rewrite_most_saves` and
-  `rewrite_saves_length_factor` bound the memory and time a hostile file can make the rewrite take (the
-  predictor search holds copies of an image, candidates ranked side by side each hold their input, the stream
-  jobs running at once hold their decoded bytes, and every earlier save is read as a file of its own;
-  SECURITY.md counts on them), so their highest values are their defaults: a setting can lower them but not
-  raise them.
+- `rewrite_max_predictor_image`, `rewrite_rank_together`, `rewrite_most_saves` and `rewrite_saves_length_factor`
+  bound the memory and time a hostile file can make the rewrite take (the predictor search holds copies of an
+  image, candidates ranked side by side each hold their input, and every earlier save is read as a file of its
+  own; SECURITY.md counts on them), so their highest values are their defaults: a setting can lower them but not
+  raise them. `rewrite_jobs_decoded_budget` bounds what the stream jobs running at once hold in the same way, but
+  it can be raised, for speed on a machine with memory to spare: the bound grows with it.
 - `rewrite_table_max_columns` ends at 16,777,216, the most /Columns gpress's own predictor decoder reads (the
   output is read back with it).
 - `rewrite_jpeg_code_orders` keeps at least one order, and `rewrite_predictor_sample_bands` at least one band.

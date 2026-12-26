@@ -52,13 +52,13 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   search. A stream tried as a table of records (the rule `rewrite_table_predictor_widths`, under the same 48 MiB)
   adds its differences, as many bytes as its content, and their encodes, the ranking's and then the full one.
 - E: one encoder's working set at the effort, about 42 MB at effort 40 (measured).
-- BUDGET, 64 MiB (the rule `rewrite_jobs_decoded_budget`, which can only lower it): the decoded bytes the stream
-  jobs running at once hold between them (below). J holds three copies of a job's decoded bytes, and up to six for
-  an image whose predictor is chosen again: with the budget, the copies the jobs running at once hold come to at
-  most 6 x BUDGET between them, or six of one job heavier than that, which runs alone (Peak(1) counts it), however
-  many threads; that is less than (T - 1) x J when the jobs are large. What J holds besides (a 1-bit image's
-  changing elements in a JBIG2 trial, up to 64 MiB twice, whose job weighs its stored bytes; the self-check's
-  copies) is not under the budget.
+- BUDGET, 64 MiB (the rule `rewrite_jobs_decoded_budget`; raised, the bound grows with it): the decoded bytes the
+  stream jobs running at once hold between them (below). J holds three copies of a job's decoded bytes, and up to
+  six for an image whose predictor is chosen again: with the budget, the copies the jobs running at once hold come
+  to at most 6 x BUDGET between them, or six of one job heavier than that, which runs alone (Peak(1) counts it),
+  however many threads; that is less than (T - 1) x J when the jobs are large. What J holds besides (a 1-bit
+  image's changing elements in a JBIG2 trial, up to 64 MiB twice, whose job weighs its stored bytes; the
+  self-check's copies) is not under the budget.
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
   candidates are ranked side by side only up to this size, and one after another above it; so are its two full
   encodes, when a thread is spare.
