@@ -88,8 +88,14 @@ pub fn is_general(name: &[u8]) -> bool {
 /// Decodes one general stage. For Flate and LZW the predictor is NOT undone: the result is what the
 /// compressor saw, so re-encoding it with the same DecodeParms gives the same data back.
 pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
+    decode_stage_to(st, data, limit, None)
+}
+
+/// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): Flate then takes its
+/// buffer once, at that size (see `inflate_to`). The result is the same.
+pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<usize>) -> Result<Vec<u8>, FilterError> {
     match st.name.as_slice() {
-        b"FlateDecode" => match zlib::unwrap(data, limit) {
+        b"FlateDecode" => match zlib::unwrap_to(data, limit, expected) {
             Ok(u) => Ok(u.data),
             Err(zlib::ZlibError::Inflate(crate::flate::InflateError::TooLarge)) => Err(FilterError::TooLarge),
             Err(_) => Err(FilterError::Bad("flate")),
@@ -450,6 +456,25 @@ mod tests {
         }
         assert_eq!(decoded_size(&flate, &z, usize::MAX), Ok(text.len()));
         assert_eq!(decoded_size(&flate, &z, text.len() - 1), Err(FilterError::TooLarge));
+    }
+
+    #[test]
+    fn a_counted_flate_stage_takes_the_counted_buffer() {
+        let text = b"0 0 m 100 100 l S ".repeat(5000);
+        let z = crate::flate::deflate_zlib(&text, &crate::flate::Options::quick());
+        let flate = Stage { name: b"FlateDecode".to_vec(), parms: None };
+        let n = text.len();
+        for expected in [None, Some(0), Some(n - 1), Some(n), Some(2 * n), Some(usize::MAX)] {
+            for limit in [4 * n, n, n - 1] {
+                assert_eq!(decode_stage_to(&flate, &z, limit, expected), decode_stage(&flate, &z, limit));
+            }
+        }
+        // The count reaches the inflater (see `inflate_to`).
+        for expected in [n, 2 * n] {
+            let held = crate::flate::inflate::inflate_to(&z[2..], usize::MAX, expected).unwrap().data.capacity();
+            assert_eq!(decode_stage_to(&flate, &z, usize::MAX, Some(expected)).unwrap().capacity(), held);
+            assert_eq!(crate::flate::zlib::unwrap_to(&z, usize::MAX, Some(expected)).unwrap().data.capacity(), held);
+        }
     }
 
     #[test]

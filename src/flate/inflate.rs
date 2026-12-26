@@ -217,7 +217,14 @@ fn fixed_decoders() -> &'static Pair {
 
 /// Inflates a raw Deflate stream. `limit` caps the output size (protection against decompression bombs).
 pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
-    let mut out = Out::new(input, limit, 1 << 26, None);
+    inflate_to(input, limit, input.len().saturating_mul(4).min(1 << 26))
+}
+
+/// `inflate` with room for `expected` bytes of output (never more than `limit`) taken at the start: a caller that
+/// has counted the output (`inflate_pieces`) gets a buffer of that size, which never grows. A count off the mark
+/// costs room or growth, never another result, as long as the room it asks for can be had.
+pub fn inflate_to(input: &[u8], limit: usize, expected: usize) -> Result<Inflated, InflateError> {
+    let mut out = Out::new(expected, limit, None);
     let consumed = run(input, &mut out)?;
     out.buf.truncate(out.n);
     Ok(Inflated { data: out.buf, consumed })
@@ -232,7 +239,7 @@ pub fn inflate_pieces(
     limit: usize,
     mut sink: impl FnMut(&[u8]) -> bool,
 ) -> Result<Option<(usize, usize)>, InflateError> {
-    let mut out = Out::new(input, limit, SLIDE_AT, Some(&mut sink));
+    let mut out = Out::new(input.len().saturating_mul(4).min(SLIDE_AT), limit, Some(&mut sink));
     let consumed = run(input, &mut out)?;
     out.hand_over();
     Ok((!out.stopped).then_some((out.gone + out.n, consumed)))
@@ -266,8 +273,8 @@ struct Out<'a> {
 }
 
 impl<'a> Out<'a> {
-    fn new(input: &[u8], limit: usize, most: usize, sink: Option<Sink<'a>>) -> Out<'a> {
-        let cap = input.len().saturating_mul(4).min(limit).min(most) + SLACK;
+    fn new(expected: usize, limit: usize, sink: Option<Sink<'a>>) -> Out<'a> {
+        let cap = expected.min(limit).saturating_add(SLACK);
         Out { buf: Vec::with_capacity(cap), n: 0, gone: 0, limit, sink, handed: 0, stopped: false }
     }
 
@@ -748,11 +755,29 @@ mod tests {
             }
             let raw = w.finish();
             let mut sink = |_: &[u8]| true;
-            let mut out = Out::new(&raw, usize::MAX, SLIDE_AT, Some(&mut sink));
+            let mut out = Out::new(raw.len().saturating_mul(4).min(SLIDE_AT), usize::MAX, Some(&mut sink));
             run(&raw, &mut out).unwrap();
             // It never shrinks, so this is the most it was.
             assert!(out.buf.capacity() <= MOST_HELD, "{n} stored bytes: {}", out.buf.capacity());
         }
+    }
+
+    #[test]
+    fn a_counted_output_takes_its_buffer_once() {
+        let text = b"0 0 m 100 100 l S ".repeat(5000);
+        let raw = crate::flate::deflate(&text, &crate::flate::Options::quick());
+        let n = text.len();
+        // Room for the count (no more than the limit) and the slack, taken at the start: it never grows.
+        for (expected, limit) in [(n, usize::MAX), (2 * n, usize::MAX), (usize::MAX, n), (usize::MAX, 2 * n)] {
+            let out = inflate_to(&raw, limit, expected).unwrap();
+            assert!(out.data == text && out.consumed == raw.len());
+            assert_eq!(out.data.capacity(), expected.min(limit) + SLACK, "{expected} {limit}");
+        }
+        // A count short of the output: it grows as without one. The output never depends on the count.
+        for expected in [0, 1, n / 2, n - 1] {
+            assert!(inflate_to(&raw, usize::MAX, expected).unwrap().data == text);
+        }
+        assert_eq!(inflate_to(&raw, n - 1, n).map(|o| o.data.len()), Err(InflateError::TooLarge));
     }
 
     #[test]
