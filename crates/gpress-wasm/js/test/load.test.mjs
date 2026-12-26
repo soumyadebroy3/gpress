@@ -19,6 +19,38 @@ async function works(source) {
   g.optimize(pdf, { effort: 0 });
 }
 
+test("the module is built with fixed-width SIMD", () => {
+  // The vector parse gives the bytes of the plain one, so only the module itself shows that the build's
+  // target feature took effect: a function with a v128 local (type 0x7b) in the code section (id 10).
+  let p = 8;
+  const leb = () => {
+    let value = 0;
+    for (let scale = 1; ; scale *= 128) {
+      const byte = wasm[p++];
+      assert.notEqual(byte, undefined, "the module is cut short");
+      value += (byte & 127) * scale;
+      if (byte < 128) return value;
+    }
+  };
+  let vectors = false;
+  while (p < wasm.length) {
+    const id = wasm[p++];
+    const size = leb();
+    const end = p + size;
+    for (let bodies = id === 10 ? leb() : 0; bodies > 0; bodies--) {
+      const length = leb();
+      const next = p + length;
+      for (let groups = leb(); groups > 0; groups--) {
+        leb();
+        vectors ||= wasm[p++] === 0x7b;
+      }
+      p = next;
+    }
+    p = end;
+  }
+  assert.ok(vectors);
+});
+
 test("the module loads from bytes of every kind", async () => {
   const at = new Uint8Array(wasm.length + 40);
   at.set(wasm, 37);

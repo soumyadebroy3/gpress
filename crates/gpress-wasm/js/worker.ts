@@ -12,7 +12,8 @@
  * "AbortError" DOMException unless abort() was given another), a "TimeoutError" DOMException, or after close()
  * an "AbortError", and the next call starts a fresh worker. The input is copied to the worker
  * (the caller keeps its bytes); the result's bytes are moved back, not copied. In a browser the worker is a
- * module worker, and a signal needs AbortSignal.throwIfAborted: Chrome 100, Firefox 114, Safari 15.4.
+ * module worker, and a signal needs AbortSignal.throwIfAborted: with the module's own floor (gpress.ts),
+ * Chrome 100, Firefox 114, Safari 16.4.
  */
 import { Gpress, GpressError, GpressFeatureError } from "./gpress.js";
 import type { ExpandOptions, Feature, GpressOptions, GpressResult, SizedResult, Source } from "./gpress.js";
