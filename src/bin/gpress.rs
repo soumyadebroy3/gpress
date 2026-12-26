@@ -171,31 +171,40 @@ fn most_arguments(command: &str) -> usize {
 /// The flags that fine-tune the strong encoder's settings in the deflate tools.
 const TUNING: [&str; 8] = ["--iter", "--exact", "--chain", "--nice", "--nosplit", "--noalt", "--nomulti", "--nopolish"];
 
-/// glibc's malloc with its mmap threshold held at 512 KiB. Left alone, glibc raises the threshold to the size of each
-/// large block freed (up to 32 MiB on a 64-bit system), and from then on the encoders' buffers of that size come out of
-/// the heaps instead of mappings of their own: a freed one goes back to the system only when it is at a heap's end, so
-/// several threads leave the peak about a sixth higher on large files. Setting the value, to anything, is what stops
-/// glibc moving it. glibc's starting value, 128 KiB, maps and unmaps each buffer of 128 to 512 KiB taken again and
-/// again (on an idle machine, two to three times the CPU packing a file of many saves). A host that sets the threshold
-/// itself (`MALLOC_MMAP_THRESHOLD_`, or `glibc.malloc.mmap_threshold` in `GLIBC_TUNABLES`) keeps its value. The library
-/// never does this: the allocator is its caller's.
+/// glibc's malloc with its mmap threshold held at 640 KiB and its trim threshold at 1 MiB. Left alone, glibc raises
+/// the mmap threshold to the size of each large block freed (up to 32 MiB on a 64-bit system), and from then on the
+/// encoders' buffers of that size come out of the heaps instead of mappings of their own: a freed one goes back to the
+/// system only when it is at a heap's end, so several threads leave the peak about a quarter higher on large files.
+/// Setting either value, to anything, is what stops glibc moving them. 640 KiB is above the match finder's table of
+/// 512 KiB, which the Deflate encoder takes again for each segment and a threshold of 512 KiB would map afresh each
+/// time; and with the threshold set, glibc gives back the free memory at a heap's end once it is over 128 KiB, the
+/// same table again, unless the trim threshold is raised: at 1 MiB it stays for the next segment. glibc's starting
+/// mmap threshold, 128 KiB, maps and unmaps each buffer of 128 to 512 KiB taken again and again (on an idle machine,
+/// two to three times the CPU packing a file of many saves). A host that sets either itself (`MALLOC_MMAP_THRESHOLD_`
+/// or `MALLOC_TRIM_THRESHOLD_`, or `glibc.malloc.mmap_threshold` or `glibc.malloc.trim_threshold` in
+/// `GLIBC_TUNABLES`) keeps the allocator as glibc has it. The library never does this: the allocator is its caller's.
 /// The program's only unsafe code, allowed here alone (`#![deny(unsafe_code)]`). Called first in `main` only:
 /// `mallopt` is not safe beside other threads.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[allow(unsafe_code)]
 fn pin_mmap_threshold() {
-    let tunable =
-        std::env::var_os("GLIBC_TUNABLES").is_some_and(|v| v.to_string_lossy().contains("malloc.mmap_threshold"));
-    if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_some() || tunable {
+    let tunables = std::env::var_os("GLIBC_TUNABLES").map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+    let host = ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_"].iter().any(|v| std::env::var_os(v).is_some())
+        || ["malloc.mmap_threshold", "malloc.trim_threshold"].iter().any(|t| tunables.contains(t));
+    if host {
         return;
     }
     // SAFETY: glibc's own declaration, `int mallopt(int param, int value)`.
     unsafe extern "C" {
         fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
     }
+    const M_TRIM_THRESHOLD: std::ffi::c_int = -1;
     const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
     // SAFETY: mallopt takes two integers and only sets a tunable of the allocator; called before any thread starts.
-    unsafe { mallopt(M_MMAP_THRESHOLD, 512 << 10) };
+    unsafe {
+        mallopt(M_MMAP_THRESHOLD, 640 << 10);
+        mallopt(M_TRIM_THRESHOLD, 1 << 20);
+    }
 }
 
 fn main() {

@@ -56,23 +56,31 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   candidates are ranked side by side only up to this size, and one after another above it; so are its two full
   encodes, when a thread is spare.
 
-It is an estimate: memory the allocator keeps after a free, and jobs whose peaks fall at the same time, come on
-top. On Linux with glibc the command line holds glibc's mmap threshold at 512 KiB (`pin_mmap_threshold` in
-`src/bin/gpress.rs`) unless the host set one (`MALLOC_MMAP_THRESHOLD_`, or `glibc.malloc.mmap_threshold` in
-`GLIBC_TUNABLES`), so a larger buffer freed goes back to the system at once instead of staying in a thread's heap:
-over the 907 corpus files at effort 40 with 4 threads (one run of each file beside one with no pin) the highest peak
-went from 199.1 to 171.0 MiB and the sum from 8,523 to 7,881 MiB (-7.5%), in about the same time (CPU -0.5%, wall
--2.2%). That is 80 to 86% of what glibc's starting value, 128 KiB, cuts of the highest peak and about 72% of what it
-cuts of the sum; 128 KiB is not used because it maps and unmaps each buffer of 128 to 512 KiB taken again and again
-(packing `bench/security.py`'s unlinked_saves.pdf took two to three times the CPU of no pin on an idle machine, at
-512 KiB the same). At one thread the pin costs up to about 3% more CPU (in four runs on a shared machine, +1.3% and
-+2.0% at effort 0, +2.8% and -1.0% at effort 20), and the system time rises in every run, by 0.1 to 2.3 s for each
-pass over the corpus: a buffer over 512 KiB is mapped afresh each time it is taken, and its pages faulted in. A host
-that prefers the CPU sets `MALLOC_MMAP_THRESHOLD_` itself, which turns the pin off; a program using the library gets
-the pin's effect with `MALLOC_MMAP_THRESHOLD_=524288`. Measured in October, before the pin: the case that holds the
-most per job of those measured, a file of eight RGB images of 8.3 MB of samples each (44.9 MB) at effort 40, took 193
-MiB with 1 thread, 335 to 352 MiB with 2, 566 to 569 with 4 and 953 with 8: up to about 10% over the formula with 2
-threads, under it with 4 and 8. On the 120-file sample it holds by a wide margin.
+It is an estimate: memory the allocator keeps after a free, and jobs whose peaks fall at the same time, come on top.
+On Linux with glibc the command line holds glibc's mmap threshold at 640 KiB and its trim threshold at 1 MiB
+(`pin_mmap_threshold` in `src/bin/gpress.rs`) unless the host set either (`MALLOC_MMAP_THRESHOLD_` or
+`MALLOC_TRIM_THRESHOLD_`, or `glibc.malloc.mmap_threshold` or `glibc.malloc.trim_threshold` in `GLIBC_TUNABLES`), so
+a larger buffer freed goes back to the system at once instead of staying in a thread's heap: over the 907 corpus
+files at effort 40 with 4 threads (two runs of each file beside two with no pin, the lower peak of each) the highest
+peak went from 208.8 to 167.0 MiB and the sum from 9,098 to 8,373 MiB (-8.0%). The CPU of those two passes was 6.1%
+and 2.9% higher, the wall time 5.6% and 3.5%, and the system time 1.3 and 0.7 s; but on the machine measured one
+file's slowest run took up to 65% more CPU than its fastest, and the fastest of four runs of GeoTopo.pdf and of six
+of pikepdf's graph.pdf, which made most of the difference, came out the same or faster (-0.3% and -4.8%). 640 KiB is
+above the match finder's table of 512 KiB, which the Deflate encoder takes again for each segment: a threshold of
+512 KiB maps that table afresh each time and faults its pages in (issue6605.pdf at effort 20 and one thread: about
+12,700 page faults at 512 KiB, 529 with no pin, 450 with the pin). With the threshold set, glibc gives back the free
+memory at a heap's end once it is over 128 KiB, the same table again, unless the trim threshold is raised: at 1 MiB
+it stays for the next segment. glibc's starting mmap threshold, 128 KiB, is not used because it maps and unmaps each
+buffer of 128 to 512 KiB taken again and again (packing `bench/security.py`'s unlinked_saves.pdf took two to three
+times the CPU of no pin on an idle machine; with the pin, 1.38 s of CPU against 1.64 s). At one thread the pin costs
+no CPU the machine measured can resolve: summing each file's fastest run over the corpus, +0.1% at effort 0 (five
+runs) and -0.9% at effort 20 (three), the system time up by at most 0.23 and 0.68 s for each pass. A host that
+prefers glibc's own behaviour sets either variable itself, which turns the pin off; a program using the library gets
+the pin's effect with `MALLOC_MMAP_THRESHOLD_=655360 MALLOC_TRIM_THRESHOLD_=1048576`. Measured in October, before
+the pin: the case that holds the most per job of those measured, a file of eight RGB images of 8.3 MB of samples
+each (44.9 MB) at effort 40, took 193 MiB with 1 thread, 335 to 352 MiB with 2, 566 to 569 with 4 and 953 with 8: up
+to about 10% over the formula with 2 threads, under it with 4 and 8. On the 120-file sample it holds by a wide
+margin.
 
 No more stream jobs run at once than there are threads. The stream map takes every free thread when it
 starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no stream job is left
