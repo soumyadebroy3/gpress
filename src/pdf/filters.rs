@@ -34,7 +34,7 @@ fn full_name(n: &[u8]) -> Vec<u8> {
 /// The filter chain of a stream dictionary, or None if it is malformed (e.g. parameters that don't line up) or
 /// readers differ on its parameters: with a /DP (Poppler, MuPDF and pdf.js read it as /DecodeParms, PDFium and qpdf
 /// don't), or with one filter's parameters in the other form, an array for a name or a dictionary for an array
-/// (qpdf reads them, the others don't).
+/// (qpdf reads them, the others don't), or with RunLengthDecode twice in a row (MuPDF then decodes nothing).
 /// Indirect references in Filter or DecodeParms are not resolved here: such chains are reported as None.
 pub fn chain(d: &Dict) -> Option<Vec<Stage>> {
     if d.has(b"DP") {
@@ -52,6 +52,9 @@ pub fn chain(d: &Dict) -> Option<Vec<Stage>> {
         }
         _ => return None,
     };
+    if names.windows(2).any(|w| w[0] == b"RunLengthDecode" && w[1] == b"RunLengthDecode") {
+        return None;
+    }
     let listed = d.name(b"Filter").is_none();
     let parms: Vec<Option<Dict>> = match d.get(b"DecodeParms") {
         None | Some(Obj::Null) => vec![None; names.len()],
@@ -88,8 +91,14 @@ pub fn is_general(name: &[u8]) -> bool {
 /// Decodes one general stage. For Flate and LZW the predictor is NOT undone: the result is what the
 /// compressor saw, so re-encoding it with the same DecodeParms gives the same data back.
 pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
+    decode_stage_to(st, data, limit, None)
+}
+
+/// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): Flate then takes its
+/// buffer once, at that size (see `inflate_to`). The result is the same.
+pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<usize>) -> Result<Vec<u8>, FilterError> {
     match st.name.as_slice() {
-        b"FlateDecode" => match zlib::unwrap(data, limit) {
+        b"FlateDecode" => match zlib::unwrap_to(data, limit, expected) {
             Ok(u) => Ok(u.data),
             Err(zlib::ZlibError::Inflate(crate::flate::InflateError::TooLarge)) => Err(FilterError::TooLarge),
             Err(_) => Err(FilterError::Bad("flate")),
@@ -453,6 +462,25 @@ mod tests {
     }
 
     #[test]
+    fn a_counted_flate_stage_takes_the_counted_buffer() {
+        let text = b"0 0 m 100 100 l S ".repeat(5000);
+        let z = crate::flate::deflate_zlib(&text, &crate::flate::Options::quick());
+        let flate = Stage { name: b"FlateDecode".to_vec(), parms: None };
+        let n = text.len();
+        for expected in [None, Some(0), Some(n - 1), Some(n), Some(2 * n), Some(usize::MAX)] {
+            for limit in [4 * n, n, n - 1] {
+                assert_eq!(decode_stage_to(&flate, &z, limit, expected), decode_stage(&flate, &z, limit));
+            }
+        }
+        // The count reaches the inflater (see `inflate_to`).
+        for expected in [n, 2 * n] {
+            let held = crate::flate::inflate::inflate_to(&z[2..], usize::MAX, expected).unwrap().data.capacity();
+            assert_eq!(decode_stage_to(&flate, &z, usize::MAX, Some(expected)).unwrap().capacity(), held);
+            assert_eq!(crate::flate::zlib::unwrap_to(&z, usize::MAX, Some(expected)).unwrap().data.capacity(), held);
+        }
+    }
+
+    #[test]
     fn the_ascii_decoders_stop_at_the_limit() {
         // Each output up to its exact length is allowed, one byte less is refused: whole groups, a "z", the
         // last partial group, and a lone last hex digit alike. Through `decode_stage` as for every caller.
@@ -506,6 +534,10 @@ mod tests {
             ("<</Filter/FlateDecode/DecodeParms[null]>>", true),
             ("<</Filter/FlateDecode/DP<</Predictor 2>>>>", false),
             ("<</DP<</Predictor 2>>>>", false),
+            ("<</Filter[/RunLengthDecode/FlateDecode]>>", true),
+            ("<</Filter[/RunLengthDecode/RL/FlateDecode]>>", false),
+            ("<</Filter[/RL/FlateDecode/RL]>>", true),
+            ("<</Filter[/FlateDecode/RL/RunLengthDecode]>>", false),
         ] {
             let Obj::Dict(dict) = crate::pdf::parse::Lexer::new(d.as_bytes(), 0).parse_obj().unwrap() else { panic!() };
             assert_eq!(chain(&dict).is_some(), ok, "{d}");
