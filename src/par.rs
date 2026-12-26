@@ -129,10 +129,10 @@ impl Pool {
     }
 }
 
-/// The most threads the default gives. Memory grows with the threads, each working on a decoded stream of its
-/// own, and nothing yet bounds what the pool's items hold at once, so the default stops at 8. This cap goes
-/// once a byte budget on pool items exists; the default is then every core, up to `api::MAX_THREADS`. A count
-/// the caller gives can be anything up to `api::MAX_THREADS`.
+/// The most threads the default gives. What a PDF's stream jobs decode at once is held to a budget
+/// ([`map_within`]), but each thread still has an encoder's working set and, with glibc, a heap of its own, and
+/// more than 8 cores have not been measured, so the default stops at 8. A count the caller gives can be anything
+/// up to `api::MAX_THREADS`.
 pub const DEFAULT_MAX: usize = 8;
 
 /// The default thread count: every core the machine offers, at most `DEFAULT_MAX`.
@@ -143,6 +143,53 @@ pub fn default_threads() -> usize {
 /// The thread count for a machine that offers `cores` (unknown: 1), within 1 to `DEFAULT_MAX`.
 fn threads_for(cores: Option<usize>) -> usize {
     cores.unwrap_or(1).clamp(1, DEFAULT_MAX)
+}
+
+/// What each helper thread's heap reserves of the address space: glibc gives a thread an arena of its own, a heap
+/// of 64 MiB on a 64-bit machine (`HEAP_MAX_SIZE`), mapped whole whatever is used of it. Other allocators: 0.
+const THREAD_HEAP: usize =
+    if cfg!(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64")) { 64 << 20 } else { 0 };
+
+/// How many of `threads` (1 to [`MAX_THREADS`]) fit the address-space limit (`ulimit -v`; Linux only), each
+/// counted for `each` bytes and a heap ([`THREAD_HEAP`]) but the calling thread, with `held` bytes of the work on
+/// top and what the process maps already. At least 1; `threads` without a limit or where it can't be read. Only
+/// a thread count: never the output.
+pub fn with_room(threads: usize, each: usize, held: usize) -> usize {
+    let threads = threads.clamp(1, MAX_THREADS);
+    match free_address_space() {
+        Some(free) if threads > 1 => fitting(threads, each, held, free),
+        _ => threads,
+    }
+}
+
+/// The most threads, up to `threads`, whose memory fits in `free` bytes (see [`with_room`]); at least 1.
+fn fitting(threads: usize, each: usize, held: usize, free: usize) -> usize {
+    let need =
+        |t: usize| (t - 1).saturating_mul(THREAD_HEAP).saturating_add(t.saturating_mul(each)).saturating_add(held);
+    (2..=threads).rev().find(|&t| need(t) <= free).unwrap_or(1)
+}
+
+/// The address space the process may still map: its soft limit less what it maps now. None without a limit, where
+/// /proc can't be read, and off Linux.
+fn free_address_space() -> Option<usize> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let limit = limit_in(&std::fs::read_to_string("/proc/self/limits").ok()?)?;
+    let size = size_in(&std::fs::read_to_string("/proc/self/status").ok()?)?;
+    Some(limit.saturating_sub(size))
+}
+
+/// The soft limit of "Max address space" in /proc/self/limits, in bytes; None when it is unlimited.
+fn limit_in(limits: &str) -> Option<usize> {
+    let line = limits.lines().find_map(|l| l.strip_prefix("Max address space"))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
+/// VmSize in /proc/self/status, in bytes.
+fn size_in(status: &str) -> Option<usize> {
+    let kib: usize = status.lines().find_map(|l| l.strip_prefix("VmSize:"))?.split_whitespace().next()?.parse().ok()?;
+    kib.checked_mul(1024)
 }
 
 /// Starts `f` on a new thread of scope `s`. None when the system refuses one (thread or process limits);
@@ -274,6 +321,44 @@ pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: i
         .collect()
 }
 
+/// [`map`] with the pieces in flight held to `budget` between them by their `weights` (one piece each, in index
+/// order). The pieces are cut, in the order given, into runs that fit (a run starts with the next piece whatever
+/// it weighs, so one heavier than `budget` runs alone), and the runs are mapped one after another. The runs
+/// follow from the weights alone and every piece is the same call wherever it lands, so the results are the
+/// same; no thread waits for room. Weights that fit in all, or no pool to share: [`map`] as it is.
+pub fn map_within<R: Send>(
+    pool: Option<&Pool>,
+    order: Option<&[usize]>,
+    weights: &[usize],
+    budget: usize,
+    f: impl Fn(usize) -> R + Sync,
+) -> Vec<R> {
+    let n = weights.len();
+    let fits = weights.iter().try_fold(0usize, |sum, &w| sum.checked_add(w).filter(|&s| s <= budget)).is_some();
+    if fits || pool.is_none_or(|p| p.threads < 2) {
+        return map(pool, n, order, f);
+    }
+    let at = |k: usize| order.map_or(k, |o| o[k]);
+    let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    let mut k = 0;
+    while k < n {
+        let mut held = weights[at(k)];
+        let mut end = k + 1;
+        while end < n && held.checked_add(weights[at(end)]).is_some_and(|h| h <= budget) {
+            held += weights[at(end)];
+            end += 1;
+        }
+        let run: Vec<usize> = (k..end).map(at).collect();
+        #[cfg(test)]
+        tests::RUNS.set(tests::RUNS.get() + 1);
+        for (&i, r) in run.iter().zip(map(pool, run.len(), None, |j| f(run[j]))) {
+            out[i] = Some(r);
+        }
+        k = end;
+    }
+    out.into_iter().map(|r| r.expect("every piece is done")).collect()
+}
+
 /// Random pauses in the pool, so that tests see many orders of events (tests only; nothing in a release
 /// build).
 #[cfg(test)]
@@ -326,6 +411,8 @@ pub(crate) mod tests {
     thread_local! {
         /// Threads this thread may still start before `spawn` acts as if the system refused (tests only).
         static SPAWNS_LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
+        /// Runs `map_within` started on this thread (tests only).
+        pub(crate) static RUNS: Cell<usize> = const { Cell::new(0) };
     }
 
     /// While it lives, `spawn` called from this thread succeeds `n` more times, then fails like a system at
@@ -413,7 +500,7 @@ pub(crate) mod tests {
         assert_eq!(threads_for(Some(DEFAULT_MAX)), DEFAULT_MAX);
         assert_eq!(threads_for(Some(DEFAULT_MAX + 1)), DEFAULT_MAX);
         assert_eq!(threads_for(Some(1024)), DEFAULT_MAX);
-        // The owner's cap until a byte budget on pool items exists (bench/security.py repeats it).
+        // The owner's cap until more cores are measured (bench/security.py repeats it).
         assert_eq!(threads_for(Some(1024)), 8);
         assert_eq!(threads_for(None), 1);
         assert_eq!(threads_for(Some(0)), 1);
@@ -665,5 +752,91 @@ pub(crate) mod tests {
                 all_back(&pool);
             }
         }
+    }
+
+    #[test]
+    fn pieces_in_flight_weigh_at_most_the_budget() {
+        // Weights of every size, some over the budget; the order given starts the heaviest first.
+        let weights: Vec<usize> = (0..40).map(|i| [0, 3, 10, 25, 1, 7][i % 6] * (1 + i % 5)).collect();
+        let mut order: Vec<usize> = (0..40).collect();
+        order.sort_by_key(|&i| (std::cmp::Reverse(weights[i]), i));
+        let want: Vec<usize> = (0..40).map(|i| i * 3 + 1).collect();
+        for threads in [1, 2, 4, 8] {
+            for budget in [0, 5, 30, 100, usize::MAX] {
+                for seed in [0, 3] {
+                    let pool = Pool::new(threads);
+                    let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                    let got = jitter::with(seed, || {
+                        map_within(Some(&pool), Some(&order), &weights, budget, |i| {
+                            most.fetch_max(now.fetch_add(weights[i], Ordering::SeqCst) + weights[i], Ordering::SeqCst);
+                            std::thread::yield_now();
+                            now.fetch_sub(weights[i], Ordering::SeqCst);
+                            i * 3 + 1
+                        })
+                    });
+                    assert_eq!(got, want, "{threads} threads, budget {budget}");
+                    let heaviest = *weights.iter().max().unwrap();
+                    if threads > 1 {
+                        assert!(most.into_inner() <= budget.max(heaviest), "{threads} threads, budget {budget}");
+                    }
+                    all_back(&pool);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn runs_follow_the_weights_alone() {
+        let pool = Pool::new(4);
+        let runs = |weights: &[usize], budget: usize| {
+            RUNS.set(0);
+            assert_eq!(map_within(Some(&pool), None, weights, budget, |i| i), (0..weights.len()).collect::<Vec<_>>());
+            RUNS.get()
+        };
+        // Weights that fit in all: one map, as without a budget.
+        assert_eq!(runs(&[10, 20, 30], 60), 0);
+        assert_eq!(runs(&[], 0), 0);
+        // Runs of consecutive pieces while they fit; one heavier than the budget alone.
+        assert_eq!(runs(&[10, 20, 30, 40], 60), 2);
+        assert_eq!(runs(&[100, 0, 0, 10, 50], 60), 2);
+        assert_eq!(runs(&[5, 5, 5], 0), 3);
+        assert_eq!(runs(&[usize::MAX, usize::MAX], usize::MAX), 2);
+        // No pool, or a pool of one thread: one piece at a time already.
+        RUNS.set(0);
+        assert_eq!(map_within(None, None, &[10, 20], 0, |i| i), vec![0, 1]);
+        assert_eq!(map_within(Some(&Pool::new(1)), None, &[10, 20], 0, |i| i), vec![0, 1]);
+        assert_eq!(RUNS.get(), 0);
+    }
+
+    #[test]
+    fn the_threads_that_fit_an_address_space_limit() {
+        const MIB: usize = 1 << 20;
+        // A 512 MB limit (`prlimit --as=512000000`) with 21 MiB mapped, 64 MiB a thread, three copies of a 64 MiB
+        // budget and a small file: 2 threads with glibc's heaps (64-bit Linux), 4 without.
+        let glibc = cfg!(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"));
+        let heap = if glibc { 64 * MIB } else { 0 };
+        let free = 512_000_000 - 21 * MIB;
+        assert_eq!(fitting(8, 64 * MIB, 192 * MIB, free), if glibc { 2 } else { 4 });
+        // Nothing fits: still the calling thread. Room for all: as many as asked.
+        assert_eq!(fitting(8, 64 * MIB, usize::MAX, free), 1);
+        assert_eq!(fitting(8, usize::MAX, 0, free), 1);
+        assert_eq!(fitting(8, 0, 0, usize::MAX), 8);
+        assert_eq!(fitting(8, 64 * MIB, 192 * MIB, 2000 * MIB), 8);
+        // Exactly at the edge.
+        let need = |t: usize| (t - 1) * heap + t * 64 * MIB + 192 * MIB;
+        assert_eq!(fitting(8, 64 * MIB, 192 * MIB, need(5)), 5);
+        assert_eq!(fitting(8, 64 * MIB, 192 * MIB, need(5) - 1), 4);
+        assert_eq!(with_room(1, usize::MAX, usize::MAX), 1);
+        assert_eq!(with_room(0, usize::MAX, usize::MAX), 1);
+        assert!(with_room(1000, 0, 0) <= MAX_THREADS);
+        // /proc's formats (Linux 6), the soft limit first.
+        let limits = "Limit                     Soft Limit           Hard Limit           Units     \n\
+                      Max stack size            8388608              unlimited            bytes     \n\
+                      Max address space         512000000            unlimited            bytes     \n";
+        assert_eq!(limit_in(limits), Some(512_000_000));
+        assert_eq!(limit_in(&limits.replace("512000000 ", "unlimited ")), None);
+        assert_eq!(limit_in("Max stack size 8388608 unlimited bytes\n"), None);
+        assert_eq!(size_in("Name:\tgpress\nVmPeak:\t   12000 kB\nVmSize:\t    3556 kB\n"), Some(3556 * 1024));
+        assert_eq!(size_in("Name:\tgpress\n"), None);
     }
 }

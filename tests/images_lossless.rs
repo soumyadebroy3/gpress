@@ -116,7 +116,7 @@ fn quick() -> Options {
 
 fn smaller(pdf: &[u8], opt: &Options) -> (Vec<u8>, Report) {
     match optimize(pdf, opt).unwrap() {
-        Optimized { data, outcome: Outcome::Smaller(report) } => (data, report),
+        Optimized { data, outcome: Outcome::Smaller(report), .. } => (data, report),
         Optimized { outcome: Outcome::Untouched(why), .. } => panic!("untouched: {why}"),
     }
 }

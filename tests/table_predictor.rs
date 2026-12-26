@@ -62,7 +62,7 @@ fn content(s: &Stream) -> Vec<u8> {
 
 fn smaller(pdf: &[u8], opt: &Options) -> Vec<u8> {
     match optimize(pdf, opt).unwrap() {
-        Optimized { data, outcome: Outcome::Smaller(_) } => data,
+        Optimized { data, outcome: Outcome::Smaller(_), .. } => data,
         Optimized { outcome: Outcome::Untouched(why), .. } => panic!("untouched: {why}"),
     }
 }
