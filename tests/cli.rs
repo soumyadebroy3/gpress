@@ -481,15 +481,15 @@ fn large_buffers_go_back_to_the_system() {
     let (dir, _) = folder("heap");
     let pdf = text_pdf(2_000_000);
     std::fs::write(dir.join("in.pdf"), &pdf).unwrap();
-    let heap = |host: Option<&str>| {
+    let heap = |host: Option<(&str, &str)>| {
         // Standard output is a pipe not read yet, and the file is more than a pipe holds: once its first byte is there
         // the work is done and the tool waits in its last write, so its memory map can be read. (A pipe holds 16
         // pages: on a kernel with pages over 4 KiB the file can fit, the tool be gone first and the test fail on a
         // heap of 0.)
         let mut tool = Command::new(env!("CARGO_BIN_EXE_gpress"));
         tool.current_dir(&dir).env_remove("MALLOC_MMAP_THRESHOLD_").env_remove("GLIBC_TUNABLES");
-        if let Some(t) = host {
-            tool.env("MALLOC_MMAP_THRESHOLD_", t);
+        if let Some((name, value)) = host {
+            tool.env(name, value);
         }
         let mut child = tool
             .args(["optimize", "in.pdf", "/dev/stdout", "--effort", "0", "--threads", "1"])
@@ -510,10 +510,13 @@ fn large_buffers_go_back_to_the_system() {
         };
         maps.lines().filter(|l| l.ends_with("[heap]")).map(size).sum::<usize>()
     };
-    let (pinned, host) = (heap(None), heap(Some("33554432")));
+    let pinned = heap(None);
     // No heap at all would mean the tool was gone before its map was read.
     assert!(pinned > 0 && pinned < 2 << 20, "{pinned} bytes of heap");
-    assert!(host > 8 << 20, "{host} bytes of heap with the host's threshold");
+    for host in [("MALLOC_MMAP_THRESHOLD_", "33554432"), ("GLIBC_TUNABLES", "glibc.malloc.mmap_threshold=33554432")] {
+        let kept = heap(Some(host));
+        assert!(kept > 8 << 20, "{kept} bytes of heap with the host's {host:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

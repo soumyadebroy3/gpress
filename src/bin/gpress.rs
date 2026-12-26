@@ -172,12 +172,12 @@ fn most_arguments(command: &str) -> usize {
 const TUNING: [&str; 8] = ["--iter", "--exact", "--chain", "--nice", "--nosplit", "--noalt", "--nomulti", "--nopolish"];
 
 /// glibc's malloc with its mmap threshold held at 512 KiB. Left alone, glibc raises the threshold to the size of each
-/// large block freed (up to 32 MiB on a 64-bit system), and from then on the encoders' buffers of that size come out
-/// of the heaps instead of mappings of their own: a freed one goes back to the system only when it is at a heap's
-/// end, so several threads leave the peak about a sixth higher on large files. Setting the value, to anything, is
-/// what stops glibc moving it. glibc's starting value, 128 KiB, maps and unmaps each buffer of 128 to 512 KiB taken
-/// again and again (two to three times the CPU packing a file of many saves). A host that sets the threshold itself
-/// (`MALLOC_MMAP_THRESHOLD_`, or `glibc.malloc.mmap_threshold` in `GLIBC_TUNABLES`) keeps its value. The library
+/// large block freed (up to 32 MiB on a 64-bit system), and from then on the encoders' buffers of that size come out of
+/// the heaps instead of mappings of their own: a freed one goes back to the system only when it is at a heap's end, so
+/// several threads leave the peak about a sixth higher on large files. Setting the value, to anything, is what stops
+/// glibc moving it. glibc's starting value, 128 KiB, maps and unmaps each buffer of 128 to 512 KiB taken again and
+/// again (on an idle machine, two to three times the CPU packing a file of many saves). A host that sets the threshold
+/// itself (`MALLOC_MMAP_THRESHOLD_`, or `glibc.malloc.mmap_threshold` in `GLIBC_TUNABLES`) keeps its value. The library
 /// never does this: the allocator is its caller's.
 /// The program's only unsafe code, allowed here alone (`#![deny(unsafe_code)]`). Called first in `main` only:
 /// `mallopt` is not safe beside other threads.
