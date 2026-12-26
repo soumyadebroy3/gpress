@@ -13,6 +13,7 @@
 
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -69,7 +70,13 @@ const features = [
 // the like, --config).
 const callersFlags =
   process.env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? (process.env.RUSTFLAGS ?? "").split(" ").map((flag) => flag.trim());
-const rustflags = [...callersFlags.filter(Boolean), "-C", "target-feature=+simd128"].join("\x1f");
+// Where this machine keeps cargo's files must not show in the module: the dependencies' panic messages carry
+// the paths of their sources, and the compiler writes the cargo home at their start as /cargo. With the sources
+// there, where cargo keeps them unless it is set up otherwise (vendored sources, a cargo that is given another
+// home than this script sees), the module depends neither on that folder nor on the one it is built in
+// (test/load.test.mjs checks the first).
+const cargoHome = resolve(here, process.env.CARGO_HOME || join(homedir(), ".cargo"));
+const rustflags = [...callersFlags.filter(Boolean), "-C", "target-feature=+simd128", `--remap-path-prefix=${cargoHome}=/cargo`].join("\x1f");
 
 const cargo = spawnSync(
   "cargo",

@@ -587,6 +587,7 @@ cargo build --release --features existing         # also lepton_jpeg (Apache-2.0
 cargo test --release --workspace
 cargo test --release --workspace --features existing
 cargo test --release --workspace --no-default-features --features web   # or any other set of features
+RUSTFLAGS='-C overflow-checks=on -C debug-assertions=on' CARGO_PROFILE_RELEASE_LTO=false cargo test --release --workspace --features existing   # the suite with the checks a release build leaves out
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 cargo deny check                                  # and python3 -I bench/check_dep_sources.py
@@ -594,7 +595,7 @@ cargo build --profile wasm -p gpress-wasm --target wasm32-unknown-unknown   # ne
 (cd crates/gpress-wasm/js && npm ci && npm run build && npm test)      # the npm package into js/dist/ (with wasm-opt if on PATH)
 (cd crates/gpress-wasm/js && npm run test:web)    # the same tests on the web module
 python3 -I bench/sizes.py check                   # fails if the web module's gzip size is over 1 MB or more than 5% over bench/sizes.json; needs wasm-opt
-(cd fuzz && cargo +nightly fuzz run expand -- -max_total_time=600)    # needs cargo-fuzz; also inflate, inflate_diff, pdf_optimize
+mkdir -p fuzz/corpus/expand && cargo +nightly fuzz run expand fuzz/corpus/expand tests/data -- -max_total_time=600    # needs cargo-fuzz; starts from the test files, as CI does; also inflate, inflate_diff, pdf_optimize (with -dict=fuzz/pdf.dict)
 ```
 
 </details>
@@ -602,9 +603,10 @@ python3 -I bench/sizes.py check                   # fails if the web module's gz
 <details>
 <summary><b>What CI and the tests cover</b></summary>
 
-CI runs formatting, clippy with warnings as errors on both feature sets, both test suites, clippy and the tests
-again for the builds that leave parts out (none of them, the web set, and every part but one), the C example
-against the shared library, the licence and advisory gate, the WebAssembly package with the tests on both
+CI runs formatting, clippy with warnings as errors on both feature sets, both test suites, the one with the
+existing libraries (`--features existing`) once more with overflow checks and debug assertions, clippy and the
+tests again for the builds that leave parts out (none of them, the web set, and every part but one), the C
+example against the shared library, the licence and advisory gate, the WebAssembly package with the tests on both
 modules and the web module's size budget, a short fuzzing run of the archive decoder, the Flate decoder and the
 PDF path, a secret scan of every commit (gitleaks) and a security audit of the workflows themselves (zizmor).
 

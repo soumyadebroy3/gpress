@@ -12,6 +12,7 @@ whose checks pass ("All checks passed" and CodeQL). -->
 - [ ] `cargo test --release --workspace`, and again with `--features existing`
 - [ ] A changed dependency: `cargo deny check` and `python3 -I bench/check_dep_sources.py`
 - [ ] A change to the engine or `crates/gpress-wasm/`: the WebAssembly package (`npm ci && npm run build && npm test && npm run test:web` in `crates/gpress-wasm/js`) and `python3 -I bench/sizes.py check`
+- [ ] A change to `release.yml`, `install-wasm-opt.sh`, `Cargo.lock` or a `Cargo.toml` outside `fuzz/`: every job of the "Release" trial passed (main does not wait for it)
 
 ## Output
 
