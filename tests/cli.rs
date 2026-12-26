@@ -86,19 +86,27 @@ fn the_flate_flags_mean_what_the_library_means() {
 /// A one-page PDF with two content streams of the same text, unfiltered (a classic cross-reference table).
 fn small_pdf() -> Vec<u8> {
     let text = input(20_000);
-    let stream = |d: &[u8]| {
-        let mut b = format!("<< /Length {} >>\nstream\n", d.len()).into_bytes();
-        b.extend_from_slice(d);
-        b.extend_from_slice(b"\nendstream");
-        b
-    };
-    let objs = [
+    page_pdf(&[stream("", &text), stream("", &text)])
+}
+
+/// A stream object: `entries` (each after a space) in its dictionary, besides its length.
+fn stream(entries: &str, d: &[u8]) -> Vec<u8> {
+    let mut b = format!("<<{entries} /Length {} >>\nstream\n", d.len()).into_bytes();
+    b.extend_from_slice(d);
+    b.extend_from_slice(b"\nendstream");
+    b
+}
+
+/// A one-page PDF drawn by `contents`, objects 4 on (a classic cross-reference table).
+fn page_pdf(contents: &[Vec<u8>]) -> Vec<u8> {
+    let refs: Vec<String> = (4..4 + contents.len()).map(|n| format!("{n} 0 R")).collect();
+    let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{}] >>", refs.join(" "));
+    let mut objs = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>".to_vec(),
-        stream(&text),
-        stream(&text),
+        page.into_bytes(),
     ];
+    objs.extend_from_slice(contents);
     let mut d = b"%PDF-1.4\n".to_vec();
     let mut offs = Vec::new();
     for (i, body) in objs.iter().enumerate() {
@@ -453,6 +461,66 @@ fn standard_output_takes_the_file_alone() {
     // The file itself, though, has to arrive.
     assert_eq!(run("/dev/stdout").stdout(full()).output().unwrap().status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No memory for the decoded bytes of a stream is an error, exit 11, with nothing written, not an abort: a page
+/// drawn by 60 MiB of zeros (63 KiB behind Flate, 26 KiB behind LZW, whose count holds none of them) under an
+/// address-space limit (bash's `ulimit -v`) that holds everything else the work takes. Without the limit the same
+/// file is made smaller.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_memory_for_a_stream_is_an_error() {
+    let (dir, _) = folder("no-memory");
+    let z = flate::deflate_zlib(&vec![0; 60 << 20], &Options::effort(0));
+    for (filter, data) in [("FlateDecode", z), ("LZWDecode", lzw_zeros(60 << 20))] {
+        let _ = std::fs::remove_file(dir.join("out.pdf"));
+        std::fs::write(dir.join("big.pdf"), page_pdf(&[stream(&format!(" /Filter /{filter}"), &data)])).unwrap();
+        let run = |limit_kib: &str| {
+            Command::new("bash")
+                .current_dir(&dir)
+                .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
+                .args(["optimize", "big.pdf", "out.pdf", "--threads", "1"])
+                .output()
+                .unwrap()
+        };
+        let r = run("40000");
+        assert_eq!(r.status.code(), Some(11), "{filter}: {}", String::from_utf8_lossy(&r.stderr));
+        assert!(String::from_utf8_lossy(&r.stderr).contains("out of memory") && !dir.join("out.pdf").exists());
+        assert!(run("unlimited").status.success() && dir.join("out.pdf").exists(), "{filter}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// LZW codes (most significant bit first, EarlyChange 1) for at least `n` zeros: code 258 on, each one zero longer
+/// than the one before, then the longest, 4095, again and again once the table is full.
+fn lzw_zeros(n: usize) -> Vec<u8> {
+    // The width a code is read at, from 258 on: that of the table once the code before it is added.
+    let width = |code: usize| match code + 1 {
+        0..512 => 9,
+        512..1024 => 10,
+        1024..2048 => 11,
+        _ => 12,
+    };
+    let (mut codes, mut zeros, mut code) = (vec![(256, 9), (0, 9)], 1, 258);
+    while zeros < n {
+        codes.push((code.min(4095), width(code.min(4095))));
+        zeros += code.min(4095) - 256;
+        code += 1;
+    }
+    codes.push((257, width(code.min(4095))));
+    let (mut out, mut acc, mut bits) = (Vec::new(), 0u64, 0);
+    for (c, w) in codes {
+        acc = (acc << w) | c as u64;
+        bits += w;
+        while bits >= 8 {
+            out.push((acc >> (bits - 8)) as u8);
+            bits -= 8;
+        }
+    }
+    if bits > 0 {
+        out.push((acc << (8 - bits)) as u8);
+    }
+    out
 }
 
 /// IN and OUT of optimize, pack and unpack may have names that are not UTF-8. Every other command refuses such a name:

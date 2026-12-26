@@ -39,6 +39,8 @@ pub enum InflateError {
     TooFarBack,
     /// Output grew past the caller's limit.
     TooLarge,
+    /// No memory for the output `inflate_to` was asked to make room for.
+    NoMemory,
 }
 
 impl From<EndOfInput> for InflateError {
@@ -217,14 +219,19 @@ fn fixed_decoders() -> &'static Pair {
 
 /// Inflates a raw Deflate stream. `limit` caps the output size (protection against decompression bombs).
 pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
-    inflate_to(input, limit, input.len().saturating_mul(4).min(1 << 26))
+    whole(input, Out::new(input.len().saturating_mul(4).min(1 << 26), limit, None))
 }
 
 /// `inflate` with room for `expected` bytes of output (never more than `limit`) taken at the start: a caller that
 /// has counted the output (`inflate_pieces`) gets a buffer of that size, which never grows. A count off the mark
-/// costs room or growth, never another result, as long as the room it asks for can be had.
+/// costs room or growth, never another result. Room that can't be had is `NoMemory`, not an abort.
 pub fn inflate_to(input: &[u8], limit: usize, expected: usize) -> Result<Inflated, InflateError> {
-    let mut out = Out::new(expected, limit, None);
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(expected.min(limit).saturating_add(SLACK)).map_err(|_| InflateError::NoMemory)?;
+    whole(input, Out::of(buf, limit, None))
+}
+
+fn whole(input: &[u8], mut out: Out) -> Result<Inflated, InflateError> {
     let consumed = run(input, &mut out)?;
     out.buf.truncate(out.n);
     Ok(Inflated { data: out.buf, consumed })
@@ -274,8 +281,11 @@ struct Out<'a> {
 
 impl<'a> Out<'a> {
     fn new(expected: usize, limit: usize, sink: Option<Sink<'a>>) -> Out<'a> {
-        let cap = expected.min(limit).saturating_add(SLACK);
-        Out { buf: Vec::with_capacity(cap), n: 0, gone: 0, limit, sink, handed: 0, stopped: false }
+        Out::of(Vec::with_capacity(expected.min(limit).saturating_add(SLACK)), limit, sink)
+    }
+
+    fn of(buf: Vec<u8>, limit: usize, sink: Option<Sink<'a>>) -> Out<'a> {
+        Out { buf, n: 0, gone: 0, limit, sink, handed: 0, stopped: false }
     }
 
     /// Bytes that may still be made.

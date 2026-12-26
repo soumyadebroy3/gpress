@@ -19,6 +19,7 @@ use crate::flate;
 use crate::par;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
 mod history;
@@ -124,6 +125,8 @@ impl Options {
 
 /// The reason `rewrite` gives up when its deadline passes (see `Outcome::TimedOut`).
 const TIMED_OUT: &str = "out of time";
+/// The reason `rewrite` gives up when a stream job had no room for its decoded bytes (see `Outcome::NoMemory`).
+const NO_MEMORY: &str = "no memory for a stream's decoded bytes";
 /// What `rewrite` gives when only the lossy step made the file too short for its object numbers (qpdf 12's
 /// bound, below): `optimize` then tries the lossy levels below the one asked for, strongest first, and then the
 /// lossless output, each longer than the one before. Never a reason a caller sees.
@@ -167,6 +170,9 @@ pub enum Outcome {
     Untouched(String),
     /// The deadline passed before the work was done; the input is returned unchanged.
     TimedOut,
+    /// Memory had no room for the decoded bytes of a stream (`filters::decode_stage_to`); no output (`data` is
+    /// empty). Never a file with that stream kept as it is: the output does not depend on the memory there is.
+    NoMemory,
 }
 
 /// What a re-encoded stream went through besides our Flate, for the statistics.
@@ -209,6 +215,7 @@ pub fn optimize(input: &[u8], opt: &Options) -> Optimized {
                 Optimized { data: input.to_vec(), outcome: Outcome::Untouched("no saving possible".into()) }
             }
         }
+        Err(why) if why == NO_MEMORY => Optimized { data: Vec::new(), outcome: Outcome::NoMemory },
         // Whatever the reason: what could not be read once the time was up may be fine.
         Err(_) if opt.deadline.passed() => Optimized { data: input.to_vec(), outcome: Outcome::TimedOut },
         Err(reason) => Optimized { data: input.to_vec(), outcome: Outcome::Untouched(reason) },
@@ -717,17 +724,19 @@ fn dict_len(d: &Dict) -> usize {
 /// With a new encoding, `content` gets the stream's content (see `content_of`) when it can be had from the
 /// decoding done here, so the stream is not decoded again to check the new data or its size.
 fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Content>) -> Option<Reencoded> {
-    reencode_sized(s, opt, resolve, content, None)
+    reencode_sized(s, opt, resolve, content, None, &AtomicBool::new(false))
 }
 
 /// `reencode` for a stream whose last general filter decodes to `decoded` bytes, as the plan counted them
-/// (`decoded_size`): the decode then takes its buffer once, at that size.
+/// (`decoded_size`): the decode then takes its buffer once, at that size. No memory for that buffer sets `short`
+/// (the rewrite is then given up, see `Outcome::NoMemory`).
 fn reencode_sized(
     s: &Stream,
     opt: &Options,
     resolve: Lookup,
     content: &mut Option<Content>,
     decoded: Option<usize>,
+    short: &AtomicBool,
 ) -> Option<Reencoded> {
     if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.has(b"F") {
         return None; // XMP stays readable by other tools; external file streams are left alone
@@ -769,7 +778,13 @@ fn reencode_sized(
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for (i, st) in stages[..k].iter().enumerate() {
         let expected = decoded.filter(|_| i + 1 == k);
-        data = Cow::Owned(filters::decode_stage_to(st, &data, opt.max_stream, expected).ok()?);
+        data = match filters::decode_stage_to(st, &data, opt.max_stream, expected) {
+            Ok(d) => Cow::Owned(d),
+            Err(e) => {
+                short.fetch_or(e == filters::FilterError::NoMemory, Relaxed);
+                return None;
+            }
+        };
     }
     // PDFium can show a predictor we don't undo one way behind LZW and another behind Flate. And at any place in the
     // chain it can read the stored bytes themselves where a parameter is no whole number or out of range (/Columns 0),
@@ -1108,14 +1123,22 @@ fn second_pass(flate: usize, retabled: usize, original: usize, rules: &RewriteRu
 
 /// An encrypted XMP metadata stream (no tool reads it from the file without decrypting it): our Flate when
 /// that is smaller. Only general filters without parameters are undone; anything else stays as it is.
-fn reencode_xmp(s: &Stream, opt: &Options) -> Option<Reencoded> {
+fn reencode_xmp(s: &Stream, opt: &Options, decoded: Option<usize>, short: &AtomicBool) -> Option<Reencoded> {
     let stages = chain(&s.dict)?;
     if s.dict.has(b"F") || stages.iter().any(|st| !is_general(&st.name) || st.parms.is_some()) {
         return None;
     }
+    // The last stage into one buffer of the size the plan counted, as in `reencode_sized`.
     let mut data = s.data.clone();
-    for st in &stages {
-        data = decode_stage(st, &data, opt.max_stream).ok()?;
+    for (i, st) in stages.iter().enumerate() {
+        let expected = decoded.filter(|_| i + 1 == stages.len());
+        data = match filters::decode_stage_to(st, &data, opt.max_stream, expected) {
+            Ok(d) => d,
+            Err(e) => {
+                short.fetch_or(e == filters::FilterError::NoMemory, Relaxed);
+                return None;
+            }
+        };
     }
     let z = flate::deflate_zlib(&data, &opt.flate);
     if z.len() as u64 + opt.rewrite_rules.at(R::min_stream_saving) > s.data.len() as u64 {
@@ -1922,10 +1945,10 @@ fn may_index(streams: &[(u32, &Stream)], same: &[usize], objs: &BTreeMap<u32, (u
 
 /// One stream job: the stream's new encoding (None: it is kept as it is) and the job's check of it (see
 /// `prove`). It is given its `Job` only, so it can't reach the object table, the encryption or another job.
-/// With `dbg` it prints a line.
-fn run_job(job: &Job, opt: &Options, dbg: bool) -> (Option<Reencoded>, Option<Proof>) {
-    // Out of time: nothing more is encoded (the whole rewrite is given up below).
-    if opt.deadline.passed() {
+/// With `dbg` it prints a line. A job with no memory for its stream's decoded bytes sets `short`.
+fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<Reencoded>, Option<Proof>) {
+    // Out of time or of memory: nothing more is encoded (the whole rewrite is given up below).
+    if opt.deadline.passed() || short.load(Relaxed) {
         return (None, None);
     }
     let (n, s) = (job.n, job.s);
@@ -1934,10 +1957,14 @@ fn run_job(job: &Job, opt: &Options, dbg: bool) -> (Option<Reencoded>, Option<Pr
     let mut content = None;
     let r = job.settings.as_ref().and_then(|o| {
         let o = Options { palette: o.palette && job.palette, ..o.clone() };
+        #[cfg(test)]
+        let decoded = check_tests::no_room_fault(n, job.decoded);
+        #[cfg(not(test))]
+        let decoded = job.decoded;
         if job.xmp {
-            reencode_xmp(s, &o)
+            reencode_xmp(s, &o, decoded, short)
         } else {
-            reencode_sized(s, &o, &resolve, &mut content, job.decoded)
+            reencode_sized(s, &o, &resolve, &mut content, decoded, short)
         }
     });
     #[cfg(test)]
@@ -2068,15 +2095,19 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
     let dbg = std::env::var_os("PDFE_DEBUG").is_some();
     #[cfg(test)]
     let running = job_tests::Running::default();
+    let short = AtomicBool::new(false);
     let done = par::map(pool, jobs.len(), Some(&order), |u| {
         #[cfg(test)]
         let _running = running.enter();
-        run_job(&jobs[u], opt, dbg)
+        run_job(&jobs[u], opt, dbg, &short)
     });
     #[cfg(test)]
     job_tests::MOST_JOBS.set(running.most());
     drop(jobs);
     let (mut encoded, proofs): (Vec<_>, Vec<_>) = done.into_iter().unzip();
+    if short.load(Relaxed) {
+        return Err(NO_MEMORY.into());
+    }
     if opt.deadline.passed() {
         return Err(TIMED_OUT.into());
     }
@@ -4212,6 +4243,8 @@ pub(super) mod check_tests {
         Mask,
         /// The Indexed image written with its input's samples (its colour table looked up) under its new dictionary.
         KeepPixels,
+        /// The stream's decode given a count no memory holds (with `max_stream` at its highest).
+        NoRoom,
     }
 
     thread_local! {
@@ -4249,6 +4282,15 @@ pub(super) mod check_tests {
             flipped.push_row(&ch);
         }
         *z = jbig2::pdf_stream(&flipped, true);
+    }
+
+    /// The count the plan made for stream `n`, or one that can't be had when that fault is asked for.
+    pub(super) fn no_room_fault(n: u32, decoded: Option<usize>) -> Option<usize> {
+        if FAULT.get() == Some((Fault::NoRoom, n)) {
+            Some(usize::MAX)
+        } else {
+            decoded
+        }
     }
 
     pub(super) fn encoder_fault(n: u32, r: Option<Reencoded>) -> Option<Reencoded> {
@@ -4315,6 +4357,43 @@ pub(super) mod check_tests {
             _ => {}
         }
         (Some((d, z, change)), u)
+    }
+
+    #[test]
+    fn no_room_for_a_stream_s_decoded_bytes_gives_no_output() {
+        // The decode of one stream given a count no memory holds: no output at all, never the file with that
+        // stream kept as it is. (One thread: the fault is planted on this thread.)
+        let pdf = test_pdf();
+        let opt = Options { threads: 1, max_stream: usize::MAX, ..Options::effort(0) };
+        for n in [4, 7] {
+            FAULT.set(Some((Fault::NoRoom, n)));
+            let r = optimize(&pdf, &opt);
+            FAULT.set(None);
+            assert!(matches!(r.outcome, Outcome::NoMemory) && r.data.is_empty(), "stream {n}: {:?}", r.outcome);
+        }
+        assert!(matches!(optimize(&pdf, &opt).outcome, Outcome::Smaller(_)));
+    }
+
+    #[test]
+    fn an_encrypted_xmp_stream_without_room_for_its_count_marks_the_rewrite_short() {
+        // Its job decodes the last stage into one buffer of the size the plan counted, as any other stream's does.
+        let xmp = vec![b' '; 50_000];
+        let mut d = Dict::default();
+        d.set(b"Type", Obj::Name(b"Metadata".to_vec()));
+        d.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
+        let s = Stream { dict: d, data: stored(&xmp) };
+        let (opt, short) = (Options { max_stream: usize::MAX, ..Options::effort(0) }, AtomicBool::new(false));
+        let job = |decoded| Job {
+            n: 1,
+            s: &s,
+            settings: Some(opt.clone()),
+            xmp: true,
+            palette: false,
+            refs: Vec::new(),
+            decoded,
+        };
+        assert!(run_job(&job(Some(xmp.len())), &opt, false, &short).0.is_some() && !short.load(Relaxed));
+        assert!(run_job(&job(Some(usize::MAX)), &opt, false, &short).0.is_none() && short.load(Relaxed));
     }
 
     /// The rewrite of `pdf` at effort 0 with `fault` planted, and the streams its self-check took on their

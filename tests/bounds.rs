@@ -119,6 +119,7 @@ fn untouched(r: &gpress::pdf::rewrite::Optimized, input: &[u8]) -> String {
         Outcome::Untouched(why) => why.clone(),
         Outcome::Smaller(s) => panic!("made smaller: {s:?}"),
         Outcome::TimedOut => panic!("timed out"),
+        Outcome::NoMemory => panic!("out of memory"),
     }
 }
 
