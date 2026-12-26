@@ -140,8 +140,8 @@ const WG: usize = MAX_MATCH.div_ceil(8) + 1;
 const RING: usize = 8 * WG;
 
 /// Targets where eight lanes at a time are eight times the work of one, done again for every step that touches
-/// a group (WebAssembly without its vector instructions, as the package builds it). The parse relaxes only the
-/// lengths of each step there, one by one as it did before the windows: in Node, half the time or less.
+/// a group: WebAssembly built without its vector instructions (the package's build turns them on). There the
+/// parse relaxes only each step's lengths, one by one as it did before the windows: in Node, half the time or less.
 const NO_VECTORS: bool = cfg!(all(target_arch = "wasm32", not(target_feature = "simd128")));
 
 /// Cheapest parse of `data[a..b]` (positions inside the range covered by `m`). Matches are cut at `b`.

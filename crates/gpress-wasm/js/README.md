@@ -68,9 +68,9 @@ g.close();                                                          // a call st
 
 Both modules use WebAssembly's fixed-width SIMD, which the strong Flate encoder (efforts 20 and above) is built
 on there. They need Chrome 91, Firefox 89 or Safari 16.4, or newer; on an iPhone or iPad every browser needs
-iOS 16.4. An older engine refuses to compile them: `Gpress.load` and `Gpress.compile` reject with a
-`WebAssembly.CompileError`, and the package has no module without SIMD. Node has had it since 16.4; this package
-asks for Node 20.
+iOS 16.4. An older engine refuses to compile them, and so does a current Chrome, Firefox or Node on an x86
+processor without SSE4.1: `Gpress.load` and `Gpress.compile` reject with a `WebAssembly.CompileError`, and the
+package has no module without SIMD. Node has had it since 16.4; this package asks for Node 20.
 
 That is the floor of the modules as the package builds them, with binaryen's `wasm-opt`. A module built
 without it (`npm run build` when `wasm-opt` is not on `PATH`) also needs reference types: Chrome 96, Node 17.2.

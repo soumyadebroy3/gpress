@@ -940,4 +940,18 @@ mod tests {
             assert_eq!(Options::default().pack().existing, Options::has_existing_libraries());
         }
     }
+
+    /// `tests/data/format-v9.pdf` through `optimize` at effort 40, by the SHA-256 of the output, which is pinned in
+    /// `tests/data/format-v9.effort40.sha256`. The WebAssembly package's tests hold both of its modules to the same
+    /// hash (`crates/gpress-wasm/js/test/roundtrip.test.mjs`), so the module and the native library write the same
+    /// bytes and neither changes them unnoticed. A change that is meant to alter the output puts the new hash there.
+    /// A test of the library itself, so that every feature set runs it: `tests/` reaches a SHA-256 only with the
+    /// archive.
+    #[test]
+    fn optimize_writes_the_pinned_bytes() {
+        let want = include_str!("../tests/data/format-v9.effort40.sha256").trim();
+        let out = optimize(include_bytes!("../tests/data/format-v9.pdf"), &Options::new().effort(40)).unwrap().data;
+        let got: String = crate::pack::sha256(&out).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(got, want, "{} bytes", out.len());
+    }
 }

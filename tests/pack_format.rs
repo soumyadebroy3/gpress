@@ -4,7 +4,7 @@
 #![cfg(feature = "archive")]
 
 use gpress::flate::zlibexact::{zlib_stream, Params};
-use gpress::pack::{pack, sha256, unpack};
+use gpress::pack::{pack, unpack};
 
 /// A small PDF whose one content stream names its filter by reference (`/Filter 3 0 R`).
 fn pdf_with_indirect_filter() -> Vec<u8> {
@@ -102,16 +102,4 @@ fn stored_format_files_still_restore_and_pack_the_same() {
     let mut bad = gpz.to_vec();
     bad[gpz.len() / 2] ^= 8;
     assert!(unpack(&bad).is_err());
-}
-
-/// The same PDF through `optimize` at effort 40, by the SHA-256 of the output, which is pinned in
-/// `tests/data/format-v9.effort40.sha256`. The WebAssembly package's tests hold both of its modules to the same
-/// hash (`crates/gpress-wasm/js/test/roundtrip.test.mjs`), so the module and the native library write the same
-/// bytes and neither changes them unnoticed. A change that is meant to alter the output puts the new hash there.
-#[test]
-fn optimize_writes_the_pinned_bytes() {
-    let want = include_str!("data/format-v9.effort40.sha256").trim();
-    let out = gpress::optimize(include_bytes!("data/format-v9.pdf"), &gpress::Options::new().effort(40)).unwrap().data;
-    let got: String = sha256(&out).iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(got, want, "{} bytes", out.len());
 }
