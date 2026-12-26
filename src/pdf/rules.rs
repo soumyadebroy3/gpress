@@ -2,7 +2,8 @@
 //!
 //! A rule is one value with a name, a default (the value that was fixed in the code before), a lowest and a highest
 //! value. Three came later, with the cheaper ranking (`full_rank_level`, `sampled_rank_level`,
-//! `stored_rank_margin`); 0, 0 and 101 turn that off. Any value in a rule's range is safe: a rule only moves which
+//! `stored_rank_margin`); 0, 0 and 101 turn that off. So did `full_decoded_factor`, of which 0 is no limit, as
+//! before. Any value in a rule's range is safe: a rule only moves which
 //! candidates are tried or kept, how much work a stream gets, or how the output is laid out. Whatever the rules
 //! say, the output is read back and compared with the input before it is returned, and it is returned only when it
 //! is smaller than the input.
@@ -121,12 +122,12 @@ rules! {
     // longer one), 1 in hexadecimal.
     string_form = 0, 0, 1;
 
-    // The effort. From this effort on there are no budgets: every stream gets the effort's full settings and
-    // predictors are ranked on the whole image (101: never).
+    // The effort. From this effort on there are no budgets but the next rule's: every stream within it gets the
+    // effort's full settings and predictors are ranked on the whole image (101: never).
     full_from = 100, 0, 101;
     // There, the streams may decode to this many bytes per byte of the file in all; the ones past it are kept as
     // they are. One Flate stage gives at most 1032 times its input, so only filters behind filters reach it.
-    // 0: no limit.
+    // 0: no limit, as before.
     full_decoded_factor = 4096, 0, ANY;
     // On the fast path, from this effort on predictors are chosen by encoding the candidates, below it from
     // an estimate.
