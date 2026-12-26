@@ -145,7 +145,8 @@ effort 0 even on the file with the most objects (4,192). The self-check (read th
 stream, compare) is 1.1 to 1.5 s on geotopo: it is a full decode of the output, which is cheap next to any
 encode. The object streams and the xref stream are Flate streams encoded at the same effort as the rest:
 0.5 to 3% on the image files, 7 to 9% on geotopo-komprimiert and base64image, whose other streams are quick;
-every Flate item of section 8 applies to them too. Nothing else to win here beyond a few percent at effort 0.
+every Flate item of section 8 applies to them too (added 2026-12-26: since #94 the xref stream is stored
+without a filter when that is smaller). Nothing else to win here beyond a few percent at effort 0.
 
 ### 3.2 By stream kind, at effort 100
 
@@ -434,7 +435,7 @@ with a smaller input.
 | Block split | k x W evaluations of a 316-symbol Huffman build (68 k Ir, or 185 k with the length limit): fixed 0.7 to 2.5 G Ir per segment above ~5,000 symbols, then fine-tuning 2g/step evaluations per cut | `split` only; no effort dependence |
 | Huffman + header per block | `price()` per parse pass: 2 package-merge codes + quick header (~1 M Ir); `best_dynamic` per block: 6 variants x full header search (8 strategies x up to 4 rounds of a 316-position shortest path): ~10 M Ir | `exact_rounds` (one `best_dynamic` per round), block count |
 | Polish | per block pair: merge test = histogram + price; per block: up to n/64 cut tests with 2 estimates each; accepted changes re-run `exact` | `polish`, `exact_rounds` |
-| Predictor search | 5 x quick encode of the sampled rows (whole image at effort 100) + 1 full encode + 5 PNG filter passes (per pixel per row); the plain full encode is remembered | effort (sample size: 64 KiB << effort/20 below 100) |
+| Predictor search | 5 x quick encode of the sampled rows (whole image at effort 100; added 2026-12-26: since #101 an image over 4 MiB is ranked there on a 4 MiB sample of its rows) + 1 full encode + 5 PNG filter passes (per pixel per row); the plain full encode is remembered | effort (sample size: 64 KiB << effort/20 below 100) |
 | zlib re-creation (archive) | per stream: inflate n + up to 72 trials each up to one block (2^(mem+6) symbols) of a zlib run; success in the first trial costs one block | the stream's header (levels), memory levels in the order 8, 9, 7 .. 1 |
 | Context model (archive) | 8 decisions per modelled byte x (10 bucket reads + 10 counter updates + 13-input mixer + 2 APMs) ~1,400 Ir; 1 decision per byte in a long repeat (>= 128 matched); 8 even-odds decisions per byte when coded plainly | `table_bits` (file size), `LONG_MIN` 128, `PLAIN_BELOW` 50 (format constants) |
 | Restore check | the same as the encode | threads (hidden at 2+) |
@@ -577,7 +578,9 @@ whenever the same predictor wins, so on this evidence a 4 MiB budget is a pure c
 instead of five whole filtered images). Format: none. Below 4 MiB it fails the strict per-file rule on the
 files where the choice differs, so it can only be taken as a decision by the owner, or as a new effort level
 (99 = sampled ranking, 100 = whole image). Proof: `compare` against the stored sha256s (4 MiB: identical
-expected; smaller budgets: a new stored baseline and the probe's log as the evidence of the loss).
+expected; smaller budgets: a new stored baseline and the probe's log as the evidence of the loss). (Added
+2026-12-26: taken in #101 at 4 MiB, as the default of the rule `rewrite_full_rank_sample` rather than a new
+level; the rule at 0 ranks the whole image.)
 
 **C2. `nice` for images at effort 100.** `--nice 128` cuts the RGB image 6x (8.6 s to 1.4 s) for +1.56%, the
 indexed image 2x for +0.57%, and changes text and fonts by +/-0.02%. Expected: image-heavy files 2 to 5x at

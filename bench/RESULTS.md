@@ -6,8 +6,8 @@ in October 2026. Every number below comes from the scripts in this folder, but w
 
 Every "effort" in this file is the engine's own level, 0 to 100 (`--engine-effort` today), measured before
 the public effort got its six steps: the public effort 40, the default, is the engine's 100. The exceptions
-are the sections "Sizes at the six efforts" and "Head-to-head, November 2026", and the bullets on #77 to #82 and
-on #85 in "Effort levels", whose efforts are the public ones.
+are the sections "Sizes at the six efforts", "Head-to-head, November 2026" and "Speed and memory, December 2026",
+and the bullets on #77 to #82 and on #85 in "Effort levels", whose efforts are the public ones.
 
 Which build: sections 1 to 5 are the phase-1 engine (commit d85cd7a) at maximum effort. Sections 6 and 7
 (time and space) and the Security section are the `speed` build (branch `speed`, commit ca8fa92:
@@ -414,10 +414,18 @@ share of the input on the 90 files the engine rewrites.
 
 The README's effort table. `python3 -I bench/effort_table.py NAME --set SET` runs `gpress optimize --effort E
 --threads 1` on every file of a set at each effort and adds up the outputs; a file gpress leaves untouched counts with
-its own size. Measured on 2026-12-24, on a cloud machine, with `main` at dfa5302: the engine no longer writes images
-of few colours as Indexed ones by default (`palette`), ranks an image's predictors with the fast encoder from effort
-40 on (`rewrite_full_rank_level`), and gives a short stream a Flate filter only when that also pays for its dictionary
-entry (#78). Sizes only: nothing here was timed. On `main` at 2d3bf64, with the few-colours step, the 907 files came
+its own size. Measured on 2026-12-26, with `main` at f25e4aa. Sizes only: nothing here was timed. The rows before,
+on `main` at 33cc0ad (#88 measured efforts 0, 20 and 40 there), were 107,823,817, 106,568,898, 106,256,124,
+104,684,448, 104,166,496 and 104,133,227 bytes at the six efforts and 20,900,103, 20,585,098, 20,439,028,
+16,404,997, 15,887,045 and 15,747,069 for the photo set; since then #94 (a one-byte third field in the
+cross-reference stream, its rows unfiltered when smaller) and #98 (a stream's /Filter and /DecodeParms followed
+through references) have made the outputs smaller at efforts 0, 20 and 40, and #100 (PNG Sub over records of 1 to
+4 bytes for a stream that is not an image) at 40 alone; 60, 80 and 100 are the work of 40 after the lossy image
+step. No file is larger than before but one, by 1 byte at effort 20 (pdfjs/annotation-fileattachment.pdf, #94).
+The table before was first measured on 2026-12-24, on a cloud machine, with `main` at dfa5302: the engine no
+longer writes images of few colours as Indexed ones by default (`palette`), ranks an image's predictors with the
+fast encoder from effort 40 on (`rewrite_full_rank_level`), and gives a short stream a Flate filter only when that
+also pays for its dictionary entry (#78). On `main` at 2d3bf64, with the few-colours step, the 907 files came
 to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,638 at 60, 104,077,694 at 80 and
 104,044,424 at 100: 10 files are larger without that step at effort 0, 11 at 20, 12 at 40, and 11 above. On `main` at
 5f4227c, before the cheaper ranking, they came to 106,271,714 at 40, 104,700,020 at 60, 104,182,079 at 80 and
@@ -425,25 +433,26 @@ to 107,790,202 bytes at effort 0, 106,454,744 at 20, 106,154,895 at 40, 104,595,
 the 907 files at effort 40 (6 larger, by 4 to 181 bytes) and 4 of the photo set (all smaller). Before #78 the 907
 files came to 107,844,127, 106,584,006, 106,271,812, 104,700,129, 104,182,188 and 104,148,913 bytes at the six
 efforts, and the photo set to 20,900,345, 20,585,352, 20,439,269, 16,405,242, 15,887,301 and 15,747,319. The row of
-effort 20 is from 2026-12-25, after #85: an image's predictors are ranked with the fast encoder there too
+effort 20 was from 2026-12-25, after #85: an image's predictors are ranked with the fast encoder there too
 (`rewrite_sampled_rank_level`), and 7 of the 907 files change. Before it, the 907 came to 106,568,239. No file of
 the photo set changes, and none of the 907 at the other efforts.
 
 | Effort | | 907 test files | Photo set, 23 files |
 | ---: | --- | ---: | ---: |
 | the input | | 130,469,001 | 22,715,581 |
-| 0 | lossless | 107,823,817 (82.64%) | 20,900,103 (92.01%) |
-| 20 | lossless | 106,568,898 (81.68%) | 20,585,098 (90.62%) |
-| 40 | lossless | 106,256,124 (81.44%) | 20,439,028 (89.98%) |
-| 60 | lossy | 104,684,448 (80.24%) | 16,404,997 (72.22%) |
-| 80 | lossy | 104,166,496 (79.84%) | 15,887,045 (69.94%) |
-| 100 | lossy | 104,133,227 (79.81%) | 15,747,069 (69.32%) |
+| 0 | lossless | 107,738,942 (82.58%) | 20,899,619 (92.01%) |
+| 20 | lossless | 106,418,088 (81.57%) | 20,584,641 (90.62%) |
+| 40 | lossless | 105,750,031 (81.05%) | 20,437,435 (89.97%) |
+| 60 | lossy | 104,178,338 (79.85%) | 16,403,354 (72.21%) |
+| 80 | lossy | 103,660,393 (79.45%) | 15,885,409 (69.93%) |
+| 100 | lossy | 103,627,124 (79.43%) | 15,745,406 (69.32%) |
 
-- The 907 files are `bench/sets/all.txt`; `bench/results/effort-levels/files.tsv` has a row per file. 177 are
-  untouched at every effort and no run failed. The lossy efforts change 4 files:
-  ocrmypdf/tests__resources__2400dpi.pdf (119,580 bytes at effort 40, 25,075 at 60, 80 and 100),
-  pdfjs/bug1815476.pdf (103,305, then 75,024), pdfjs/issue19971.pdf (1,641,019, then 1,272,596, 754,644 and
-  721,375) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,191,193, then 3,110,726). No output at 60, 80
+- The 907 files are `bench/sets/all.txt`; `bench/results/effort-levels/files.tsv` has a row per file. 174 are
+  untouched at every effort (177 before #94, which makes pdfjs/issue19176.pdf, pdfjs/issue21436.pdf and
+  pdfjs/jbig2_file_header.pdf smaller) and no run failed. The lossy efforts change 4 files:
+  ocrmypdf/tests__resources__2400dpi.pdf (119,561 bytes at effort 40, 25,049 at 60, 80 and 100),
+  pdfjs/bug1815476.pdf (103,295, then 75,015), pdfjs/issue19971.pdf (1,641,002, then 1,272,577, 754,632 and
+  721,363) and pypdf-samples/009-pdflatex-geotopo__GeoTopo.pdf (4,190,919, then 3,110,443). No output at 60, 80
   or 100 is larger than the same file's at the effort below.
 - The photo set is `bench/sets/photos.txt`: `python3 -I bench/photo_set.py` makes its pages under
   `bench/corpus/photos/`, and nothing of it is in the repository. It is two files of the corpus as they are
@@ -465,29 +474,29 @@ per inch pages.
 
 | File | Input | 0 | 20 | 40 | 60 | 80 | 100 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| pdfjs/issue19971.pdf | 1,729,186 | 1,670,301 | 1,647,639 | 1,641,019 | 1,272,596 (48.5) | 754,644 (40.2) | 721,375 (40.2) |
-| pdfjs/issue14200.pdf | 679,384 | 430,425 | 410,605 | 409,688 | 409,688 (same) | 409,688 (same) | 409,688 (same) |
-| photos/astronaut-150-flate.pdf | 628,726 | 446,170 | 433,482 | 423,852 | 53,559 (47.1) | 53,559 (47.1) | 40,277 (45.5) |
-| photos/astronaut-150-jpeg.pdf | 68,853 | 67,167 | 67,164 | 67,164 | 67,164 (same) | 67,164 (same) | 38,786 (47.6) |
-| photos/astronaut-300-flate.pdf | 628,726 | 446,172 | 433,484 | 423,854 | 53,561 (55.1) | 53,561 (55.1) | 40,279 (53.5) |
-| photos/astronaut-300-jpeg.pdf | 68,853 | 67,167 | 67,164 | 67,164 | 67,164 (same) | 67,164 (same) | 38,786 (55.7) |
-| photos/astronaut-600-flate.pdf | 628,724 | 446,167 | 433,480 | 423,851 | 18,651 (57.2) | 18,651 (57.2) | 14,530 (55.9) |
-| photos/astronaut-600-jpeg.pdf | 68,851 | 67,165 | 67,162 | 67,162 | 18,712 (58.2) | 18,712 (58.2) | 14,558 (56.7) |
-| photos/coffee-150-flate.pdf | 614,597 | 456,788 | 447,543 | 441,763 | 56,838 (46.0) | 56,838 (46.0) | 56,838 (46.0) |
-| photos/coffee-150-jpeg.pdf | 73,122 | 71,986 | 71,984 | 71,984 | 71,984 (same) | 71,984 (same) | 64,428 (51.1) |
-| photos/coffee-300-flate.pdf | 614,597 | 456,785 | 447,540 | 441,760 | 56,835 (54.9) | 56,835 (54.9) | 56,835 (54.9) |
-| photos/coffee-300-jpeg.pdf | 73,122 | 71,985 | 71,983 | 71,983 | 71,983 (same) | 71,983 (same) | 64,427 (60.3) |
-| photos/coffee-600-flate.pdf | 614,597 | 456,784 | 447,539 | 441,759 | 17,625 (58.3) | 17,625 (58.3) | 17,625 (58.3) |
-| photos/coffee-600-jpeg.pdf | 73,122 | 71,984 | 71,982 | 71,982 | 17,692 (59.3) | 17,692 (59.3) | 17,692 (59.3) |
-| photos/hubble-150-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 1,620,791 (same) | 1,620,791 (same) | 1,620,791 (same) |
-| photos/hubble-150-jpeg.pdf | 528,746 | 517,549 | 517,302 | 517,197 | 517,197 (same) | 517,197 (same) | 517,197 (same) |
-| photos/hubble-300-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 1,620,791 (same) | 1,620,791 (same) | 1,620,791 (same) |
-| photos/hubble-300-jpeg.pdf | 528,746 | 517,547 | 517,300 | 517,195 | 517,195 (same) | 517,195 (same) | 517,195 (same) |
-| photos/hubble-600-flate.pdf | 1,688,584 | 1,681,371 | 1,645,372 | 1,620,791 | 397,693 (60.0) | 397,693 (60.0) | 397,693 (60.0) |
-| photos/hubble-600-jpeg.pdf | 528,746 | 517,549 | 517,302 | 517,197 | 517,197 (same) | 517,197 (same) | 517,197 (same) |
-| photos/room-754-jpeg.pdf | 5,852,227 | 5,852,132 | 5,852,131 | 5,852,131 | 5,852,131 (same) | 5,852,131 (same) | 5,852,131 (same) |
-| photos/scan-300-jpeg.pdf | 694,517 | 641,642 | 641,051 | 641,020 | 641,020 (same) | 641,020 (same) | 641,020 (same) |
-| photos/scan-300-flate.pdf | 2,952,387 | 2,582,525 | 2,485,145 | 2,466,930 | 2,466,930 (same) | 2,466,930 (same) | 2,466,930 (same) |
+| pdfjs/issue19971.pdf | 1,729,186 | 1,670,284 | 1,647,624 | 1,641,002 | 1,272,577 (48.5) | 754,632 (40.2) | 721,363 (40.2) |
+| pdfjs/issue14200.pdf | 679,384 | 430,419 | 410,601 | 408,563 | 408,563 (same) | 408,563 (same) | 408,563 (same) |
+| photos/astronaut-150-flate.pdf | 628,726 | 446,148 | 433,460 | 423,831 | 53,531 (47.1) | 53,531 (47.1) | 40,249 (45.5) |
+| photos/astronaut-150-jpeg.pdf | 68,853 | 67,145 | 67,144 | 67,144 | 67,144 (same) | 67,144 (same) | 38,758 (47.6) |
+| photos/astronaut-300-flate.pdf | 628,726 | 446,150 | 433,462 | 423,833 | 53,533 (55.1) | 53,533 (55.1) | 40,251 (53.5) |
+| photos/astronaut-300-jpeg.pdf | 68,853 | 67,145 | 67,144 | 67,144 | 67,144 (same) | 67,144 (same) | 38,758 (55.7) |
+| photos/astronaut-600-flate.pdf | 628,724 | 446,146 | 433,458 | 423,829 | 18,624 (57.2) | 18,624 (57.2) | 14,504 (55.9) |
+| photos/astronaut-600-jpeg.pdf | 68,851 | 67,143 | 67,142 | 67,142 | 18,685 (58.2) | 18,685 (58.2) | 14,531 (56.7) |
+| photos/coffee-150-flate.pdf | 614,597 | 456,766 | 447,522 | 441,741 | 56,810 (46.0) | 56,810 (46.0) | 56,810 (46.0) |
+| photos/coffee-150-jpeg.pdf | 73,122 | 71,964 | 71,963 | 71,963 | 71,963 (same) | 71,963 (same) | 64,401 (51.1) |
+| photos/coffee-300-flate.pdf | 614,597 | 456,763 | 447,519 | 441,738 | 56,807 (54.9) | 56,807 (54.9) | 56,807 (54.9) |
+| photos/coffee-300-jpeg.pdf | 73,122 | 71,963 | 71,962 | 71,962 | 71,962 (same) | 71,962 (same) | 64,400 (60.3) |
+| photos/coffee-600-flate.pdf | 614,597 | 456,762 | 447,518 | 441,737 | 17,598 (58.3) | 17,598 (58.3) | 17,598 (58.3) |
+| photos/coffee-600-jpeg.pdf | 73,122 | 71,962 | 71,961 | 71,961 | 17,665 (59.3) | 17,665 (59.3) | 17,665 (59.3) |
+| photos/hubble-150-flate.pdf | 1,688,584 | 1,681,349 | 1,645,352 | 1,620,769 | 1,620,769 (same) | 1,620,769 (same) | 1,620,769 (same) |
+| photos/hubble-150-jpeg.pdf | 528,746 | 517,527 | 517,282 | 517,175 | 517,175 (same) | 517,175 (same) | 517,175 (same) |
+| photos/hubble-300-flate.pdf | 1,688,584 | 1,681,349 | 1,645,352 | 1,620,769 | 1,620,769 (same) | 1,620,769 (same) | 1,620,769 (same) |
+| photos/hubble-300-jpeg.pdf | 528,746 | 517,525 | 517,280 | 517,173 | 517,173 (same) | 517,173 (same) | 517,173 (same) |
+| photos/hubble-600-flate.pdf | 1,688,584 | 1,681,349 | 1,645,352 | 1,620,769 | 397,672 (60.0) | 397,672 (60.0) | 397,672 (60.0) |
+| photos/hubble-600-jpeg.pdf | 528,746 | 517,527 | 517,282 | 517,175 | 517,175 (same) | 517,175 (same) | 517,175 (same) |
+| photos/room-754-jpeg.pdf | 5,852,227 | 5,852,110 | 5,852,109 | 5,852,109 | 5,852,109 (same) | 5,852,109 (same) | 5,852,109 (same) |
+| photos/scan-300-jpeg.pdf | 694,517 | 641,620 | 641,029 | 640,998 | 640,998 (same) | 640,998 (same) | 640,998 (same) |
+| photos/scan-300-flate.pdf | 2,952,387 | 2,582,503 | 2,485,123 | 2,466,908 | 2,466,908 (same) | 2,466,908 (same) | 2,466,908 (same) |
 
 What the lossy efforts did with this set's pictures (`PDFE_DEBUG=1` prints the step's reason for each image):
 
@@ -582,10 +591,61 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
   and 100, #61 at 0, 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it changes
   12 files, 98 bytes larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 at 20 and 15,688
   at 40; #74, #75, #77, #79 to #82, #84, #86 and #87 give the same bytes at those three, and so does #85 at 0 and 40
-  (at 20 it changes 7 files, 659 bytes larger in all). At 20, #61 changes one file,
-  pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the table, an image
-  Poppler 24.02 misread. #61 made its output 7,966 bytes (7,964 before), and since #78 it is 7,858; Poppler draws it
-  as it draws the original.
+  (at 20 it changes 7 files, 659 bytes larger in all). #94 makes the outputs 12,510 bytes smaller at effort 0, 12,285
+  at 20 and 12,204 at 40 (3 files that were left untouched are now made smaller, and at 20 one file is 1 byte
+  larger), #98 72,365, 138,525 and 140,833 bytes smaller at those three, and #100 353,056 at 40 (the same bytes at 0
+  and 20); #90, #92, #93, #95 to #97, #101, #103 and #105 to #108 give the same bytes at those three. At 20, #61
+  changes one file, pypdf-samples/007-imagemagick-images__imagemagick-images.pdf: effort 20's one wrong output in the
+  table, an image Poppler 24.02 misread. #61 made its output 7,966 bytes (7,964 before), since #78 it was 7,858, and
+  since #94 (its cross-reference stream) it is 7,848; Poppler 24.02 draws it as it draws the original.
+
+## Speed and memory, December 2026
+
+The pull requests #89 to #107 (speed, size, memory and security), measured on 2026-12-26 with three builds of `main`:
+a1eb506 (#83); 9d44586 (#88), their base, which adds #84 to #88 (#85 ranks effort 20's image predictors with the
+fast encoder); and 9826b40 (#100), which has all of them but #99, #102, #103, #104 and #107. Release builds with
+`--features existing`, on all 907 files: `gpress optimize IN OUT --effort E --threads 1`, one file at a time pinned
+to one core, the three builds back to back on each file. CPU is user plus system time summed over the files; a
+file's peak is its process's peak resident set. The script and its rows are not in this folder.
+
+| | a1eb506 | 9d44586 | 9826b40 | 9d44586 to 9826b40 |
+| --- | ---: | ---: | ---: | ---: |
+| Effort 0, output bytes | 107,823,817 | 107,823,817 | 107,738,942 | -84,875 |
+| Effort 20, output bytes | 106,568,239 | 106,568,898 | 106,418,088 | -150,810 |
+| Effort 40, output bytes | 106,256,124 | 106,256,124 | 105,750,031 | -506,093 |
+| Files left untouched, at each effort | 177 | 177 | 174 | -3 |
+| Effort 0, CPU s | 12.9 | 12.8 | 12.8 | 0% |
+| Effort 20, CPU s | 119.6 | 101.7 | 105.2 | +3.4% |
+| Effort 40, CPU s | 239.4 | 242.2 | 247.3 | +2.1% |
+| Effort 0, highest peak of a file, MiB | 53.8 | 53.6 | 43.6 | -19% |
+| Effort 20, highest peak of a file, MiB | 69.7 | 69.2 | 68.7 | -1% |
+| Effort 40, highest peak of a file, MiB | 85.9 | 80.9 | 75.6 | -7% |
+| Effort 40, sum of the files' peaks, MiB | 6,533 | 6,167 | 6,275 | +1.8% |
+
+Most of the CPU added is new work that saves bytes: at effort 40 pdfjs/issue14814.pdf takes 5.5 s more and comes out
+121 KB smaller, and pdfjs/bug1727053.pdf takes 0.4 s more for 21 KB less (#98 follows their filter entries given
+through references). GeoTopo.pdf took 2.5 to 2.8 s more for 274 to 279 bytes less, but timed again at effort 20 in 3
+interleaved rounds over every merge it took 27.6 s before and 27.7 s after (the fastest round), so that was noise: a
+run of 30 s moves by about 10% here. Without these three files, effort 20 takes 0.7 s less and effort 40 3.4 s less
+(#90, and at effort 40 #101).
+
+The web module (feature set `web`) of a1eb506, of 9826b40 and of 99568f7 (#104: all of #89 to #107 but #103, which
+changes only the command line; SIMD since #99), each built by its own tree's `crates/gpress-wasm/js/build-wasm.mjs`
+with rustc 1.100.1 and wasm-opt 120. CI builds with rustc 1.101.0, so the bytes differ a little from
+`bench/sizes.json`. Speed: `bench/wasm_speed.mjs` on the 30 files of `bench/sets/sample120-size30.txt`, Node 22.24
+on core 3, the smallest CPU time of three rounds with the modules in turn. Memory: the module's peak linear memory
+with each file in a fresh instance, the highest of the files and their sum (the script is not in this folder).
+
+| | a1eb506 | 9826b40, without SIMD | 99568f7, with SIMD |
+| --- | ---: | ---: | ---: |
+| Module bytes / gzip -9 | 897,157 / 347,773 | 927,835 / 358,570 | 888,358 / 351,933 |
+| Engine level 0, CPU s | 2.53 | 2.51 | 2.58 |
+| Engine level 20, CPU s | 20.4 | 17.9 | 14.3 |
+| Engine level 100 (effort 40), CPU s | 65.3 | 65.6 | 43.0 (-34%) |
+| Engine level 0, peak linear memory, highest / sum, MiB | 40.06 / 234.4 | 40.06 / 218.9 | 40.06 / 218.9 |
+| Engine level 100, peak linear memory, highest / sum, MiB | 87.4 / 428.9 | 67.1 / 401.1 | 67.1 / 401.1 |
+
+The outputs of 9826b40 and 99568f7 are the same (SIMD changes no byte); the -34% is against 9826b40.
 
 ## Archive format version 9
 
@@ -1256,6 +1316,12 @@ Seeds left out because their clean pack at effort 0 does not fit the limit with 
 - `unsafe` in our own code: 2 blocks, each with a reason next to it.
   - `src/flate/parse.rs:85` (reason given) `return unsafe { parse_avx2(data, a, b, m, c, alt, nice, sc, out) };`
   - `src/flate/parse.rs:94` (reason given) `unsafe fn parse_avx2(data: &[u8], a: usize, b: usize, m: &Matches, c: &Costs, alt: bool, nice: usize, sc: &mut ParseScra`
+- Since this run, unsafe code is a compile error in the library and the command line except where an
+  `#[allow(unsafe_code)]` lets it through (#92, #103). `parse_avx2` is a safe function with
+  `#[target_feature(enable = "avx2")]`, so the library's one unsafe block is its call in `src/flate/parse.rs` (#92).
+  The command line's is `pin_mmap_threshold` in `src/bin/gpress.rs` (#103): an `unsafe extern` declaration of glibc's
+  `mallopt` and an unsafe block with its two calls. `supply` counts `unsafe extern` blocks too since #103, and now
+  finds these 3, each with a reason next to it.
 
 ### The suite tests itself
 

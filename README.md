@@ -72,7 +72,7 @@ resampled, wrote as JPEG, and wrote as JPEG again). `pack` prints the input, byt
 statistics. For `tests/data/format-v9.pdf`, copied to `in.pdf`:
 
 ```
-in.pdf	SMALLER	8791	4965	0.15	objects=6 streams=2 reencoded=2 kept=0 objstms=1 dropped=1 jpegs_retabled=0 fax_to_jbig2=0 bilevel_to_jbig2=0 images_indexed=0
+in.pdf	SMALLER	8791	4939	0.15	objects=6 streams=2 reencoded=2 kept=0 objstms=1 dropped=1 jpegs_retabled=0 fax_to_jbig2=0 bilevel_to_jbig2=0 images_indexed=0
 in.pdf	8791	6963	0.10	PACKED streams=3 rebuilt=3 rebuilt_bytes=7909 lepton=0 type1=0 fax=0 decrypted=0 decoded_bytes=54664
 ```
 
@@ -171,7 +171,7 @@ LD_LIBRARY_PATH=target/release ./app                                            
 rustup target add wasm32-unknown-unknown
 cd crates/gpress-wasm/js
 npm ci
-npm run build                    # dist/: gpress.js, gpress.d.ts, gpress.wasm, gpress-web.wasm
+npm run build                    # dist/: gpress.js, worker.js, worker-thread.js, *.d.ts, *.wasm
 ```
 
 The build runs binaryen's `wasm-opt` on the modules when it is on `PATH`; install binaryen for the smallest
@@ -193,17 +193,17 @@ strongest setting. The output is the same for any thread count.
 | Effort | | 907 test files | Photo set | What it does to a normal PDF |
 | ---: | --- | ---: | ---: | --- |
 | the input | | 130,469,001 | 22,715,581 | |
-| 0 (`--quick`) | lossless | 107,823,817 (82.6%) | 20,900,103 (92.0%) | The fast path: our fast Flate encoder and the cheap steps. |
-| 20 | lossless | 106,568,898 (81.7%) | 20,585,098 (90.6%) | The strong encoder's first step. |
-| 40 (default) | lossless | 106,256,124 (81.4%) | 20,439,028 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
-| 60 | lossy | 104,684,448 (80.2%) | 16,404,997 (72.2%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
-| 80 | lossy | 104,166,496 (79.8%) | 15,887,045 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
-| 100 | lossy | 104,133,227 (79.8%) | 15,747,069 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
+| 0 (`--quick`) | lossless | 107,738,942 (82.6%) | 20,899,619 (92.0%) | The fast path: our fast Flate encoder and the cheap steps. |
+| 20 | lossless | 106,418,088 (81.6%) | 20,584,641 (90.6%) | The strong encoder's first step. |
+| 40 (default) | lossless | 105,750,031 (81.1%) | 20,437,435 (90.0%) | The smallest lossless output: everything the engine knows how to do but the few-colours step (`palette`). |
+| 60 | lossy | 104,178,338 (79.8%) | 16,403,354 (72.2%) | The work of 40, after the lossy image step: an image shown at 375 pixels per inch or more is resampled down to 300, and a photo that was resampled, or is not a JPEG, is written as a JPEG at quality 85 (line art stays samples behind Flate). |
+| 80 | lossy | 103,660,393 (79.5%) | 15,885,409 (69.9%) | As 60, with photos down to 150 pixels per inch (those shown at 187.5 or more; a sharp photo stays at 300). |
+| 100 | lossy | 103,627,124 (79.4%) | 15,745,406 (69.3%) | As 80 at JPEG quality 75, and an existing JPEG photo is written again at that quality when that is at least a tenth smaller. |
 
 The two size columns are the bytes of all the outputs together and their share of the input, one thread, measured
-on 2026-12-24, effort 20 on 2026-12-25 (`bench/effort_table.py`; bench/RESULTS.md, "Sizes at the six efforts", has a
+on 2026-12-26 with build f25e4aa (`bench/effort_table.py`; bench/RESULTS.md, "Sizes at the six efforts", has a
 row per file of the photo set and how close its pages stay to the input's). A file gpress leaves untouched counts with
-its own size: 177 of the 907 public test files. The lossy efforts change 4 of the 907. The photo
+its own size: 174 of the 907 public test files. The lossy efforts change 4 of the 907. The photo
 set is 23 files that `bench/photo_set.py` puts together to show the lossy step: two of the test files, three
 photographs from scikit-image's sample data (two by NASA in the public domain, one under CC0), each on a page
 at 150, 300 and 600 pixels per inch as samples and as a JPEG, a camera photograph at 754 pixels per inch and a
@@ -277,8 +277,9 @@ again at engine levels 0, 50 and 100, and at each level its outputs total exactl
 machine about 1.2 times slower by the benchmark's calibration, so the two time columns compare only roughly.
 Later changes moved some of these outputs: since #71 the few-colours step is off by default; an image's predictors
 are ranked with the fast encoder, since #73 at level 100 (`rewrite_full_rank_level`) and since #85 from level 10 on
-(`rewrite_sampled_rank_level`); and since #78 a stream gets a Flate filter only when that also pays for its dictionary
-entry, which changes 31 of the 120 outputs at levels 0, 20 and 100. Measured on 2026-12-22 on a 4-vCPU cloud machine,
+(`rewrite_sampled_rank_level`); since #78 a stream gets a Flate filter only when that also pays for its dictionary
+entry, which changes 31 of the 120 outputs at levels 0, 20 and 100; and #94 makes 95 of them smaller at those
+levels, and #100 11 of those smaller again at level 100. Measured on 2026-12-22 on a 4-vCPU cloud machine,
 with the few-colours step off in both builds, the cheaper ranking at level 100 took 45% less CPU time on this sample
 (525.8 s to 287.4 s, the mean of two runs each) and changed 4 outputs, 5 bytes larger in total. The JBIG2 decoder that
 reads fax images back (717bf45) was not timed. The other levels were not measured again: their times and outputs are
@@ -387,7 +388,7 @@ const original = g.expand(archive.data, { maxLenMiB: 512 });       // throws Gpr
 ```
 
 In a page, the same calls work on the file a visitor picks. A call blocks its thread until it returns, so a
-page that must stay responsive makes it in a Web Worker (the caller's choice; the module needs none):
+page that must stay responsive makes it in a Web Worker (`gpress/worker`, below, does that for you):
 
 ```ts
 const g = await Gpress.load(fetch("/gpress-web.wasm"));
@@ -401,6 +402,15 @@ g.optimize(bytes, { effort: 60 });                                  // one effor
 g.optimize(bytes, { effort: 100, photoPpi: 200 });                  // effort 100 with photos kept at 200 pixels per inch
 ```
 
+`gpress/worker` (`dist/worker.js`) makes the same calls in a Web Worker (in Node, a `worker_threads` worker), one at
+a time, and returns promises: `GpressWorker.create(source)` compiles the module once, and the helper's `optimize`,
+`optimizeToSize`, `compress` and `expand` take the wrapper's arguments and then `{ signal, timeoutMs }`. A call ended
+by its `AbortSignal` or its time limit rejects, and its worker is ended with it, since the module cannot be stopped
+any other way; the next call starts a fresh one. After a call that left its instance holding more than
+`recycleAboveBytes` (an option of `create`, 16 MiB by default; WebAssembly memory never shrinks), the worker makes a
+fresh instance for the next call. In a browser the helper needs Chrome 100, Firefox 114 or Safari 16.4, or newer;
+the [package README](crates/gpress-wasm/js/README.md) has the details.
+
 The module gives the same bytes as the native library (the web module too, for `optimize`; see
 [Building only what a product needs](docs/reference.md#building-only-what-a-product-needs)); the choices
 made in floating point use a log2 and an exp2 of our own (`src/math.rs`), built only from +, -, *, / and exact
@@ -408,9 +418,11 @@ steps, which IEEE 754 makes the same everywhere, so no platform's maths library 
 single-threaded and has no clock (so no time budget: run it in a Web Worker to keep a page responsive and to
 end it when it has taken too long). It is built with `panic = "abort"` (`wasm32-unknown-unknown` aborts on a
 panic anyway), so the panic guard that turns a bug into `Error::Internal` natively catches nothing there: a bug,
-or a failed memory growth in the engine, traps the module, and the wrapper turns the trap into a `GpressError` with code 4 and
-marks the instance dead (load a fresh one). Sizes are 32-bit inside it: the wrapper refuses inputs of 2 GiB and
-more. Pages with a Content Security Policy need `'wasm-unsafe-eval'` in its `script-src`.
+or most other failed memory growth in the engine, traps the module, and the wrapper turns the trap into a
+`GpressError` with code 4 and marks the instance dead (load a fresh one); no room for the decoded bytes of one of
+the file's streams is code 11 instead, after which the instance can be used again. Sizes are 32-bit inside it: the
+wrapper refuses inputs of 2 GiB and more. Pages with a Content Security Policy need `'wasm-unsafe-eval'` in its
+`script-src`.
 
 Both modules use WebAssembly's fixed-width SIMD, which the strong Flate encoder (efforts 20 and above) is
 built on there: they need Chrome 91, Firefox 89, Safari 16.4 (on an iPhone or iPad, iOS 16.4 in every browser)
@@ -503,10 +515,13 @@ gpress is build 2d3bf64, which still wrote images of few colours as Indexed ones
 40 and 100, #69 at 0 and 40, and at 20 on a sample of 120, and #73 at 0 and 20 (at 40 it changes 12 files, 98 bytes
 larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 at 20 and 15,688 at 40; #74, #75, #77,
 #79 to #82, #84, #86 and #87 give the same bytes at those three, and so does #85 at 0 and 40 (at 20 it changes 7
-files, 659 bytes larger in all). Effort 20's one wrong output was an image that Poppler 24.02 misread; #61 fixed it,
-for 2 bytes more in that file, and Poppler draws it as it draws the original. Each tool ran one command at a time on a
-4-core 2.1 GHz Xeon cloud machine in November 2026. The command lines, how many settings each tool ran and the details
-are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
+files, 659 bytes larger in all). #94 makes the outputs 12,510 bytes smaller at effort 0, 12,285 at 20 and 12,204 at
+40 (3 files that were left untouched are now made smaller, and at 20 one file is 1 byte larger), #98 72,365, 138,525
+and 140,833 bytes smaller at those three, and #100 353,056 at 40 (the same bytes at 0 and 20); #90, #92, #93, #95 to
+#97, #101, #103 and #105 to #108 give the same bytes at those three. Effort 20's one wrong output was an image that
+Poppler 24.02 misread; #61 fixed it, for 2 bytes more in that file, and Poppler draws it as it draws the original.
+Each tool ran one command at a time on a 4-core 2.1 GHz Xeon cloud machine in November 2026. The command lines, how
+many settings each tool ran and the details are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
 
 ### Archive
 

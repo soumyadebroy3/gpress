@@ -32,8 +32,10 @@ full sample. Work on a branch named `opt-predictor-sample`.
 The largest single item of `docs/optimisation-plan.md` (section 8, C1): the predictor search is 55% of the 20
 slowest files' stream time at effort 100 and 69% of geotopo's. Below effort 100 the ranking already uses
 bands of rows with a budget of 64 KiB << (effort / 20) (`predictor_budget`, `predictor_sample` in
-`src/pdf/rewrite.rs`); at 100 it quick-encodes all five candidates on the whole image. The plan's probe
-re-ranked every image of 11 slow files (62 images, 131 MB of samples) on 256 KiB, 1 MiB and 4 MiB samples:
+`src/pdf/rewrite.rs`); at 100 it quick-encodes all five candidates on the whole image (added 2026-12-26:
+since #101 an image over 4 MiB is ranked there on a 4 MiB sample of its rows; the rule
+`rewrite_full_rank_sample` sets the budget). The plan's probe re-ranked every image of 11 slow files (62
+images, 131 MB of samples) on 256 KiB, 1 MiB and 4 MiB samples:
 
 | budget | images at or under the budget (unchanged) | same choice | different choice | bytes lost |
 | --- | --- | --- | --- | --- |

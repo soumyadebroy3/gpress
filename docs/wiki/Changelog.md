@@ -1,9 +1,35 @@
 Every pull request merged into `main` (or into a branch that reached it), newest first, with its title as it stands on GitHub. Dates are UTC. What the recent ones give is on [Status and roadmap](Status-and-roadmap).
 
+## 2026-12-26
+
+| Pull request | Change |
+| --- | --- |
+| [#108](https://github.com/soumyadebroy3/gpress/pull/108) | Stream jobs decode at most 128 MiB at once; threads fit an address-space limit |
+| [#103](https://github.com/soumyadebroy3/gpress/pull/103) | Command line: hold glibc's mmap threshold at 640 KiB and its trim threshold at 1 MiB unless the host set either |
+| [#104](https://github.com/soumyadebroy3/gpress/pull/104) | CI and release hardening: seeded fuzz runs, checked tests, pinned tools, provenance and an SBOM |
+| [#99](https://github.com/soumyadebroy3/gpress/pull/99) | Web modules built with WebAssembly SIMD, one pinned output hash for module and native |
+| [#102](https://github.com/soumyadebroy3/gpress/pull/102) | Fuzz target inflate_diff: the Flate decoder beside C zlib on the same bytes |
+| [#107](https://github.com/soumyadebroy3/gpress/pull/107) | Out of memory for a stream's decoded bytes is an error, code 11, not an abort |
+| [#100](https://github.com/soumyadebroy3/gpress/pull/100) | Table-of-records predictor: a stream that is not an image may get PNG Sub over records of 1 to 4 bytes |
+| [#98](https://github.com/soumyadebroy3/gpress/pull/98) | Follow a stream's /Filter and /DecodeParms given through references, each object read once |
+| [#105](https://github.com/soumyadebroy3/gpress/pull/105) | Default effort: the streams re-encoded decode to at most 4,096 bytes per byte of the file |
+| [#106](https://github.com/soumyadebroy3/gpress/pull/106) | Rank an image whole when its sample bands would hold every row |
+| [#101](https://github.com/soumyadebroy3/gpress/pull/101) | Rank effort 40's image predictors on a 4 MiB sample (D7) |
+| [#96](https://github.com/soumyadebroy3/gpress/pull/96) | Compare streams as they are inflated; decode into a buffer of the counted size |
+
 ## 2026-12-25
 
 | Pull request | Change |
 | --- | --- |
+| [#97](https://github.com/soumyadebroy3/gpress/pull/97) | Ranked images: both full encodes side by side when a thread would sit idle |
+| [#93](https://github.com/soumyadebroy3/gpress/pull/93) | unpack: grow the restored file to its declared length, not past it |
+| [#94](https://github.com/soumyadebroy3/gpress/pull/94) | Leaner cross-reference stream: one-byte third field, rows unfiltered when smaller |
+| [#90](https://github.com/soumyadebroy3/gpress/pull/90) | Flate encoders: fewer mispredicted branches at level 12, price each parse once |
+| [#95](https://github.com/soumyadebroy3/gpress/pull/95) | Small files on one thread when the thread count is the default |
+| [#91](https://github.com/soumyadebroy3/gpress/pull/91) | verify_pdf.py: find a mask in pdfimages' list under its image's number |
+| [#89](https://github.com/soumyadebroy3/gpress/pull/89) | Web Worker helper gpress/worker, with instance recycling and rule names read on first use |
+| [#92](https://github.com/soumyadebroy3/gpress/pull/92) | Make unsafe code a compile error in the library and the CLI |
+| [#88](https://github.com/soumyadebroy3/gpress/pull/88) | Size tables, benchmark notes and wiki after #84 to #87 |
 | [#87](https://github.com/soumyadebroy3/gpress/pull/87) | Encode repeated streams once in the plan; remove the store of encoded outputs |
 | [#85](https://github.com/soumyadebroy3/gpress/pull/85) | Effort 20 ranks image predictors with the fast encoder |
 | [#86](https://github.com/soumyadebroy3/gpress/pull/86) | An archive that fails its restore check is stored, not coded again |
