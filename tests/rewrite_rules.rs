@@ -530,13 +530,13 @@ fn every_rule_a_caller_can_see_has_a_value_that_changes_the_output() {
         case("predictor_sample_80", 0, 80, MixedRows, &[]),
         case("full_rank_sample", 1, 100, MixedRows, &[]),
         case("trial_predictors_from", 0, 5, Averaged, &[]),
-        // The layout of the output.
         // A stream that is a table of records, from engine level 100 on (`full_from`): its predictor. At the
         // weakest ranking level the plain data is judged smaller.
         case("table_predictor_widths", 0, 100, Wave, &[]),
         case("table_predictor_min_gain", 100, 100, Wave, &[]),
         case("table_rank_level", 1, 100, Wave, &[]),
         case("table_max_columns", 1, 100, Wave, &[]),
+        // The layout of the output.
         case("object_streams", 0, 0, Text, &[]),
         case("object_stream_order", 1, 0, Text, &[]),
         case("string_form", 1, 0, Text, &[]),

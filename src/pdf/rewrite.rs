@@ -1233,24 +1233,26 @@ fn table_rank(s: &Stream, data: &[u8], opt: &Options) -> Option<(usize, bool)> {
         }
         images::entropy_bits(&counts)
     };
-    // (The plain bytes' cost less the rule's percentage: a width must be under that.)
+    // (At most the plain bytes' cost less the rule's percentage, in whole numbers: a cost is under 2^45.)
     let plain_bits = bits(usize::MAX);
-    let mut pick = (plain_bits - plain_bits / 100 * rules.at(R::table_predictor_min_gain), 0);
+    // No data, or one byte value throughout: no width can do better.
+    if plain_bits == 0 {
+        return None;
+    }
+    let most = plain_bits * (100 - rules.at(R::table_predictor_min_gain));
+    let mut pick: Option<(u64, usize)> = None;
     for w in 1..=4 {
         if widths >> (w - 1) & 1 == 1
             && data.len().is_multiple_of(w)
             && data.len() / w <= rules.size(R::table_max_columns)
         {
             let cost = bits(w);
-            if cost < pick.0 {
-                pick = (cost, w);
+            if cost * 100 <= most && pick.is_none_or(|p| cost < p.0) {
+                pick = Some((cost, w));
             }
         }
     }
-    let w = pick.1;
-    if w == 0 {
-        return None;
-    }
+    let (_, w) = pick?;
     // Then the ranking encoder must agree, the dictionaries counted.
     let rank = flate::Options {
         fast: rules.at(R::table_rank_level) as u8,

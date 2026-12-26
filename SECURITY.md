@@ -48,7 +48,8 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   its rows (4 bytes each; at most 2^24, and at most 65,536 and 8 for each stored byte, so that the list follows the
   data as a fax image's does), once for the image and once for what the new stream decodes to; an image tried as an
   Indexed one (`palette`, off by default) adds its indexes (at most a byte for each pixel) and their own predictor
-  search.
+  search. A stream tried as a table of records (the rule `rewrite_table_predictor_widths`, under the same 48 MiB)
+  adds its differences, as many bytes as its content, and their encodes, the ranking's and then the full one.
 - E: one encoder's working set at the effort, about 42 MB at effort 40 (measured).
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
   candidates are ranked side by side only up to this size, and one after another above it; so are its two full

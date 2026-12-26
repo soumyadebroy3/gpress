@@ -123,8 +123,9 @@ rules! {
     // A width is tried only when the order-0 cost of its differences is this percentage or more under that of the
     // plain bytes (the two ranking encodes are not spent on data that is no table).
     table_predictor_min_gain = 10, 0, 100;
-    // The fast encoder's level that the width and the plain bytes are then ranked with.
-    table_rank_level = 4, 1, TOP;
+    // The fast encoder's level that the width and the plain bytes are then ranked with (an image is ranked at
+    // `full_rank_level`'s 10 there too: at 4, made data was ranked the wrong way round).
+    table_rank_level = 10, 1, TOP;
     // A width is tried only when its row holds at most this many records (its /Columns): pypdf reads at most
     // 250,000 and gpress itself 16,777,216.
     table_max_columns = 250_000, 1, 1 << 24;
