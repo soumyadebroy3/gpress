@@ -100,16 +100,30 @@ needs more is compared afterwards, one at a time, which Peak(1) counts.
 `.github/workflows/release.yml` builds a release from a pushed version tag, as a draft that the owner publishes.
 
 - Every file is built with one compiler version (`RUST` in the workflow), and the modules of the npm package with
-  one wasm-opt (`.github/install-wasm-opt.sh`, a binaryen release checked against its SHA-256).
+  one wasm-opt (`.github/install-wasm-opt.sh`, a binaryen release checked against its SHA-256). A job that finds
+  another version of either stops.
 - No file carries the build machine's cargo home: the compiler writes the paths of the dependencies' sources with
   `/cargo` in its place, and the workflow stops if the tool or the C library still has it. The package's build
-  script does the same for the modules wherever they are built, and a package test checks it.
+  script does the same for the modules, for dependencies whose sources are in the cargo home (where cargo keeps
+  them by itself), and a package test checks it.
 - `SHA256SUMS` lists the files' checksums.
 - Provenance: for a release that a tag's push built, GitHub keeps a signed statement that the release workflow
-  built the files with those checksums from the tag's commit. `gh attestation verify FILE --repo soumyadebroy3/gpress`
-  checks a download against it. A release whose run was started by hand has none.
-- `gpress-<tag>.cdx.json` is a CycloneDX list (an SBOM) of the crates from `Cargo.lock` that are built into the
-  files, each with its version, licence and checksum. Rust's standard library is not in it.
+  built the files with those checksums from the tag's commit. This checks a downloaded file that `SHA256SUMS`
+  lists against it, the workflow and the tag included (`TAG` is the release's tag):
+
+  ```
+  gh attestation verify FILE --repo soumyadebroy3/gpress \
+    --signer-workflow soumyadebroy3/gpress/.github/workflows/release.yml --source-ref refs/tags/TAG
+  ```
+
+  The statement is public from the moment it is signed, which is before the owner publishes the draft: GitHub
+  keeps a copy with the repository, and the signing is entered in Sigstore's public log (the repository, the
+  workflow, the tag and its commit, the statement's hash), which anyone can read and where nothing is deleted.
+  A release whose run was started by hand has no statement.
+- `gpress-<tag>.cdx.json` is a CycloneDX list (an SBOM) of the crates from crates.io that are built into the
+  files (gpress's dependencies, in the versions `Cargo.lock` names), each with its version, licence and
+  checksum. gpress's own crates and Rust's standard library are not in it. The file also names the folder the
+  runner built in and the time it was written.
 
 ## Reporting a problem
 

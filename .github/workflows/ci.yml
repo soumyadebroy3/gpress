@@ -114,7 +114,9 @@ jobs:
           esac
 
   # The whole suite once more, built with the checks a release build leaves out: an integer that overflows or a
-  # debug assertion that fails stops the test here, where the tool would go on with a wrong number.
+  # debug assertion that fails stops the test here, where the tool would go on with a wrong number. One test
+  # does less here than in the other jobs: every_size_round_trips (src/flate/fast.rs) takes debug assertions
+  # for the sign of a slow build and tries 11 of its 9,167 sizes at two levels, 302 of 1,020 at the others.
   checked:
     name: Tests with overflow checks and debug assertions
     runs-on: ubuntu-latest
@@ -174,7 +176,8 @@ jobs:
       # PATH, and the size check below fails without it (the module would not be the package's).
       - run: .github/install-wasm-opt.sh
       # Both modules: dist/gpress.wasm (every part) and dist/gpress-web.wasm (the "web" feature set). Their hashes
-      # are printed to hold beside a build made elsewhere: the modules do not depend on the folder they are built in.
+      # are printed to hold beside a build made elsewhere: the modules depend neither on the folder they are built
+      # in nor on the cargo home.
       - id: build
         working-directory: crates/gpress-wasm/js
         run: |
@@ -218,11 +221,14 @@ jobs:
           toolchain: nightly
       - run: cargo install cargo-fuzz --locked
       # cargo fuzz has no --locked: this stops when fuzz/Cargo.lock no longer fits its manifest (or the library's,
-      # which it builds), where the build below would quietly pick other versions. LIBZ_SYS_STATIC: the C zlib
-      # that inflate_diff holds our decoder against is the one libz-sys carries (fuzz/Cargo.toml), whatever else
-      # says how to find a zlib.
+      # which it builds, version included), where the build below would quietly pick other versions; `cargo
+      # metadata --manifest-path fuzz/Cargo.toml` rewrites the file. LIBZ_SYS_STATIC: the C zlib that inflate_diff
+      # holds our decoder against is the one libz-sys carries (fuzz/Cargo.toml), whatever else says how to find a
+      # zlib.
       # Each target starts from the test files and not from nothing: tests/data is read, its folders too. What
-      # the run finds is written into the folder named first, fuzz/corpus, which is not kept.
+      # the run finds is written into the folder named first, fuzz/corpus, which is not kept. Reading the seeds
+      # counts in the 120 s: for inflate, which packs every stream that decodes and unpacks it again, twice, it
+      # takes between a fifth and two fifths of them on a GitHub runner.
       - env:
           FUZZ_TARGET: ${{ matrix.target }}
           DICTIONARY: ${{ matrix.dictionary }}

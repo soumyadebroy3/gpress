@@ -2,7 +2,9 @@
 # file), the npm package's development tools and the pinned GitHub Actions. Minor and patch updates come as one
 # pull request per ecosystem, major ones each on their own. Every update waits a week after its release before it
 # is proposed, so a release that is pulled for being broken or malicious is usually gone by then. Each pull
-# request runs the full CI, cargo deny's licence and advisory gate included.
+# request runs the full CI, cargo deny's licence and advisory gate included. A version that a workflow's own
+# command names is not among these and is moved by hand: the compiler (RUST) and cargo-cyclonedx in release.yml,
+# binaryen in install-wasm-opt.sh, gitleaks and zizmor in ci.yml.
 version: 2
 updates:
   - package-ecosystem: cargo

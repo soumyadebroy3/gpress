@@ -55,8 +55,9 @@ test("the module is built with fixed-width SIMD", () => {
 
 test("the module carries no path of this machine's cargo home", () => {
   // build-wasm.mjs has the compiler write it as /cargo, so that the module does not depend on where it was built.
+  // A cargo home that is /cargo itself is in every module.
   const home = process.env.CARGO_HOME || join(homedir(), ".cargo");
-  assert.ok(!wasm.includes(home), `the module has ${home} in it`);
+  assert.ok(home === "/cargo" || !wasm.includes(home), `the module has ${home} in it`);
 });
 
 test("the module loads from bytes of every kind", async () => {

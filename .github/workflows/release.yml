@@ -9,10 +9,11 @@ on:
         description: The tag to build and release, such as v0.1.0 (it must exist)
         required: true
         type: string
-  # A pull request that changes this file (or the wasm-opt it installs) runs its builds and tests on every target,
-  # as a trial: the pull request's own source under a made-up tag, and no release.
+  # A pull request that changes this file, the wasm-opt it installs, a manifest of the workspace or its lock file
+  # (a new version, a changed dependency) runs its builds and tests on every target, as a trial: the pull
+  # request's own source under a made-up tag, and no release.
   pull_request:
-    paths: [.github/workflows/release.yml, .github/install-wasm-opt.sh]
+    paths: [.github/workflows/release.yml, .github/install-wasm-opt.sh, Cargo.toml, Cargo.lock, 'crates/*/Cargo.toml']
 
 permissions:
   contents: read
@@ -32,9 +33,11 @@ env:
   # request, whose trial then builds and tests every target with it.
   RUST: 1.101.0
 
-# Nothing here publishes: the last job makes a DRAFT release with the files attached, and the owner publishes
-# it by hand. This is also the only place gpress is built and tested off x86-64 Linux, each target on a runner
-# of its own kind, so a target whose tests fail stops the release.
+# Nothing here publishes a release or a package: the last job makes a DRAFT release with the files attached, and
+# the owner publishes it by hand. One thing is public before that, when a tag's push started the run: the
+# provenance statement that job signs (the files' names and checksums, the tag and its commit), see there. This
+# is also the only place gpress is built and tested off x86-64 Linux, each target on a runner of its own kind, so
+# a target whose tests fail stops the release.
 jobs:
   build:
     name: Build and test (${{ matrix.target }})
@@ -79,10 +82,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ env.RUST }}
-      # The runner builds for its own kind of machine: stop if that is not the target the files are named after.
+      # The runner builds for its own kind of machine: stop if that is not the target the files are named after,
+      # or if the compiler is not the version above (the step before goes on when it cannot make its toolchain
+      # the default one, and a rust-toolchain file in the source would choose another).
       - run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
           [ "$host" = "$TARGET" ] || { echo "this runner builds for $host, not for $TARGET" >&2; exit 1; }
+          rust=$(rustc -vV | sed -n 's/^release: //p')
+          [ "$rust" = "$RUST" ] || { echo "the compiler is Rust $rust, not $RUST" >&2; exit 1; }
       # What is built must not say where the runner keeps cargo's files (CARGO_HOME, which the toolchain step
       # sets): the paths of the dependencies' sources, which their panic messages carry, start with /cargo instead.
       # For every cargo call below, so that the tests run what ships.
@@ -147,6 +154,9 @@ jobs:
         with:
           toolchain: ${{ env.RUST }}
           targets: wasm32-unknown-unknown
+      - run: |
+          rust=$(rustc -vV | sed -n 's/^release: //p')
+          [ "$rust" = "$RUST" ] || { echo "the compiler is Rust $rust, not $RUST" >&2; exit 1; }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -168,7 +178,7 @@ jobs:
           path: crates/gpress-wasm/js/out/
           if-no-files-found: error
 
-  # What the files are built from: every crate of Cargo.lock that is compiled into them, for every target, with
+  # What the files are built from: every crate from crates.io that is compiled into them, for every target, with
   # its version, licence and checksum, as one CycloneDX file (an SBOM) beside them. Made in a job of its own: the
   # tool that writes it is compiled here and runs where nothing that ships is built.
   sbom:
@@ -182,6 +192,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ env.RUST }}
+      - run: |
+          rust=$(rustc -vV | sed -n 's/^release: //p')
+          [ "$rust" = "$RUST" ] || { echo "the compiler is Rust $rust, not $RUST" >&2; exit 1; }
+      # --locked: the tool is built from the versions in the lock file it was published with, whatever has been
+      # found in them since. cargo deny reads gpress's own lock file, not that one, and nobody proposes a newer
+      # version of the tool: it is put here by hand.
       - run: cargo install cargo-cyclonedx --locked --version 0.5.10
       # A list for each crate of the workspace, beside its Cargo.toml. The tool's is the one that ships: the C
       # library and the modules are the same engine and nothing more, so their lists may name no crate that the
@@ -205,40 +221,90 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  # The release's files in one folder, with their checksums. A job's artifact may hold the files that job is there
+  # to build and no others: a file too many, one missing or one in another job's artifact stops the run here. So
+  # the job that lists the crates and the one that packs the npm package, which run tools the builds of the tool
+  # do not (cargo-cyclonedx; wasm-opt and npm's development tools), cannot put a file in the place of one they
+  # did not build. This job has none of the next one's rights, so a pull request's trial runs it as well.
+  files:
+    name: The release's files and their checksums
+    needs: [build, npm, sbom]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The artifact of each job above, in a folder with the artifact's name.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gpress-*
+          path: artifacts
+      - run: |
+          cd artifacts
+          # The npm package is named after the version in its package.json, which a trial's made-up tag is not.
+          shopt -s nullglob
+          tarball=(gpress-npm/gpress-*.tgz)
+          [[ ${#tarball[@]} = 1 && ${tarball[0]} =~ ^gpress-npm/gpress-[0-9][0-9A-Za-z.+-]*\.tgz$ ]] ||
+            { echo "the npm job's artifact is not one gpress-VERSION.tgz: ${tarball[*]}" >&2; exit 1; }
+          want=("${tarball[0]}" "gpress-sbom/gpress-$TAG.cdx.json"
+            "gpress-x86_64-unknown-linux-gnu/gpress-c-$TAG-x86_64-unknown-linux-gnu.tar.gz"
+            "gpress-x86_64-pc-windows-msvc/gpress-$TAG-x86_64-pc-windows-msvc.zip")
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
+            want+=("gpress-$target/gpress-$TAG-$target.tar.gz")
+          done
+          have=$(find . -mindepth 1 ! -type d -printf '%P\n' | LC_ALL=C sort)
+          if [ "$have" != "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)" ]; then
+            printf 'the artifacts do not hold the files of a release and no others, but:\n%s\n' "$have" >&2
+            exit 1
+          fi
+          mkdir ../files
+          mv -- "${want[@]}" ../files/
+          cd ../files
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: files/
+          if-no-files-found: error
+
   release:
     name: Draft release
     if: github.event_name != 'pull_request'
-    needs: [build, npm, sbom]
+    needs: files
     runs-on: ubuntu-latest
     permissions:
       contents: write # to create the draft release and attach the files
       id-token: write # this run's identity, which signs the provenance below
       attestations: write # to store the provenance with the repository
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: files
-          merge-multiple: true
-      # The files' checksums, which the release carries too.
-      - working-directory: files
-        env:
+      # Another run for this tag may have left a release, and a second one would be a second draft.
+      - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # Another run for this tag may have left a release, and a second one would be a second draft.
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "a release for $TAG exists already: delete it on the Releases page, then run this again" >&2
             exit 1
           fi
-          sha256sum -- * > ../SHA256SUMS
-          mv ../SHA256SUMS .
-          cat SHA256SUMS
-      # Provenance: a signed statement, kept by GitHub, that this run of this workflow built the files with those
-      # checksums from the tag's commit (`gh attestation verify FILE --repo OWNER/REPOSITORY` checks a download
-      # against it). Only for a tag's own push: a run started by hand builds the tag's source with a branch's copy
-      # of this workflow, and its files get none.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: files
+      # Provenance: a signed statement that this run of this workflow built the files with those checksums from
+      # the tag's commit (SECURITY.md has the command that checks a download against it). It is public from this
+      # step on, before the draft below exists: GitHub keeps a copy with the repository, which the owner can
+      # delete, and the signing is entered in Sigstore's public log (the repository, this workflow, the tag and
+      # its commit, the statement's hash), which anyone can read and where nothing is deleted. Only for a tag's
+      # own push: a run started by hand builds the tag's source with a branch's copy of this workflow, and its
+      # files get none.
       - if: github.event_name == 'push'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        # The setting that actions/attest-build-provenance, the wrapper of this action, gives the same step:
+        # an answer whose headers pass Node's 16 KiB is still read.
+        env:
+          NODE_OPTIONS: --max-http-header-size=32768
         with:
           subject-checksums: files/SHA256SUMS
       # A draft: nobody but the repository's writers sees it until the owner publishes it.

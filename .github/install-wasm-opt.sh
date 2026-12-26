@@ -13,4 +13,7 @@ curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 
   "https://github.com/WebAssembly/binaryen/releases/download/$version/$archive"
 echo "$sha256  $archive" | sha256sum --check --strict -
 sudo tar -xzf "$archive" -C /usr/local --strip-components=1 "binaryen-$version/bin/wasm-opt"
-wasm-opt --version
+# The wasm-opt that the next steps find by its name must be this one, not another that comes first on the PATH.
+found=$(wasm-opt --version)
+echo "$found"
+[ "$found" = "wasm-opt version ${version#version_} ($version)" ] || { echo "that is not binaryen $version" >&2; exit 1; }
