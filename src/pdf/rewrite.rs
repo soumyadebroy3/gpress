@@ -171,8 +171,9 @@ pub enum Outcome {
     Untouched(String),
     /// The deadline passed before the work was done; the input is returned unchanged.
     TimedOut,
-    /// Memory had no room for the decoded bytes of a stream (`filters::decode_stage_to`); no output (`data` is
-    /// empty). Never a file with that stream kept as it is: the output does not depend on the memory there is.
+    /// Memory had no room for the decoded bytes of a stream or a copy its job makes of them (`filters::room`); no
+    /// output (`data` is empty). Never a file with that stream kept as it is: the output does not depend on the
+    /// memory there is.
     NoMemory,
 }
 
@@ -728,13 +729,14 @@ fn dict_len(d: &Dict) -> usize {
 /// The best encoding of one stream: (new dict, new data, what changed), or None to keep it exactly as it is.
 /// With a new encoding, `content` gets the stream's content (see `content_of`) when it can be had from the
 /// decoding done here, so the stream is not decoded again to check the new data or its size.
+#[cfg(test)]
 fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Content>) -> Option<Reencoded> {
     reencode_sized(s, opt, resolve, content, None, &AtomicBool::new(false))
 }
 
 /// `reencode` for a stream whose last general filter decodes to `decoded` bytes, as the plan counted them
-/// (`decoded_size`): the decode then takes its buffer once, at that size. No memory for that buffer sets `short`
-/// (the rewrite is then given up, see `Outcome::NoMemory`).
+/// (`decoded_size`): the decode then takes its buffer once, at that size. No memory for that buffer, or for a copy
+/// made of it (`filters::room`), sets `short` (the rewrite is then given up, see `Outcome::NoMemory`).
 fn reencode_sized(
     s: &Stream,
     opt: &Options,
@@ -783,13 +785,7 @@ fn reencode_sized(
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for (i, st) in stages[..k].iter().enumerate() {
         let expected = decoded.filter(|_| i + 1 == k);
-        data = match filters::decode_stage_to(st, &data, opt.max_stream, expected) {
-            Ok(d) => Cow::Owned(d),
-            Err(e) => {
-                short.fetch_or(e == filters::FilterError::NoMemory, Relaxed);
-                return None;
-            }
-        };
+        data = Cow::Owned(or_short(filters::decode_stage_to(st, &data, opt.max_stream, expected), short)?);
     }
     // PDFium can show a predictor we don't undo one way behind LZW and another behind Flate. And at any place in the
     // chain it can read the stored bytes themselves where a parameter is no whole number or out of range (/Columns 0),
@@ -802,7 +798,8 @@ fn reencode_sized(
         };
         let unknown = match st.name.as_slice() {
             // (Without a predictor the data is not copied to be checked: a file can chain many of these filters.)
-            b"LZWDecode" => filters::predictor(st).is_none_or(|p| p.0 != 1 && filters::unpredict(st, &data).is_err()),
+            b"LZWDecode" => filters::predictor(st)
+                .is_none_or(|p| p.0 != 1 && or_short(filters::unpredict_in(st, &data, filters::room), short).is_none()),
             b"FlateDecode" => matches!(filters::unpredict(st, &[]), Err(filters::FilterError::Bad(_))),
             _ => return false,
         };
@@ -893,9 +890,10 @@ fn reencode_sized(
     // puts it clearly behind the winner (`stored_rank_margin`).
     let searched = rest.is_empty() && data.len() <= opt.rewrite_rules.size(R::max_predictor_image);
     let estimate = opt.flate.fast > 0 && (opt.effort as u64) < opt.rewrite_rules.at(R::trial_predictors_from);
-    let ranked = if searched && !estimate { rank(s, &data, carried.as_ref(), opt, resolve) } else { None };
-    // Out of time, nothing more is encoded: the rewrite is given up (the ranking stops at the deadline too).
-    if searched && !estimate && opt.flate.deadline.passed() {
+    let ranked = if searched && !estimate { rank(s, &data, carried.as_ref(), opt, resolve, short) } else { None };
+    // Out of time, or without room for a copy the ranking made, nothing more is encoded: the rewrite is given up
+    // (the ranking stops then too).
+    if searched && !estimate && (opt.flate.deadline.passed() || short.load(Relaxed)) {
         return None;
     }
     // A stream that is not an image may be a table of fixed-size records (a CIDToGIDMap, a sampled function, an
@@ -903,10 +901,14 @@ fn reencode_sized(
     // plain data is not encoded in full when the ranking puts it clearly behind.
     let table = if rest.is_empty() && carried.is_none() && ranked.is_none() && s.dict.name(b"Subtype") != Some(b"Image")
     {
-        table_rank(s, &data, opt)
+        table_rank(s, &data, opt, short)
     } else {
         None
     };
+    // Without room for the table form, nothing more is tried either.
+    if short.load(Relaxed) {
+        return None;
+    }
     let skip_stored = ranked.as_ref().is_some_and(|r| r.stored_loses) || table.is_some_and(|t| t.1);
     // The length of our Flate over `data` as it is, once made (repredict() compares with it).
     let mut flate_len = None;
@@ -927,7 +929,12 @@ fn reencode_sized(
         let beside = ranked.as_ref().filter(|_| {
             opt.flate.pool.as_ref().is_some_and(|p| p.spare()) && data.len() <= opt.rewrite_rules.size(R::rank_together)
         });
-        let z = match beside.map(|r| winner_bytes(s, &data, r.winner, carried.as_ref(), resolve, &opt.rewrite_rules)) {
+        let winner =
+            beside.map(|r| winner_bytes(s, &data, r.winner, carried.as_ref(), resolve, &opt.rewrite_rules, short));
+        if short.load(Relaxed) {
+            return None;
+        }
+        let z = match winner {
             Some(Some((d, bytes))) => {
                 let two = par::map(opt.flate.pool.as_deref(), 2, None, |i| {
                     flate::deflate_zlib(if i == 0 { input } else { &bytes }, &opt.flate)
@@ -966,7 +973,7 @@ fn reencode_sized(
         let mut d = s.dict.clone();
         set_chain(&mut d, rest);
         best_len = data.len();
-        best = Some((d, data.to_vec()));
+        best = Some((d, or_short(copied(std::iter::once(&data[..])), short)?));
         best_retabled = false;
     }
     // The predictor search's winner. (Without a codec after the general filters, our Flate over `data` was made
@@ -975,7 +982,7 @@ fn reencode_sized(
         Some(r) => {
             let made = match made_beside {
                 Some(made) => made.filter(|(d, z)| kept(s, r.winner, flate_len, carried.as_ref(), d, z)),
-                None => repredict(s, &data, r.winner, flate_len, carried.as_ref(), opt, resolve),
+                None => repredict(s, &data, r.winner, flate_len, carried.as_ref(), opt, resolve, short),
             };
             if let Some((d, z)) = made {
                 if z.len() < best_len {
@@ -989,12 +996,16 @@ fn reencode_sized(
                 Some(b) => best_len + dict_len(&b.0),
                 None => (s.data.len() + dict_len(&s.dict)).saturating_sub(cut),
             };
-            if let Some((d, z)) = repredict_fast(s, &data, carried.as_ref(), opt, resolve, plain) {
+            if let Some((d, z)) = repredict_fast(s, &data, carried.as_ref(), opt, resolve, plain, short) {
                 best = Some((d, z));
                 best_retabled = false;
             }
         }
         None => {}
+    }
+    // No room for a copy the predictor search made: nothing more is tried (the rewrite is given up).
+    if short.load(Relaxed) {
+        return None;
     }
     // The table ranking's winner, whole sizes compared (the dictionaries counted).
     if let Some((w, _)) = table {
@@ -1002,7 +1013,7 @@ fn reencode_sized(
             Some(b) => best_len + dict_len(&b.0),
             None => (s.data.len() + dict_len(&s.dict)).saturating_sub(cut),
         };
-        let (d, bytes) = table_form(s, &data, w);
+        let (d, bytes) = or_short(table_form(s, &data, w), short)?;
         let z = flate::deflate_zlib(&bytes, &opt.flate);
         if z.len() + dict_len(&d) < plain {
             best = Some((d, z));
@@ -1031,7 +1042,9 @@ fn reencode_sized(
     let keep = decompress && opt.max_stream <= CHECK_LIMIT;
     let samples = if form || (best.is_some() && keep) {
         match stages[..k].last() {
-            Some(st) if predicted(st) => super::filters::unpredict(st, &data).ok().map(Cow::Owned),
+            Some(st) if predicted(st) => {
+                or_short(filters::unpredict_in(st, &data, filters::room), short).map(Cow::Owned)
+            }
             _ => Some(data),
         }
     } else {
@@ -1040,7 +1053,7 @@ fn reencode_sized(
     if let Some(px) = samples.as_deref().filter(|_| form) {
         // (`best_len` is not the size of a `best` the predictor search gave.)
         let (other, cut) = best.as_ref().map_or(((s.data.len(), &s.dict), cut), |b| ((b.1.len(), &b.0), 0));
-        if let Some((d, z, c)) = exact_form(s, px, opt, resolve, other, cut) {
+        if let Some((d, z, c)) = exact_form(s, px, opt, resolve, other, cut, short) {
             best = Some((d, z));
             change = c;
         }
@@ -1049,6 +1062,19 @@ fn reencode_sized(
         *content = samples.map(|d| (d.into_owned(), rest.to_vec()));
     }
     best.map(|(d, z)| (d, z, change))
+}
+
+/// `r`'s value, or None; when it failed for want of memory (`NoMemory`), `short` is set as well, and the rewrite
+/// is given up whatever the job gives (see `Outcome::NoMemory`).
+fn or_short<T>(r: Result<T, filters::FilterError>, short: &AtomicBool) -> Option<T> {
+    r.map_err(|e| short.fetch_or(e == filters::FilterError::NoMemory, Relaxed)).ok()
+}
+
+/// `parts` in one buffer, taken with `filters::room`.
+fn copied<'a>(parts: impl Iterator<Item = &'a [u8]> + Clone) -> Result<Vec<u8>, filters::FilterError> {
+    let mut out = filters::room(parts.clone().map(<[u8]>::len).sum())?;
+    parts.for_each(|p| out.extend_from_slice(p));
+    Ok(out)
 }
 
 /// Whether an exact form may stand in for the encoding of image `d` (a 1-bit image, or one that may become
@@ -1098,6 +1124,7 @@ fn exact_form(
     resolve: Lookup,
     other: (usize, &Dict),
     cut: usize,
+    short: &AtomicBool,
 ) -> Option<Reencoded> {
     let min_saving = opt.rewrite_rules.at(R::jbig2_min_saving);
     let (d, z, change) = if let Some((d, z)) =
@@ -1109,7 +1136,7 @@ fn exact_form(
         let raw = Stream { dict, data };
         // Neither form is tried again on the Indexed image.
         let plain = Options { jbig2: false, palette: false, ..opt.clone() };
-        let (d, z) = match reencode(&raw, &plain, resolve, &mut None) {
+        let (d, z) = match reencode_sized(&raw, &plain, resolve, &mut None, None, short) {
             Some((d, z, _)) => (d, z),
             None => (raw.dict, raw.data),
         };
@@ -1161,6 +1188,7 @@ fn samples<'a>(
     carried: Option<&Dict>,
     resolve: Lookup,
     rules: &RewriteRules,
+    short: &AtomicBool,
 ) -> Option<(images::Geometry, Cow<'a, [u8]>)> {
     let g = images::geometry(&s.dict, resolve)?;
     let row = g.row();
@@ -1180,7 +1208,7 @@ fn samples<'a>(
                 return None;
             }
             let st = Stage { name: b"FlateDecode".to_vec(), parms: Some(p.clone()) };
-            super::filters::unpredict(&st, data).ok()?
+            or_short(filters::unpredict_in(&st, data, filters::room), short)?
         }),
     };
     if px.is_empty() || !px.len().is_multiple_of(row) || px.len() < rules.size(R::min_predictor_image) {
@@ -1210,15 +1238,16 @@ fn repredict_fast(
     opt: &Options,
     resolve: Lookup,
     plain: usize,
+    short: &AtomicBool,
 ) -> Option<(Dict, Vec<u8>)> {
     let rules = &*opt.rewrite_rules;
-    let (g, px) = samples(s, data, carried, resolve, rules)?;
+    let (g, px) = samples(s, data, carried, resolve, rules, short)?;
     let (row, bpp) = (g.row(), g.bpp());
     let nrows = px.len() / row;
     let bands =
         sample_bands(nrows, row, rules.size(R::fast_predictor_sample), rules).unwrap_or_else(|| vec![(0, nrows)]);
     let (parms, bytes) = if let Some(how) = images::estimate_choice(&px, row, bpp, g.bpc, &bands, rules) {
-        (Some(png_parms(&g)), Cow::Owned(images::png_filter(&px, row, bpp, how)))
+        (Some(png_parms(&g)), Cow::Owned(or_short(images::filter_rows(&px, row, bpp, how, &[(0, nrows)]), short)?))
     } else if carried.is_some() {
         (None, px)
     } else {
@@ -1230,10 +1259,11 @@ fn repredict_fast(
 }
 
 /// The dictionary and the bytes to encode for the data of a stream as one PNG row with the Sub predictor over
-/// records of `w` bytes, each byte a component of 8 bits.
-fn table_form(s: &Stream, data: &[u8], w: usize) -> (Dict, Vec<u8>) {
+/// records of `w` bytes, each byte a component of 8 bits. The bytes are taken with `filters::room`.
+fn table_form(s: &Stream, data: &[u8], w: usize) -> Result<(Dict, Vec<u8>), filters::FilterError> {
     let g = images::Geometry { colors: w, bpc: 8, columns: data.len() / w };
-    (flate_dict(&s.dict, Some(png_parms(&g))), images::png_filter(data, data.len(), w, images::Choice::Fixed(1)))
+    let bytes = images::filter_rows(data, data.len(), w, images::Choice::Fixed(1), &[(0, 1)])?;
+    Ok((flate_dict(&s.dict, Some(png_parms(&g))), bytes))
 }
 
 /// Whether the data of a stream that is not an image should be tried as a table (see the rule
@@ -1241,7 +1271,7 @@ fn table_form(s: &Stream, data: &[u8], w: usize) -> (Dict, Vec<u8>) {
 /// the plain data, and whether the plain data loses to it there by more than the rule `stored_rank_margin`, so that
 /// its full encode is not made. Only widths that divide the data (no reader has to deal with a part of a row) and
 /// give a row of at most `table_max_columns` records.
-fn table_rank(s: &Stream, data: &[u8], opt: &Options) -> Option<(usize, bool)> {
+fn table_rank(s: &Stream, data: &[u8], opt: &Options, short: &AtomicBool) -> Option<(usize, bool)> {
     let rules = &*opt.rewrite_rules;
     let widths = rules.at(R::table_predictor_widths);
     if widths == 0
@@ -1291,7 +1321,7 @@ fn table_rank(s: &Stream, data: &[u8], opt: &Options) -> Option<(usize, bool)> {
     if quick.deadline.passed() {
         return None;
     }
-    let (d, bytes) = table_form(s, data, w);
+    let (d, bytes) = or_short(table_form(s, data, w), short)?;
     let form = (flate::deflate_zlib(&bytes, &quick).len() + dict_len(&d)) as u64;
     let plain = (flate::deflate_zlib(data, &quick).len() + dict_len(&flate_dict(&s.dict, None))) as u64;
     let margin = rules.at(R::stored_rank_margin);
@@ -1331,9 +1361,16 @@ struct Ranked {
 
 /// Ranks the image's samples with each PNG predictor candidate (or none) by their size with a quick encode,
 /// before anything is encoded in full. None: not an image the search takes, or out of time.
-fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve: Lookup) -> Option<Ranked> {
+fn rank(
+    s: &Stream,
+    data: &[u8],
+    carried: Option<&Dict>,
+    opt: &Options,
+    resolve: Lookup,
+    short: &AtomicBool,
+) -> Option<Ranked> {
     let rules = &*opt.rewrite_rules;
-    let (g, px) = samples(s, data, carried, resolve, rules)?;
+    let (g, px) = samples(s, data, carried, resolve, rules, short)?;
     let (row, bpp) = (g.row(), g.bpp());
     let candidates = candidates(rules);
     // The candidates are ranked by their size with a quick encode (see below) plus the size of their stream
@@ -1356,8 +1393,10 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     let rank =
         flate::Options { fast: level, deadline: opt.flate.deadline, ..flate::Options::quick_with(&opt.flate.rules) };
     let quick = flate::Options { pool: opt.flate.pool.clone(), ..rank };
-    // Past the deadline the rewrite is given up, whatever comes back from here: nothing more is ranked.
-    if quick.deadline.passed() {
+    // Past the deadline, or without room for a copy, the rewrite is given up, whatever comes back from here: nothing
+    // more is ranked.
+    let stop = || quick.deadline.passed() || short.load(Relaxed);
+    if stop() {
         return None;
     }
     let nrows = px.len() / row;
@@ -1369,17 +1408,18 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     let (dict_plain, dict_png) = (with(None), with(Some(&png)));
     // A candidate's score: (data for all rows + dictionary) x sampled rows, in whole numbers. Its input (the
     // sampled rows, on a sample) is dropped once encoded; the winner is filtered again below.
+    let whole = [(0, nrows)];
     let score = |k: usize| -> u64 {
-        // Out of time, the candidates left are not ranked (the rewrite is given up).
-        if quick.deadline.passed() {
+        // Out of time or of room, the candidates left are not ranked (the rewrite is given up).
+        if stop() {
             return u64::MAX;
         }
-        let input: Cow<[u8]> = match (&rows, candidates[k]) {
-            (None, None) => Cow::Borrowed(&px[..]),
-            (None, Some(how)) => Cow::Owned(images::png_filter(&px, row, bpp, how)),
-            (Some(r), None) => Cow::Owned(r.iter().flat_map(|&(a, b)| &px[a * row..b * row]).copied().collect()),
-            (Some(r), Some(how)) => Cow::Owned(images::filter_rows(&px, row, bpp, how, r)),
+        let input = match (&rows, candidates[k]) {
+            (None, None) => Ok(Cow::Borrowed(&px[..])),
+            (Some(r), None) => copied(r.iter().map(|&(a, b)| &px[a * row..b * row])).map(Cow::Owned),
+            (r, Some(how)) => images::filter_rows(&px, row, bpp, how, r.as_deref().unwrap_or(&whole)).map(Cow::Owned),
         };
+        let Some(input) = or_short(input, short) else { return u64::MAX };
         let data_len = flate::deflate_zlib(&input, &quick).len() as u64;
         let dict = if candidates[k].is_none() { dict_plain } else { dict_png };
         data_len * nrows as u64 + dict * sampled as u64
@@ -1398,10 +1438,13 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
     let margin = rules.at(R::stored_rank_margin);
     let stored_loses = full
         && margin <= 100
-        && !quick.deadline.passed()
+        && !stop()
         && match winner {
             // Without a predictor before, `data` is the plain samples.
-            Some(how) => carried.is_none() || images::png_filter(&px, row, bpp, how) != data,
+            Some(how) => {
+                carried.is_none()
+                    || or_short(images::filter_rows(&px, row, bpp, how, &whole), short).is_some_and(|f| f != data)
+            }
             None => *px != *data,
         }
         && {
@@ -1413,8 +1456,7 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
                     let stride = data.len() / nrows;
                     let (z, of) = match &rows {
                         Some(r) if stride * nrows == data.len() => {
-                            let part: Vec<u8> =
-                                r.iter().flat_map(|&(a, b)| &data[a * stride..b * stride]).copied().collect();
+                            let part = or_short(copied(r.iter().map(|&(a, b)| &data[a * stride..b * stride])), short)?;
                             (flate::deflate_zlib(&part, &quick).len() as u64, nrows as u64)
                         }
                         _ => (flate::deflate_zlib(data, &quick).len() as u64, sampled as u64),
@@ -1429,6 +1471,7 @@ fn rank(s: &Stream, data: &[u8], carried: Option<&Dict>, opt: &Options, resolve:
 
 /// The full encode of the ranking's winner, when it is not `data` itself (whose encode reencode() makes).
 /// `flate_len` is the length of our Flate over `data` as it is, when reencode() has made it.
+#[allow(clippy::too_many_arguments)]
 fn repredict(
     s: &Stream,
     data: &[u8],
@@ -1437,8 +1480,9 @@ fn repredict(
     carried: Option<&Dict>,
     opt: &Options,
     resolve: Lookup,
+    short: &AtomicBool,
 ) -> Option<(Dict, Vec<u8>)> {
-    let (d, bytes) = winner_bytes(s, data, winner, carried, resolve, &opt.rewrite_rules)?;
+    let (d, bytes) = winner_bytes(s, data, winner, carried, resolve, &opt.rewrite_rules, short)?;
     let z = flate::deflate_zlib(&bytes, &opt.flate);
     kept(s, winner, flate_len, carried, &d, &z).then_some((d, z))
 }
@@ -1451,12 +1495,16 @@ fn winner_bytes<'a>(
     carried: Option<&Dict>,
     resolve: Lookup,
     rules: &RewriteRules,
+    short: &AtomicBool,
 ) -> Option<(Dict, Cow<'a, [u8]>)> {
-    let (g, px) = samples(s, data, carried, resolve, rules)?;
+    let (g, px) = samples(s, data, carried, resolve, rules, short)?;
     let parms = winner.map(|_| png_parms(&g));
     let bytes = match winner {
         None => px,
-        Some(how) => Cow::Owned(images::png_filter(&px, g.row(), g.bpp(), how)),
+        Some(how) => {
+            let whole = [(0, px.len() / g.row())];
+            Cow::Owned(or_short(images::filter_rows(&px, g.row(), g.bpp(), how, &whole), short)?)
+        }
     };
     // The best is `data` itself (the plain samples without a predictor before, or the same predictor bytes):
     // reencode() has already tried our Flate over it.
@@ -1977,7 +2025,7 @@ fn may_index(streams: &[(u32, &Stream)], same: &[usize], objs: &BTreeMap<u32, (u
 
 /// One stream job: the stream's new encoding (None: it is kept as it is) and the job's check of it (see
 /// `prove`). It is given its `Job` only, so it can't reach the object table, the encryption or another job.
-/// With `dbg` it prints a line. A job with no memory for its stream's decoded bytes sets `short`.
+/// With `dbg` it prints a line. A job with no memory for its stream's decoded bytes, or a copy of them, sets `short`.
 fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<Reencoded>, Option<Proof>) {
     // Out of time or of memory: nothing more is encoded (the whole rewrite is given up below).
     if opt.deadline.passed() || short.load(Relaxed) {
@@ -1999,6 +2047,8 @@ fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<R
             reencode_sized(s, &o, &resolve, &mut content, decoded, short)
         }
     });
+    // Out of memory (in this job or another): nothing is checked either.
+    let r = r.filter(|_| !short.load(Relaxed));
     #[cfg(test)]
     let r = check_tests::encoder_fault(n, r);
     let short = r.is_some() && short_image(s, &resolve, content.as_ref());
@@ -3094,7 +3144,7 @@ mod effort_tests {
         let s = Stream { dict, data: b"\x0F\xF0".repeat(20 * 200) };
         let form = |deadline| {
             let opt = Options { deadline, ..Options::effort(0) };
-            exact_form(&s, &s.data, &opt, &|_| None, (s.data.len(), &s.dict), 0).is_some()
+            exact_form(&s, &s.data, &opt, &|_| None, (s.data.len(), &s.dict), 0, &AtomicBool::new(false)).is_some()
         };
         assert!(form(Deadline::NONE));
         assert!(!form(Deadline::after(std::time::Duration::ZERO)));
@@ -3807,8 +3857,9 @@ mod effort_tests {
         opt: &Options,
         resolve: Lookup,
     ) -> Option<(Dict, Vec<u8>)> {
-        let r = rank(s, data, carried, opt, resolve)?;
-        repredict(s, data, r.winner, Some(flate_len), carried, opt, resolve)
+        let short = AtomicBool::new(false);
+        let r = rank(s, data, carried, opt, resolve, &short)?;
+        repredict(s, data, r.winner, Some(flate_len), carried, opt, resolve, &short)
     }
 
     /// `repredict` as it was before the candidates were ranked side by side: one after another, keeping the
@@ -3822,7 +3873,7 @@ mod effort_tests {
         resolve: Lookup,
     ) -> Option<(Dict, Vec<u8>)> {
         let rules = RewriteRules::default();
-        let (g, px) = samples(s, data, carried, resolve, &rules)?;
+        let (g, px) = samples(s, data, carried, resolve, &rules, &AtomicBool::new(false))?;
         // (`samples` lends the samples when it can now; this copy holds them as it did.)
         let px = px.into_owned();
         let (row, bpp) = (g.row(), g.bpp());
@@ -4056,14 +4107,16 @@ mod effort_tests {
             Options { jbig2: false, palette: false, rewrite_rules: Arc::new(rules), ..Options::effort(100) }
         };
         let loses = |data: &[u8], carried: Option<&Dict>, margin: u64| {
-            rank(&s, data, carried, &opt(margin), &resolve).expect("ranked").stored_loses
+            rank(&s, data, carried, &opt(margin), &resolve, &AtomicBool::new(false)).expect("ranked").stored_loses
         };
         let by_margin: Vec<bool> = (0..=100).map(|m| loses(&px, None, m)).collect();
         assert!(by_margin[0] && !by_margin[100], "{by_margin:?}");
         assert!(by_margin.windows(2).all(|w| w[0] || !w[1]), "{by_margin:?}");
         // Stored as the winner's own bytes, under parameters that take more room than ours, it never loses: its
         // full encode is the winner's.
-        let how = rank(&s, &px, None, &opt(0), &resolve).and_then(|r| r.winner).expect("a predictor wins");
+        let how = rank(&s, &px, None, &opt(0), &resolve, &AtomicBool::new(false))
+            .and_then(|r| r.winner)
+            .expect("a predictor wins");
         let (d, _) = ranked_winner(&s, &px, s.data.len(), None, &opt(0), &resolve).expect("a predictor");
         let png = d.get(b"DecodeParms").and_then(Obj::as_dict).expect("parameters").clone();
         let mut parms = png.clone();
@@ -4075,7 +4128,7 @@ mod effort_tests {
             let mut rules = RewriteRules::default();
             assert!(rules.set("stored_rank_margin", margin) && rules.set("full_rank_sample", sample));
             let opt = Options { jbig2: false, palette: false, rewrite_rules: Arc::new(rules), ..Options::effort(100) };
-            rank(&s, data, Some(&png), &opt, &resolve).map(|r| (r.winner, r.stored_loses))
+            rank(&s, data, Some(&png), &opt, &resolve, &AtomicBool::new(false)).map(|r| (r.winner, r.stored_loses))
         };
         for other in
             [images::Choice::MinSum, images::Choice::Fixed(1), images::Choice::Fixed(2), images::Choice::Fixed(4)]
@@ -4459,6 +4512,129 @@ pub(super) mod check_tests {
         assert!(run_job(&job(Some(usize::MAX)), &opt, false, &short).0.is_none() && short.load(Relaxed));
     }
 
+    #[test]
+    fn no_room_for_a_copy_an_image_s_job_makes_gives_no_output() {
+        // One image, through each path its predictor is chosen again on: each buffer its job takes with
+        // `filters::room`, failed in turn, ends optimize with no output (never the image kept as it is or written
+        // another way), and the job asks for nothing more once one failed. A buffer taken with an abort again
+        // leaves its case's count short. (The fault is planted on this thread, so each case takes its buffers here:
+        // one thread, or two where only the full encodes run side by side.)
+        use crate::pdf::filters::ROOMS;
+        let (w, h) = (96usize, 64usize);
+        let gradient: Vec<u8> = (0..w * h).map(|i| ((i % w) * 3 + (i / w) * 2) as u8).collect();
+        // Stored with PNG rows of type 0: the stored data is not the winner's.
+        let typed = images::png_filter(&gradient, w, 1, images::Choice::Fixed(0));
+        let mut x = 7u64;
+        let noise: Vec<u8> = (0..w * h)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        let grays: Vec<u8> = (0..w * h).map(|i| ((i % w * 7 % 13 + i % w / 3 + i / w) % 16 * 17) as u8).collect();
+        let png = format!("/DecodeParms << /Predictor 15 /Columns {w} >>");
+        let image = |filter: &str, data: Vec<u8>| {
+            let d =
+                format!("/Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 {filter}");
+            job_tests::file_of(&[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Resources << /XObject << /A 4 0 R >> >> >>".to_vec(),
+                job_tests::stream_of(&d, &data),
+            ])
+        };
+        let flate_png = image(&format!("/Filter /FlateDecode {png}"), stored(&typed));
+        // A table of 2-byte records that climb unevenly (a CIDToGIDMap's shape), not an image.
+        let mut v = 0u16;
+        let records: Vec<u8> = noise
+            .chunks(2)
+            .flat_map(|r| {
+                v = v.wrapping_add(1 + u16::from(r[0] % 3));
+                v.to_be_bytes()
+            })
+            .collect();
+        let table = job_tests::file_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /PieceInfo << /T << /K 4 0 R >> >> >>".to_vec(),
+            job_tests::stream_of("/Filter /FlateDecode", &stored(&records)),
+        ]);
+        let rules = |set: &[(&str, u64)]| {
+            let mut r = RewriteRules::default();
+            assert!(set.iter().all(|&(k, v)| r.set(k, v)));
+            r
+        };
+        // The filtered candidates: all but none.
+        let n = candidates(&RewriteRules::default()).iter().flatten().count();
+        // (what, file, effort, rules, threads, palette, buffers)
+        let cases = [
+            // The samples, the candidates, the stored check, the samples and the winner for its encode, the content.
+            ("png e100", flate_png.clone(), 100, rules(&[]), 1, false, 1 + n + 1 + 2 + 1),
+            // On a sample: the plain rows sampled, and the stored rows for their quick encode.
+            (
+                "png e100 sampled",
+                flate_png.clone(),
+                100,
+                rules(&[("full_rank_sample", 1024)]),
+                1,
+                false,
+                1 + 1 + n + 1 + 1 + 2 + 1,
+            ),
+            // The samples, the estimate's pick, the content.
+            ("png e0", flate_png, 0, rules(&[]), 1, false, 3),
+            // The winner made before both full encodes run side by side (with `rank_together` the image's size,
+            // the candidates are ranked one by one, on this thread); without a predictor the samples are the data.
+            (
+                "beside e50",
+                image("/Filter /FlateDecode", stored(&gradient)),
+                50,
+                rules(&[("rank_together", (w * h) as u64)]),
+                2,
+                false,
+                n + 1,
+            ),
+            // The decoded bytes, smaller than any encoding of them, kept as the new data.
+            ("noise e0", image("/Filter /FlateDecode", stored(&noise)), 0, rules(&[]), 1, false, 1),
+            // LZW's decode (counted), its predictor undone once to be checked, then as behind Flate.
+            (
+                "lzw png e0",
+                image(&format!("/Filter /LZWDecode {png}"), lzw(&typed)),
+                0,
+                rules(&[]),
+                1,
+                false,
+                1 + 1 + 3,
+            ),
+            // Sixteen grays tried as an Indexed image: the candidates, the samples kept as they are (smaller than
+            // the stored blocks), the winner; then the indexes' own search, on the job's `short`.
+            ("indexed e100", image("/Filter /FlateDecode", stored(&grays)), 100, rules(&[]), 1, true, n + 2 + n + 1),
+            // Its differences as records of 2 bytes, ranked; the decoded bytes (smaller than the stored blocks);
+            // the differences again for their full encode.
+            ("table e100", table, 100, rules(&[("table_predictor_widths", 2)]), 1, false, 3),
+        ];
+        for (what, pdf, effort, rules, threads, palette, buffers) in cases {
+            let opt = Options { threads, palette, rewrite_rules: Arc::new(rules), ..Options::effort(effort) };
+            let run = |fail| {
+                ROOMS.set((0, fail));
+                let r = optimize(&pdf, &opt);
+                (r, ROOMS.replace((0, None)).0)
+            };
+            let (r, asked) = run(None);
+            assert!(
+                matches!(r.outcome, Outcome::Smaller(_)) && asked == buffers,
+                "{what}: {:?}, {asked} asked",
+                r.outcome
+            );
+            for k in 1..=buffers {
+                let (r, asked) = run(Some(k));
+                let none = matches!(r.outcome, Outcome::NoMemory) && r.data.is_empty();
+                assert!(none && asked == k, "{what}, buffer {k}: {:?}, {asked} asked", r.outcome);
+            }
+        }
+    }
+
     /// The rewrite of `pdf` at effort 0 with `fault` planted, and the streams its self-check took on their
     /// jobs' checks.
     fn rewrite_with(pdf: &[u8], threads: usize, fault: Option<(Fault, u32)>) -> (Optimized, usize) {
@@ -4468,6 +4644,24 @@ pub(super) mod check_tests {
         let r = optimize(pdf, &Options { threads, palette: true, ..Options::effort(0) });
         FAULT.set(None);
         (r, TAKEN.get())
+    }
+
+    /// LZW with 9-bit codes only: a clear code every 200 bytes, each byte as its own code.
+    fn lzw(d: &[u8]) -> Vec<u8> {
+        let codes: Vec<u16> = d
+            .chunks(200)
+            .flat_map(|c| std::iter::once(256).chain(c.iter().map(|&b| b as u16)))
+            .chain(std::iter::once(257))
+            .collect();
+        let mut out = vec![0u8; (codes.len() * 9).div_ceil(8)];
+        for (k, &c) in codes.iter().enumerate() {
+            for b in 0..9 {
+                if c >> (8 - b) & 1 == 1 {
+                    out[(k * 9 + b) / 8] |= 0x80 >> ((k * 9 + b) % 8);
+                }
+            }
+        }
+        out
     }
 
     /// Zlib data in stored blocks (no compression), so every stream is re-encoded.
@@ -4545,23 +4739,6 @@ pub(super) mod check_tests {
         let px: Vec<u8> = (0..160 * 120).map(|i| ((i % 160) * 3 + (i / 160)) as u8).collect();
         let tiff: Vec<u8> =
             px.iter().enumerate().map(|(i, &x)| if i % 160 == 0 { x } else { x.wrapping_sub(px[i - 1]) }).collect();
-        // LZW with 9-bit codes only: a clear code every 200 bytes, each byte as its own code.
-        let lzw = |d: &[u8]| {
-            let codes: Vec<u16> = d
-                .chunks(200)
-                .flat_map(|c| std::iter::once(256).chain(c.iter().map(|&b| b as u16)))
-                .chain(std::iter::once(257))
-                .collect();
-            let mut out = vec![0u8; (codes.len() * 9).div_ceil(8)];
-            for (k, &c) in codes.iter().enumerate() {
-                for b in 0..9 {
-                    if c >> (8 - b) & 1 == 1 {
-                        out[(k * 9 + b) / 8] |= 0x80 >> ((k * 9 + b) % 8);
-                    }
-                }
-            }
-            out
-        };
         let hex: Vec<u8> = stored(&text).iter().flat_map(|b| format!("{b:02X}").into_bytes()).chain(*b">").collect();
         let image = "/Subtype /Image /Width 160 /Height 120 /ColorSpace /DeviceGray /BitsPerComponent 8";
         let parms = |p: u8, bpc: u8| {
