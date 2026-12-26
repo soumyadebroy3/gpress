@@ -485,6 +485,26 @@ fn a_page_count_above_the_number_of_objects_is_left_untouched() {
         let why = untouched(&optimize(&pdf, &Options::effort(0)), &pdf);
         assert_eq!(why, "more pages counted than objects", "{count}");
     }
+    // An object copied into the content stream's /Filter does not count: the stream is re-encoded, and the file
+    // written has no object 60.
+    let filtered = |count: u32| {
+        let text: Vec<u8> = (0..2000)
+            .flat_map(|i| format!("{} {} m {} {} l S\n", i % 97, i % 89, i % 83, i % 79).into_bytes())
+            .collect();
+        let weak =
+            gpress::flate::deflate_zlib(&text, &gpress::flate::Options { fast: 1, ..gpress::flate::Options::quick() });
+        let mut objs = page_objects();
+        objs[1].1 = format!("<< /Type /Pages /Kids [3 0 R] /Count {count} >>").into_bytes();
+        objs[3].1 = stream("/Filter 60 0 R", &weak);
+        objs.push((60, b"/FlateDecode".to_vec()));
+        classic(&objs, "61")
+    };
+    let pdf = filtered(4);
+    let r = optimize(&pdf, &Options::effort(0));
+    smaller(&r, &pdf);
+    assert!(xref::open(&r.data).unwrap().load(60).is_err());
+    let pdf = filtered(50);
+    assert_eq!(untouched(&optimize(&pdf, &Options::effort(0)), &pdf), "more pages counted than objects");
 }
 
 #[test]
@@ -534,6 +554,39 @@ fn numbering_far_apart_is_left_untouched() {
         let pdf = page_with_content_at(n);
         assert_eq!(untouched(&optimize(&pdf, &Options::effort(100)), &pdf), "object numbers far apart", "{n}");
         packs_and_restores(&pdf);
+    }
+}
+
+#[test]
+fn a_filter_object_given_through_a_reference_counts_for_the_gate() {
+    // The content stream's /Filter, or its /DecodeParms, is object n, which the writer copies into it. Its number
+    // still counts as one the document uses: beyond /Size, the file is left as it is, as it would be with the object
+    // written as one of its own. One far apart is not copied (no object at or above a third of the file's length
+    // is), so it is reached, and counted, as before.
+    let hex: Vec<u8> = b"BT /F1 12 Tf 10 10 Td (hi) Tj ET\n"
+        .repeat(50)
+        .iter()
+        .flat_map(|b| format!("{b:02X}").into_bytes())
+        .chain(*b">")
+        .collect();
+    let page = |n: u64, size: u64, parms: bool| {
+        let mut objs = page_objects();
+        let (entries, target) = if parms {
+            (format!("/Filter /ASCIIHexDecode /DecodeParms {n} 0 R"), b"<< >>".to_vec())
+        } else {
+            (format!("/Filter {n} 0 R"), b"/ASCIIHexDecode".to_vec())
+        };
+        objs[3].1 = stream(&entries, &hex);
+        objs.push((n, target));
+        classic(&objs, &size.to_string())
+    };
+    for parms in [false, true] {
+        let pdf = page(5, 6, parms);
+        smaller(&quick(&pdf, &Options::effort(100)), &pdf);
+        let pdf = page(5, 5, parms);
+        assert_eq!(untouched(&quick(&pdf, &Options::effort(100)), &pdf), "object numbers beyond /Size", "{parms}");
+        let pdf = page(120_000, 120_001, parms);
+        assert_eq!(untouched(&quick(&pdf, &Options::effort(100)), &pdf), "object numbers far apart", "{parms}");
     }
 }
 
@@ -985,6 +1038,24 @@ fn an_object_many_streams_refer_to_is_not_read_for_each() {
         objs.push((7 + i, stream(&dict, &data)));
     }
     packs_and_restores(&classic(&objs, "57"));
+}
+
+#[test]
+fn a_filter_object_that_cannot_be_read_fails_the_file_at_once() {
+    // Object 5, a string of 1,000,000 bytes followed by no `endobj`, is the /Filter of 4,000 streams that name each
+    // other one after the other, so that the walk reaches object 5 itself only after all of them. The file fails
+    // at the first stream, as it does when object 5 is reached: it is not read again for each.
+    let n = 4000u64;
+    let mut objs = page_objects();
+    objs[0].1 = b"<< /Type /Catalog /Pages 2 0 R /First 6 0 R >>".to_vec();
+    objs.push((5, [&b"("[..], &b"B".repeat(1_000_000), b")\nendjunk"].concat()));
+    for k in 0..n {
+        let next = if k + 1 < n { format!(" /Next {} 0 R", 7 + k) } else { String::new() };
+        objs.push((6 + k, stream(&format!("/Filter 5 0 R{next}"), b"")));
+    }
+    let pdf = classic(&objs, &(6 + n).to_string());
+    let why = untouched(&quick(&pdf, &Options::effort(0)), &pdf);
+    assert_eq!(why, "unreadable object 5: missing endobj");
 }
 
 #[test]
