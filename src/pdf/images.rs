@@ -227,7 +227,9 @@ pub fn filter_rows(
     bands: &[(usize, usize)],
 ) -> Result<Vec<u8>, FilterError> {
     let mut out = room(bands.iter().map(|&(a, b)| (b - a) * (row + 1)).sum())?;
-    let (mut cand, mut other) = (vec![0u8; row], vec![0u8; row]);
+    let mut cand = vec![0u8; row];
+    // `row_type`'s scratch, for a type chosen for each row only (a table of records is one row of its whole size).
+    let mut other = if matches!(how, Choice::Fixed(_)) { Vec::new() } else { vec![0u8; row] };
     for &(a, b) in bands {
         for r in a..b {
             let t = match how {

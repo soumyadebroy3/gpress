@@ -4514,9 +4514,9 @@ pub(super) mod check_tests {
 
     #[test]
     fn no_room_for_a_copy_an_image_s_job_makes_gives_no_output() {
-        // One image, through each path its predictor is chosen again on: each buffer its job takes with
-        // `filters::room`, failed in turn, ends optimize with no output (never the image kept as it is or written
-        // another way), and the job asks for nothing more once one failed. A buffer taken with an abort again
+        // One stream at a time (an image, or a table of records), through each path its predictor is chosen again
+        // on: each buffer its job takes with `filters::room`, failed in turn, ends optimize with no output (never
+        // the stream kept as it is or written another way), and the job asks for nothing more once one failed. A buffer taken with an abort again
         // leaves its case's count short. (The fault is planted on this thread, so each case takes its buffers here:
         // one thread, or two where only the full encodes run side by side.)
         use crate::pdf::filters::ROOMS;
@@ -4535,6 +4535,12 @@ pub(super) mod check_tests {
             .collect();
         let grays: Vec<u8> = (0..w * h).map(|i| ((i % w * 7 % 13 + i % w / 3 + i / w) % 16 * 17) as u8).collect();
         let png = format!("/DecodeParms << /Predictor 15 /Columns {w} >>");
+        // The gradient stored with the TIFF predictor: each sample less the one before it in its row.
+        let tiff_rows: Vec<u8> = gradient
+            .chunks(w)
+            .flat_map(|r| (0..w).map(move |i| r[i].wrapping_sub(if i > 0 { r[i - 1] } else { 0 })))
+            .collect();
+        let tiff = format!("/DecodeParms << /Predictor 2 /Columns {w} >>");
         let image = |filter: &str, data: Vec<u8>| {
             let d =
                 format!("/Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 {filter}");
@@ -4607,6 +4613,8 @@ pub(super) mod check_tests {
                 false,
                 1 + 1 + 3,
             ),
+            // The TIFF predictor undone for the samples and again for the content, the estimate's pick between.
+            ("tiff e0", image(&format!("/Filter /FlateDecode {tiff}"), stored(&tiff_rows)), 0, rules(&[]), 1, false, 3),
             // Sixteen grays tried as an Indexed image: the candidates, the samples kept as they are (smaller than
             // the stored blocks), the winner; then the indexes' own search, on the job's `short`.
             ("indexed e100", image("/Filter /FlateDecode", stored(&grays)), 100, rules(&[]), 1, true, n + 2 + n + 1),
@@ -4632,6 +4640,45 @@ pub(super) mod check_tests {
                 let none = matches!(r.outcome, Outcome::NoMemory) && r.data.is_empty();
                 assert!(none && asked == k, "{what}, buffer {k}: {:?}, {asked} asked", r.outcome);
             }
+        }
+    }
+
+    #[test]
+    fn a_job_without_room_for_its_content_gives_nothing_to_check() {
+        // The content kept for the job's check is its last copy (after the samples and the estimate's pick at effort
+        // 0): without room for it the job gives no encoding, so the stream is not decoded again to check one that
+        // the rewrite gives up anyway.
+        use crate::pdf::filters::ROOMS;
+        let (w, h) = (96usize, 64usize);
+        let gradient: Vec<u8> = (0..w * h).map(|i| ((i % w) * 3 + (i / w) * 2) as u8).collect();
+        let mut parms = Dict::default();
+        parms.set(b"Predictor", Obj::Int(15));
+        parms.set(b"Columns", Obj::Int(w as i64));
+        let mut d = Dict::default();
+        d.set(b"Subtype", Obj::Name(b"Image".to_vec()));
+        d.set(b"Width", Obj::Int(w as i64));
+        d.set(b"Height", Obj::Int(h as i64));
+        d.set(b"ColorSpace", Obj::Name(b"DeviceGray".to_vec()));
+        d.set(b"BitsPerComponent", Obj::Int(8));
+        d.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
+        d.set(b"DecodeParms", Obj::Dict(parms));
+        let s = Stream { dict: d, data: stored(&images::png_filter(&gradient, w, 1, images::Choice::Fixed(0))) };
+        let opt = Options { threads: 1, ..Options::effort(0) };
+        let job = Job {
+            n: 1,
+            s: &s,
+            settings: Some(opt.clone()),
+            xmp: false,
+            palette: false,
+            refs: Vec::new(),
+            decoded: None,
+        };
+        for (fail, given) in [(None, true), (Some(3), false)] {
+            let short = AtomicBool::new(false);
+            ROOMS.set((0, fail));
+            let r = run_job(&job, &opt, false, &short).0;
+            let asked = ROOMS.replace((0, None)).0;
+            assert_eq!((r.is_some(), short.load(Relaxed), asked), (given, !given, 3), "{fail:?}");
         }
     }
 

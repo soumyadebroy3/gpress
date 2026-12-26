@@ -137,9 +137,9 @@ pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<u
 }
 
 /// Room for `n` bytes (an empty buffer of that capacity), asked for without an abort: `NoMemory` when memory has
-/// none (in WebAssembly, a `memory.grow` that fails). A stream's job takes here the buffers it sizes by its decoded
-/// bytes after their decode (Flate's own is `inflate_to`'s): a predictor undone (`unpredict_in`), the predictor
-/// candidates and the winner (`images::filter_rows`), and its copies of them.
+/// none (in WebAssembly, a `memory.grow` that fails). A stream's job takes here the copies it makes of its decoded
+/// bytes after their decode (SECURITY.md lists them): a predictor undone (`unpredict_in`), the predictor candidates
+/// and the winner (`images::filter_rows`), and its other copies of them.
 pub fn room(n: usize) -> Result<Vec<u8>, FilterError> {
     #[cfg(test)]
     let n = no_room_fault(n);
