@@ -114,6 +114,21 @@ rules! {
     // gets its two full encodes side by side when a thread is spare. Speed and memory only; it bounds the memory
     // of each thread (SECURITY.md), so its highest value is its default.
     rank_together = 8 << 20, 0, 8 << 20;
+    // A stream that is not an image, from `full_from` on: its bytes are tried as records of these widths, each
+    // byte stored as its difference from the byte one record back (PNG Sub over the whole data as one row), and
+    // the best one by the ranking encoder is encoded in full when it beats the plain data there. Bits: 1 width 1,
+    // 2 width 2, 4 width 3, 8 width 4 (0: never, as before). `min_predictor_image` and `max_predictor_image` hold
+    // for it too.
+    table_predictor_widths = 15, 0, 15;
+    // A width is tried only when the order-0 cost of its differences is this percentage or more under that of the
+    // plain bytes (the two ranking encodes are not spent on data that is no table).
+    table_predictor_min_gain = 10, 0, 100;
+    // The fast encoder's level that the width and the plain bytes are then ranked with (an image is ranked at
+    // `full_rank_level`'s 10 there too: at 4, made data was ranked the wrong way round).
+    table_rank_level = 10, 1, TOP;
+    // A width is tried only when its row holds at most this many records (its /Columns): pypdf reads at most
+    // 250,000 and gpress itself 16,777,216.
+    table_max_columns = 250_000, 1, 1 << 24;
 
     // The layout of the output. Small objects are packed into object streams (1) or written one by one (0).
     object_streams = 1, 0, 1;

@@ -878,7 +878,16 @@ fn reencode_sized(
     if searched && !estimate && opt.flate.deadline.passed() {
         return None;
     }
-    let skip_stored = ranked.as_ref().is_some_and(|r| r.stored_loses);
+    // A stream that is not an image may be a table of fixed-size records (a CIDToGIDMap, a sampled function, an
+    // ICC profile's tables, a font's): ranked with a predictor too (`table_rank`), and like an image's data, the
+    // plain data is not encoded in full when the ranking puts it clearly behind.
+    let table = if rest.is_empty() && carried.is_none() && ranked.is_none() && s.dict.name(b"Subtype") != Some(b"Image")
+    {
+        table_rank(s, &data, opt)
+    } else {
+        None
+    };
+    let skip_stored = ranked.as_ref().is_some_and(|r| r.stored_loses) || table.is_some_and(|t| t.1);
     // The length of our Flate over `data` as it is, once made (repredict() compares with it).
     let mut flate_len = None;
     // Some when the ranking's winner was tried beside our Flate over `data` (below): Some(None) when the winner is
@@ -966,6 +975,19 @@ fn reencode_sized(
             }
         }
         None => {}
+    }
+    // The table ranking's winner, whole sizes compared (the dictionaries counted).
+    if let Some((w, _)) = table {
+        let plain = match &best {
+            Some(b) => best_len + dict_len(&b.0),
+            None => (s.data.len() + dict_len(&s.dict)).saturating_sub(cut),
+        };
+        let (d, bytes) = table_form(s, &data, w);
+        let z = flate::deflate_zlib(&bytes, &opt.flate);
+        if z.len() + dict_len(&d) < plain {
+            best = Some((d, z));
+            best_retabled = false;
+        }
     }
     // Every later candidate that won went into `best`, so with none the JPEG alone is the smallest.
     if jpeg_alone && best.is_none() {
@@ -1177,6 +1199,75 @@ fn repredict_fast(
     let d = flate_dict(&s.dict, parms);
     let z = flate::deflate_zlib(&bytes, &opt.flate);
     (z.len() + dict_len(&d) < plain).then_some((d, z))
+}
+
+/// The dictionary and the bytes to encode for the data of a stream as one PNG row with the Sub predictor over
+/// records of `w` bytes, each byte a component of 8 bits.
+fn table_form(s: &Stream, data: &[u8], w: usize) -> (Dict, Vec<u8>) {
+    let g = images::Geometry { colors: w, bpc: 8, columns: data.len() / w };
+    (flate_dict(&s.dict, Some(png_parms(&g))), images::png_filter(data, data.len(), w, images::Choice::Fixed(1)))
+}
+
+/// Whether the data of a stream that is not an image should be tried as a table (see the rule
+/// `table_predictor_widths`): the one record width to try, when the ranking encoder makes that form smaller than
+/// the plain data, and whether the plain data loses to it there by more than the rule `stored_rank_margin`, so that
+/// its full encode is not made. Only widths that divide the data (no reader has to deal with a part of a row) and
+/// give a row of at most `table_max_columns` records.
+fn table_rank(s: &Stream, data: &[u8], opt: &Options) -> Option<(usize, bool)> {
+    let rules = &*opt.rewrite_rules;
+    let widths = rules.at(R::table_predictor_widths);
+    if widths == 0
+        || (opt.effort as u64) < rules.at(R::full_from)
+        || data.len() < rules.size(R::min_predictor_image)
+        || data.len() > rules.size(R::max_predictor_image)
+    {
+        return None;
+    }
+    // Only the width whose differences cost the fewest bits by their own counts is tried, and only when that is
+    // under what the plain bytes cost so by the rule `table_predictor_min_gain` (text and code never are): the
+    // first of equal costs wins.
+    let bits = |w: usize| -> u64 {
+        let mut counts = [0u32; 256];
+        for (i, &b) in data.iter().enumerate() {
+            counts[b.wrapping_sub(if i < w { 0 } else { data[i - w] }) as usize] += 1;
+        }
+        images::entropy_bits(&counts)
+    };
+    // (At most the plain bytes' cost less the rule's percentage, in whole numbers: a cost is under 2^45.)
+    let plain_bits = bits(usize::MAX);
+    // No data, or one byte value throughout: no width can do better.
+    if plain_bits == 0 {
+        return None;
+    }
+    let most = plain_bits * (100 - rules.at(R::table_predictor_min_gain));
+    let mut pick: Option<(u64, usize)> = None;
+    for w in 1..=4 {
+        if widths >> (w - 1) & 1 == 1
+            && data.len().is_multiple_of(w)
+            && data.len() / w <= rules.size(R::table_max_columns)
+        {
+            let cost = bits(w);
+            if cost * 100 <= most && pick.is_none_or(|p| cost < p.0) {
+                pick = Some((cost, w));
+            }
+        }
+    }
+    let (_, w) = pick?;
+    // Then the ranking encoder must agree, the dictionaries counted.
+    let rank = flate::Options {
+        fast: rules.at(R::table_rank_level) as u8,
+        deadline: opt.flate.deadline,
+        ..flate::Options::quick_with(&opt.flate.rules)
+    };
+    let quick = flate::Options { pool: opt.flate.pool.clone(), ..rank };
+    if quick.deadline.passed() {
+        return None;
+    }
+    let (d, bytes) = table_form(s, data, w);
+    let form = (flate::deflate_zlib(&bytes, &quick).len() + dict_len(&d)) as u64;
+    let plain = (flate::deflate_zlib(data, &quick).len() + dict_len(&flate_dict(&s.dict, None))) as u64;
+    let margin = rules.at(R::stored_rank_margin);
+    (form < plain).then_some((w, margin <= 100 && plain * 100 > form * (100 + margin)))
 }
 
 /// The predictor candidates of the rule `predictor_candidates`, in ranking order (the first of equal scores
