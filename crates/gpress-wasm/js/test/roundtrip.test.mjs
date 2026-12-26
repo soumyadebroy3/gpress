@@ -138,13 +138,26 @@ archiveTest("an image row past 2^32 bits packs as on 64 bits", () => {
 });
 
 test("optimize at effort 40 writes the bytes the native library writes", () => {
-  // The SHA-256 of what effort 40 makes of tests/data/format-v9.pdf (a content stream, an image, long repeats
-  // and noise) is pinned in the file next to it. tests/pack_format.rs holds the native library to the same
-  // hash, so the two cannot drift apart; a change that is meant to alter the output puts the new hash there.
+  // The SHA-256 of what effort 40 makes of tests/data/format-v9.pdf (its content stream and its image; the
+  // stream of long repeats and noise is not referenced and is dropped) is pinned in the file next to it.
+  // A test in src/api.rs holds the native library to the same hash, so on this file the two cannot drift
+  // apart; a change that is meant to alter the output puts the new hash there. One small file does not reach
+  // every path of the encoder: only a corpus through both compares them whole.
   const data = new URL("../../../../tests/data/", import.meta.url);
   const want = readFileSync(new URL("format-v9.effort40.sha256", data), "utf8").trim();
   const r = g.optimize(readFileSync(new URL("format-v9.pdf", data)), { effort: 40 });
   assert.equal(createHash("sha256").update(r.data).digest("hex"), want, `${r.data.length} bytes`);
+});
+
+test("AES-256 files are opened and written smaller: the module's SHA-2 finds the file key", () => {
+  // Built with SIMD, the sha2 crate hashes with its own vector code for SHA-256 and SHA-512, and only an
+  // encrypted file reaches it: revision 5 checks the password with SHA-256, revision 6 with SHA-256, SHA-384
+  // and SHA-512 in turn. A wrong hash refuses the empty password, and the file comes back untouched.
+  for (const name of ["r5_aes_256", "r6_aes_256"]) {
+    const pdf = readFileSync(new URL(`../../../../tests/data/enc/${name}.pdf`, import.meta.url));
+    const r = g.optimize(pdf, { effort: 40 });
+    assert.equal(r.outcome, "smaller", `${name}: ${r.reason}`);
+  }
 });
 
 test("optimize makes a page smaller at every engine level, the fast path too", () => {

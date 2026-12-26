@@ -17,8 +17,12 @@ impl BitWriter {
         BitWriter { out: Vec::new(), acc: 0, n: 0, reach: 0 }
     }
 
+    /// Room for `cap` bytes taken at the start, where memory has it: a hint, so no room is no abort here (the
+    /// output then grows as it is written).
     pub fn with_capacity(cap: usize) -> Self {
-        BitWriter { out: Vec::with_capacity(cap), acc: 0, n: 0, reach: 0 }
+        let mut out = Vec::new();
+        let _ = out.try_reserve_exact(cap);
+        BitWriter { out, acc: 0, n: 0, reach: 0 }
     }
 
     /// Writes the low `count` bits of `value` (count <= 32).
@@ -180,5 +184,24 @@ impl<'a> BitReader<'a> {
         self.n = 0;
         self.pos = end;
         Ok(&self.data[start..end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_memory_has_none_for_is_no_error() {
+        // A capacity no memory holds is only a hint: the writer starts empty and writes the same bytes.
+        let write = |mut w: BitWriter| {
+            for i in 0..5000u32 {
+                w.put(i & 0x1ff, 9);
+            }
+            w.align();
+            w.put_bytes(b"end");
+            w.finish()
+        };
+        assert_eq!(write(BitWriter::with_capacity(usize::MAX)), write(BitWriter::new()));
     }
 }

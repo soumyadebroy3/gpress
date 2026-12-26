@@ -29,6 +29,7 @@ test("the module is built with fixed-width SIMD", () => {
     let value = 0;
     for (let scale = 1; ; scale *= 128) {
       const byte = wasm[p++];
+      assert.notEqual(byte, undefined, "the module is cut short");
       value += (byte & 127) * scale;
       if (byte < 128) return value;
     }

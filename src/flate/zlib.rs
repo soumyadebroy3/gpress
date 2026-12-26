@@ -1,6 +1,6 @@
 //! The zlib wrapper (RFC 1950) that PDF's FlateDecode uses around Deflate data.
 
-use super::inflate::{inflate, inflate_pieces, InflateError};
+use super::inflate::{inflate, inflate_pieces, inflate_to, InflateError};
 
 pub fn adler32(data: &[u8]) -> u32 {
     adler32_more(1, data)
@@ -36,8 +36,18 @@ pub struct Unwrapped {
 
 /// Decodes a zlib stream strictly: the header, the Deflate data to its final block, and a matching checksum.
 pub fn unwrap(input: &[u8], limit: usize) -> Result<Unwrapped, ZlibError> {
+    unwrap_to(input, limit, None)
+}
+
+/// `unwrap` for a caller that knows the data's length (`unwrapped_len`): room for it is taken once (see
+/// `inflate_to`).
+pub fn unwrap_to(input: &[u8], limit: usize, expected: Option<usize>) -> Result<Unwrapped, ZlibError> {
     header(input)?;
-    let inf = inflate(&input[2..], limit).map_err(ZlibError::Inflate)?;
+    let inf = match expected {
+        Some(n) => inflate_to(&input[2..], limit, n),
+        None => inflate(&input[2..], limit),
+    }
+    .map_err(ZlibError::Inflate)?;
     let end = checksum_at(input, 2 + inf.consumed, adler32(&inf.data))?;
     Ok(Unwrapped { trailing: input.len() - end, data: inf.data })
 }

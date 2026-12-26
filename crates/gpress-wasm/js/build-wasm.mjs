@@ -47,9 +47,9 @@ for (let k = 0; k < argv.length; k++) {
 // the gzip size (3%), at the same speed (bench/RESULTS.md, "Lightweight").
 const level = "-O1";
 
-// The WebAssembly features rustc's wasm32-unknown-unknown target uses by default. The module is stripped,
-// so wasm-opt cannot read them from it and has to be told; it fails with a clear message if rustc starts
-// using one more.
+// The WebAssembly features the module uses: the six that rustc's wasm32-unknown-unknown target has on by
+// default, and SIMD, which the flag below turns on. The module is stripped, so wasm-opt cannot read them from
+// it and has to be told; it fails with a clear message if rustc starts using one more.
 const features = [
   "--enable-bulk-memory",
   "--enable-multivalue",
@@ -61,10 +61,13 @@ const features = [
 ];
 
 // Fixed-width SIMD (Chrome 91, Firefox 89, Safari 16.4, Node 16.4): the engine's vector parse
-// (src/flate/parse.rs, NO_VECTORS) is compiled in only with it. An engine without it refuses the module.
+// (src/flate/parse.rs, NO_VECTORS) is compiled in only with it. With it the sha2 crate also takes its own SIMD
+// code for SHA-256 and SHA-512, and the compiler may use vector instructions anywhere. An engine without SIMD
+// refuses the module.
 // The flag goes after the caller's own, which cargo takes from CARGO_ENCODED_RUSTFLAGS (separated by 0x1f)
 // when that is set, even if empty, and from RUSTFLAGS (separated by spaces) otherwise. As with either of
-// them set, cargo then leaves out the rustflags of its configuration files.
+// them set, cargo then leaves out the rustflags of its configuration (its files, CARGO_BUILD_RUSTFLAGS and
+// the like, --config).
 const callersFlags =
   process.env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? (process.env.RUSTFLAGS ?? "").split(" ").map((flag) => flag.trim());
 // Where this machine keeps cargo's files must not show in the module: the dependencies' panic messages carry
