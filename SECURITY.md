@@ -34,7 +34,7 @@ gpress reads files that may be hostile. These are the rules the code is held to,
 
 With T threads (at most 64), the normal-PDF writer needs about this for one file (an estimate, see below):
 
-    Peak(T) <= Peak(1) + (T - 1) x E + T x 2 x RANK_TOGETHER + min((T - 1) x J, 6 x BUDGET)
+    Peak(T) <= Peak(1) + (T - 1) x (J + E) + T x 2 x RANK_TOGETHER
 
 - Peak(1): what one thread needs: the input, the object table and the output, and in the self-check the
   output's object table and the largest stream it compares, one at a time once the others are done (to 1 GiB a
@@ -53,8 +53,12 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   adds its differences, as many bytes as its content, and their encodes, the ranking's and then the full one.
 - E: one encoder's working set at the effort, about 42 MB at effort 40 (measured).
 - BUDGET, 64 MiB (the rule `rewrite_jobs_decoded_budget`, which can only lower it): the decoded bytes the stream
-  jobs running at once hold between them, of which J holds three copies, and up to six for images whose predictor
-  is chosen again (below). A job heavier than that runs alone, which Peak(1) counts.
+  jobs running at once hold between them (below). J holds three copies of a job's decoded bytes, and up to six for
+  an image whose predictor is chosen again: with the budget, the copies the jobs running at once hold come to at
+  most 6 x BUDGET between them, or six of one job heavier than that, which runs alone (Peak(1) counts it), however
+  many threads; that is less than (T - 1) x J when the jobs are large. What J holds besides (a 1-bit image's
+  changing elements in a JBIG2 trial, up to 64 MiB twice, whose job weighs its stored bytes; the self-check's
+  copies) is not under the budget.
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
   candidates are ranked side by side only up to this size, and one after another above it; so are its two full
   encodes, when a thread is spare.
@@ -85,14 +89,19 @@ it: the most T, up to the count asked for or the default's, with
     (T - 1) x HEAP + T x THREAD + 3 x max(BUDGET, max_stream) + 2 x the file <= the limit - what is mapped
 
 at least 1. HEAP is the 64 MiB of address space glibc maps for each helper thread's heap on a 64-bit machine
-(0 with other allocators), whatever is used of it; THREAD is the rule `rewrite_thread_memory`, 64 MiB, for E,
-2 x RANK_TOGETHER and a stack; three copies of the jobs' bytes, and the output and its check. What is mapped is
-VmSize when the threads start, after the file is read. The limit and VmSize come from /proc/self/limits and
-/proc/self/status, read with the standard library; without them, or without a limit, the count stays as asked.
-With the defaults and a small file that is 2 threads under 512 MB, 6 under 1 GB and 8 from about 1.2 GB. Only
-the speed changes, never the output; `Optimized::fewer_threads` says how many ran, and the CLI says it in a
-line on stderr. It counts three copies: a run of images whose predictor is chosen again can hold up to six, and
-memory beyond the count can still run out (the row on out of memory above says where that is an error).
+(counted on 64-bit Linux built for glibc, whatever allocator serves malloc; 0 elsewhere), whatever is used of it;
+THREAD is the rule `rewrite_thread_memory`, 64 MiB, for E, 2 x RANK_TOGETHER and a stack; three copies of the
+jobs' bytes, and the output and its check. What is mapped is VmSize when the threads start, after the file is
+read. The limit and VmSize come from /proc/self/limits and /proc/self/status, read with the standard library;
+without them, or without a limit, the count stays as asked. With the defaults and a small file that is 2 threads
+under 512 MB, 6 under 1 GB and 8 from about 1.2 GB. Only the speed changes, never the output;
+`Optimized::fewer_threads` says how many ran, and the CLI says it in a line on stderr. It counts three copies: a
+run of images whose predictor is chosen again can hold up to six, a 1-bit image tried as JBIG2 holds its changing
+elements beside its weight, the buffers of earlier filters can have up to twice their length reserved while they
+grow, and memory beyond the count can still run out (the row on out of memory above says where that is an error).
+A second rewrite in one process (`optimize_to_size`, the lossy step's retry at a lower level, a program calling
+the library again) counts the helper threads' heaps again, although glibc keeps those of the first and gives them
+to the new threads, so it can run on fewer threads than fit: slower, with the same output.
 (`src/par.rs` `with_room`; the test `the_threads_that_fit_an_address_space_limit`.)
 
 The self-check runs on the same threads once the stream jobs are done, and their data and the

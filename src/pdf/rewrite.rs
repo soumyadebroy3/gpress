@@ -5191,7 +5191,9 @@ pub(super) mod job_tests {
     fn counts_in_flight_hold_at_most_the_budget() {
         // Twelve contents of ASCIIHex before Flate: counting each holds its hex decoded. A budget of 1 byte counts
         // one at a time at effort 0 (the fast path's map) and at effort 20 (the counts' map), the default side by
-        // side, and the bytes are the same.
+        // side, and the bytes are the same. A job weighs its 20,000 bytes of text and its hex decoded: from effort
+        // 20 on (where the jobs' bytes are counted) a budget of two texts runs them one at a time, the counts side
+        // by side.
         let refs: String = (4..16).map(|n| format!("{n} 0 R ")).collect();
         let mut objs = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -5210,7 +5212,7 @@ pub(super) mod job_tests {
         for effort in [0, 20] {
             let base = optimize(&pdf, &Options { threads: 1, ..Options::effort(effort) });
             assert!(matches!(base.outcome, Outcome::Smaller(_)), "{:?}", base.outcome);
-            for (budget, most) in [(1, 1..=1), (64 << 20, 2..=4)] {
+            for (budget, most, jobs) in [(1, 1..=1, 1..=1), (40_000, 2..=4, 1..=1), (64 << 20, 2..=4, 2..=4)] {
                 let mut rules = RewriteRules::default();
                 assert!(rules.set("jobs_decoded_budget", budget));
                 let opt = Options { threads: 4, rewrite_rules: Arc::new(rules), ..Options::effort(effort) };
@@ -5218,6 +5220,8 @@ pub(super) mod job_tests {
                 assert!(r.data == base.data, "effort {effort}, budget {budget}");
                 let n = MOST_COUNTS.get();
                 assert!(most.contains(&n), "effort {effort}, budget {budget}: {n} counts at once");
+                let n = MOST_JOBS.get();
+                assert!(effort < 20 || jobs.contains(&n), "effort {effort}, budget {budget}: {n} jobs at once");
             }
         }
     }

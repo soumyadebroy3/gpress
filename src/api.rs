@@ -128,8 +128,8 @@ pub struct Options {
     /// most the rule `rewrite_jobs_decoded_budget` between them (or one job alone up to `max_stream`). Under an
     /// address-space limit (`ulimit -v`, Linux), [`optimize`] runs only as many threads as fit in it, fewer than
     /// asked when need be ([`Optimized::fewer_threads`]): each counted for the rule `rewrite_thread_memory` and,
-    /// with glibc, a heap of 64 MiB but the calling thread, on top of three times the larger of that budget and
-    /// `max_stream`, twice the file, and what the process maps already.
+    /// on 64-bit Linux built for glibc, a heap of 64 MiB but the calling thread, on top of three times the larger
+    /// of that budget and `max_stream`, twice the file, and what the process maps already.
     pub threads: usize,
     /// Largest input accepted, in bytes. Inputs over this return [`Error::TooLarge`] at once.
     pub max_input: usize,

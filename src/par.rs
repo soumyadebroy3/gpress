@@ -812,17 +812,18 @@ pub(crate) mod tests {
     fn the_threads_that_fit_an_address_space_limit() {
         const MIB: usize = 1 << 20;
         // A 512 MB limit (`prlimit --as=512000000`) with 21 MiB mapped, 64 MiB a thread, three copies of a 64 MiB
-        // budget and a small file: 2 threads with glibc's heaps, 4 without.
+        // budget and a small file: 2 threads with glibc's heaps (64-bit Linux), 4 without.
+        let glibc = cfg!(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"));
+        let heap = if glibc { 64 * MIB } else { 0 };
         let free = 512_000_000 - 21 * MIB;
-        let want = if THREAD_HEAP > 0 { 2 } else { 4 };
-        assert_eq!(fitting(8, 64 * MIB, 192 * MIB, free), want);
+        assert_eq!(fitting(8, 64 * MIB, 192 * MIB, free), if glibc { 2 } else { 4 });
         // Nothing fits: still the calling thread. Room for all: as many as asked.
         assert_eq!(fitting(8, 64 * MIB, usize::MAX, free), 1);
         assert_eq!(fitting(8, usize::MAX, 0, free), 1);
         assert_eq!(fitting(8, 0, 0, usize::MAX), 8);
         assert_eq!(fitting(8, 64 * MIB, 192 * MIB, 2000 * MIB), 8);
         // Exactly at the edge.
-        let need = |t: usize| (t - 1) * THREAD_HEAP + t * 64 * MIB + 192 * MIB;
+        let need = |t: usize| (t - 1) * heap + t * 64 * MIB + 192 * MIB;
         assert_eq!(fitting(8, 64 * MIB, 192 * MIB, need(5)), 5);
         assert_eq!(fitting(8, 64 * MIB, 192 * MIB, need(5) - 1), 4);
         assert_eq!(with_room(1, usize::MAX, usize::MAX), 1);
