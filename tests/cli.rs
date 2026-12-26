@@ -464,7 +464,7 @@ fn standard_output_takes_the_file_alone() {
 }
 
 /// No memory for the decoded bytes of a stream is an error, exit 11, with nothing written, not an abort: a page
-/// drawn by 60 MiB of zeros (60 KiB behind Flate, 27 KiB behind LZW, whose count holds none of them) under an
+/// drawn by 60 MiB of zeros (63 KiB behind Flate, 27 KiB behind LZW, whose count holds none of them) under an
 /// address-space limit (bash's `ulimit -v`) that holds everything else the work takes. Without the limit the same
 /// file is made smaller.
 #[cfg(target_os = "linux")]

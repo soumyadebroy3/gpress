@@ -95,7 +95,7 @@ pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, Fi
 
 /// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): the output then takes
 /// its buffer once, at that size (for Flate see `inflate_to`). The result is the same, or `NoMemory` when there is
-/// no room for that buffer: it is as large as any a stream's work takes, so no room for it is an error, not an abort.
+/// no room for that buffer: an error, not an abort.
 pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<usize>) -> Result<Vec<u8>, FilterError> {
     use crate::flate::InflateError;
     match (st.name.as_slice(), expected) {

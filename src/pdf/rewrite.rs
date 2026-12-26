@@ -3968,15 +3968,24 @@ pub(super) mod check_tests {
 
     #[test]
     fn an_encrypted_xmp_stream_without_room_for_its_count_marks_the_rewrite_short() {
-        // Its last stage decodes into one buffer of the size the plan counted, as any other stream's does.
+        // Its job decodes the last stage into one buffer of the size the plan counted, as any other stream's does.
         let xmp = vec![b' '; 50_000];
         let mut d = Dict::default();
         d.set(b"Type", Obj::Name(b"Metadata".to_vec()));
         d.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
         let s = Stream { dict: d, data: stored(&xmp) };
         let (opt, short) = (Options { max_stream: usize::MAX, ..Options::effort(0) }, AtomicBool::new(false));
-        assert!(reencode_xmp(&s, &opt, Some(xmp.len()), &short).is_some() && !short.load(Relaxed));
-        assert!(reencode_xmp(&s, &opt, Some(usize::MAX), &short).is_none() && short.load(Relaxed));
+        let job = |decoded| Job {
+            n: 1,
+            s: &s,
+            settings: Some(opt.clone()),
+            xmp: true,
+            palette: false,
+            refs: Vec::new(),
+            decoded,
+        };
+        assert!(run_job(&job(Some(xmp.len())), &opt, false, &short).0.is_some() && !short.load(Relaxed));
+        assert!(run_job(&job(Some(usize::MAX)), &opt, false, &short).0.is_none() && short.load(Relaxed));
     }
 
     /// The rewrite of `pdf` at effort 0 with `fault` planted, and the streams its self-check took on their
