@@ -86,7 +86,9 @@ needs more is compared afterwards, one at a time, which Peak(1) counts.
   dependency, every `unsafe` block, and the same inputs through the C library (`bench/gpress_harness.c`). Every
   pack and unpack runs with `max_decoded` at 64 MiB, the setting a service makes. Results: `bench/RESULTS.md`.
 - Fuzzing (`fuzz/`): the archive decoder, the Flate decoder and the PDF path run under libFuzzer with a
-  memory limit; CI runs a short pass on every push.
+  memory limit, and the Flate decoder also beside C zlib on the same bytes, as a zlib stream and as Deflate data
+  alone (up to 1 MiB of decoded data the two must agree on accept or refuse, on the data and on the stream's
+  length; a longer stream ours must refuse); CI runs a short pass on every pull request and every push to main.
 - Independent verification in `bench/`: every normal-PDF output compared with its input by qpdf, pikepdf,
   PDFium, Poppler, pdf.js and MuPDF; every archive restored by a separate process.
 
