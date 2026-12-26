@@ -523,6 +523,38 @@ fn lzw_zeros(n: usize) -> Vec<u8> {
     out
 }
 
+/// Eight streams of 20 MiB each at eight threads under an address-space limit of 500,000 KiB: fewer threads run, the
+/// CLI says so, and the output is the same as at one thread without a limit (at eight threads the decoded copies and
+/// glibc's heaps took more than the limit, and the process aborted).
+#[cfg(target_os = "linux")]
+#[test]
+fn threads_that_do_not_fit_an_address_space_limit_do_not_run() {
+    let (dir, _) = folder("thread-room");
+    let streams: Vec<Vec<u8>> = (0..8u8)
+        .map(|k| {
+            let mut d = vec![0; 20 << 20];
+            d[0] = k + 1;
+            stream(" /Filter /FlateDecode", &flate::deflate_zlib(&d, &Options::effort(0)))
+        })
+        .collect();
+    std::fs::write(dir.join("big.pdf"), page_pdf(&streams)).unwrap();
+    let run = |limit_kib: &str, threads: &str, out: &str| {
+        Command::new("bash")
+            .current_dir(&dir)
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
+            .args(["optimize", "big.pdf", out, "--threads", threads])
+            .output()
+            .unwrap()
+    };
+    let r = run("500000", "8", "limited.pdf");
+    let said = String::from_utf8_lossy(&r.stderr);
+    assert!(r.status.success() && said.contains("fewer than asked"), "{:?} {said}", r.status);
+    let r = run("unlimited", "1", "one.pdf");
+    assert!(r.status.success() && !String::from_utf8_lossy(&r.stderr).contains("fewer than asked"));
+    assert!(std::fs::read(dir.join("limited.pdf")).unwrap() == std::fs::read(dir.join("one.pdf")).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// IN and OUT of optimize, pack and unpack may have names that are not UTF-8. Every other command refuses such a name:
 /// as text it can be the name of another file.
 #[cfg(target_os = "linux")]

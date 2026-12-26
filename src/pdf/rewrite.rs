@@ -18,6 +18,7 @@ use crate::clock::{self, Deadline};
 use crate::flate;
 use crate::par;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -194,32 +195,36 @@ type Reencoded = (Dict, Vec<u8>, Change);
 pub struct Optimized {
     pub data: Vec<u8>,
     pub outcome: Outcome,
+    /// The threads the work ran on when an address-space limit (Linux) had room for fewer than asked.
+    pub fewer_threads: Option<usize>,
 }
 
 pub fn optimize(input: &[u8], opt: &Options) -> Optimized {
     use super::lossy::Lossy;
-    let mut r = rewrite(input, opt);
+    let fewer = Cell::new(None);
+    let mut r = rewrite(input, opt, &fewer);
     // The levels below the one asked for (none when the settings are no level: overrides set), then lossless,
     // which never gives this reason.
     let below = (1..=3).rev().skip_while(|&n| Lossy::level(n) != opt.lossy).skip(1).map(Lossy::level);
     let mut below = below.chain([Lossy::OFF]);
     while matches!(&r, Err(why) if why == LOSSY_TOO_SHORT) {
         let Some(lossy) = below.next() else { break };
-        r = rewrite(input, &Options { lossy, ..opt.clone() });
+        r = rewrite(input, &Options { lossy, ..opt.clone() }, &fewer);
     }
-    match r {
+    let (data, outcome) = match r {
         Ok((out, stats)) => {
             if out.len() as u64 + opt.rewrite_rules.at(R::min_file_saving) <= input.len() as u64 {
-                Optimized { data: out, outcome: Outcome::Smaller(stats) }
+                (out, Outcome::Smaller(stats))
             } else {
-                Optimized { data: input.to_vec(), outcome: Outcome::Untouched("no saving possible".into()) }
+                (input.to_vec(), Outcome::Untouched("no saving possible".into()))
             }
         }
-        Err(why) if why == NO_MEMORY => Optimized { data: Vec::new(), outcome: Outcome::NoMemory },
+        Err(why) if why == NO_MEMORY => (Vec::new(), Outcome::NoMemory),
         // Whatever the reason: what could not be read once the time was up may be fine.
-        Err(_) if opt.deadline.passed() => Optimized { data: input.to_vec(), outcome: Outcome::TimedOut },
-        Err(reason) => Optimized { data: input.to_vec(), outcome: Outcome::Untouched(reason) },
-    }
+        Err(_) if opt.deadline.passed() => (input.to_vec(), Outcome::TimedOut),
+        Err(reason) => (input.to_vec(), Outcome::Untouched(reason)),
+    };
+    Optimized { data, outcome, fewer_threads: fewer.get() }
 }
 
 /// The references the trailer makes into the document.
@@ -1652,6 +1657,21 @@ fn structure_flate(opt: &Options, raw: usize, input_len: usize) -> flate::Option
     }
 }
 
+/// What counting or decoding a stream holds besides what its last general filter decodes to: the general filters
+/// before that one are decoded whole, each from the one before it, so two of their outputs at a time, each at most
+/// what its input can decode to (`filters::most`) and `limit`. 0 for a stream of one general filter or none.
+fn held(s: &Stream, limit: usize) -> usize {
+    let Some(stages) = chain(&s.dict) else { return 0 };
+    let general = stages.iter().take_while(|st| is_general(&st.name)).count();
+    let (mut most, mut before, mut n) = (0usize, 0usize, s.data.len());
+    for st in &stages[..general.saturating_sub(1)] {
+        let out = filters::most(st, n).min(limit);
+        most = most.max(before.saturating_add(out));
+        (before, n) = (out, out);
+    }
+    most
+}
+
 /// Bytes the general filters of a stream decode to, and whether they decode within `limit` (the stored size
 /// when they don't). Only counted, as in `decoded_size`.
 fn decoded_len(s: &Stream, limit: usize) -> (usize, bool) {
@@ -1705,9 +1725,19 @@ fn effort_plan(
     // From 20 on, what each stream decodes to is counted (`decoded_len`). A stream whose general filters don't
     // decode within `max_stream` is kept as it is (`reencode` would find the same), so it is not decoded again
     // only to fail; below 100 its stored size still counts in the budgets. Out of time: nothing more is
-    // counted (the whole rewrite is given up after the plan, so this changes no output).
+    // counted (the whole rewrite is given up after the plan, so this changes no output). The counts running at
+    // once hold at most the rule `jobs_decoded_budget` of the earlier filters' output (`held`; a lone filter is
+    // counted without holding), or one count alone that holds more.
+    let held: Vec<usize> = unique.iter().map(|&i| held(streams[i].1, opt.max_stream)).collect();
+    let budget = opt.rewrite_rules.size(R::jobs_decoded_budget);
+    #[cfg(test)]
+    let running = job_tests::Running::default();
+    #[cfg(test)]
+    let _most = job_tests::MostCounts(&running);
     let counted = || {
-        par::map(pool, unique.len(), None, |u| {
+        par::map_within(pool, None, &held, budget, |u| {
+            #[cfg(test)]
+            let _running = running.enter_slowly();
             let s = streams[unique[u]].1;
             if opt.deadline.passed() {
                 return (s.data.len(), false);
@@ -1752,7 +1782,9 @@ fn effort_plan(
         // (a 450 KB image of 243 MB in a 1.1 MB file took 0.2 s to decode as far as `max_stream`, only to be
         // kept).
         let whole = floor as usize;
-        let sizes = par::map(pool, unique.len(), None, |u| {
+        let sizes = par::map_within(pool, None, &held, budget, |u| {
+            #[cfg(test)]
+            let _running = running.enter_slowly();
             if opt.deadline.passed() {
                 return None;
             }
@@ -1998,7 +2030,13 @@ fn limits(opt: &Options) -> xref::Limits {
     xref::Limits::once(opt.max_stream).by(opt.deadline)
 }
 
-fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
+/// The decoded copies a stream job holds of its bytes at most (SECURITY.md's J, the predictor search's copies
+/// aside), for fitting the threads to an address-space limit.
+const JOB_COPIES: usize = 3;
+
+/// The rewrite itself; `fewer` gets the threads it ran on when an address-space limit had room for fewer than
+/// asked.
+fn rewrite(input: &[u8], opt: &Options, fewer: &Cell<Option<usize>>) -> Result<(Vec<u8>, Report), String> {
     let doc = xref::open_with(input, limits(opt)).map_err(|e| format!("unreadable: {e}"))?;
     // An encrypted file the empty password doesn't open stays as it is. One it opens is read decrypted and
     // written with the same encryption: same dictionary, /ID, file key and permissions.
@@ -2040,12 +2078,21 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
 
     // One pool of threads for everything this file needs. At the default count a small file on the fast path
     // gets the calling thread alone: starting threads would cost it more than they save (rule
-    // `one_thread_below`).
-    let workers = par::Pool::new(match opt.threads {
+    // `one_thread_below`). Under an address-space limit (Linux), only as many as fit in it (`par::with_room`):
+    // each counted for the rule `thread_memory`, and the work for `JOB_COPIES` copies of the most the jobs decode
+    // at once (`jobs_decoded_budget`, or one job up to `max_stream`) and for the output and its check.
+    let asked = match opt.threads {
         0 if opt.effort < FAST_BELOW && input.len() < opt.rewrite_rules.size(R::one_thread_below) => 1,
         0 => par::default_threads(),
         n => n,
-    });
+    }
+    .clamp(1, par::MAX_THREADS);
+    let budget = opt.rewrite_rules.size(R::jobs_decoded_budget);
+    let work = JOB_COPIES.saturating_mul(budget.max(opt.max_stream)).saturating_add(input.len().saturating_mul(2));
+    let workers = par::Pool::new(par::with_room(asked, opt.rewrite_rules.size(R::thread_memory), work));
+    if workers.threads() < asked {
+        fewer.set(Some(workers.threads()));
+    }
     let pool = Some(&*workers);
     let opt = &Options {
         flate: flate::Options { pool: Some(workers.clone()), deadline: opt.deadline, ..opt.flate.clone() },
@@ -2093,12 +2140,28 @@ fn rewrite(input: &[u8], opt: &Options) -> Result<(Vec<u8>, Report), String> {
         .collect();
     let order = largest_first(&jobs);
     let dbg = std::env::var_os("PDFE_DEBUG").is_some();
+    // What a job decodes at once (see `jobs_decoded_budget`): nothing for a stream kept as it is.
+    let weights: Vec<usize> = jobs
+        .iter()
+        .map(|j| match (&j.settings, j.decoded) {
+            (Some(_), Some(n)) => n.saturating_add(held(j.s, opt.max_stream)),
+            _ => 0,
+        })
+        .collect();
+    if dbg {
+        eprintln!(
+            "jobs: {} B decoded in all, the heaviest {} B, a budget of {budget} B at once; {} threads of {asked}",
+            weights.iter().fold(0usize, |a, &w| a.saturating_add(w)),
+            weights.iter().max().unwrap_or(&0),
+            workers.threads(),
+        );
+    }
     #[cfg(test)]
     let running = job_tests::Running::default();
     let short = AtomicBool::new(false);
-    let done = par::map(pool, jobs.len(), Some(&order), |u| {
+    let done = par::map_within(pool, Some(&order), &weights, budget, |u| {
         #[cfg(test)]
-        let _running = running.enter();
+        let _running = running.enter_slowly();
         run_job(&jobs[u], opt, dbg, &short)
     });
     #[cfg(test)]
@@ -4726,7 +4789,7 @@ pub(super) mod job_tests {
     #[cfg(feature = "fax")]
     use crate::fax::ccitt;
     use std::cell::{Cell, RefCell};
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 
     /// Stream jobs running at once in one rewrite, counted around `run_job`.
     #[derive(Default)]
@@ -4747,6 +4810,23 @@ pub(super) mod job_tests {
         pub(super) fn most(&self) -> usize {
             self.most.load(SeqCst)
         }
+        /// `enter`, then the pause `SLOW` asks for, so that pieces the map lets run at once do.
+        pub(super) fn enter_slowly(&self) -> In<'_> {
+            let r = self.enter();
+            std::thread::sleep(std::time::Duration::from_micros(SLOW.load(SeqCst)));
+            r
+        }
+    }
+
+    /// Microseconds each stream job and each of the plan's counts waits after it starts (tests only, 0 by default).
+    pub(super) static SLOW: AtomicU64 = AtomicU64::new(0);
+
+    /// `f` with every job and count slowed by `micros`.
+    fn slowly<R>(micros: u64, f: impl FnOnce() -> R) -> R {
+        SLOW.store(micros, SeqCst);
+        let r = f();
+        SLOW.store(0, SeqCst);
+        r
     }
 
     impl Drop for In<'_> {
@@ -4758,6 +4838,17 @@ pub(super) mod job_tests {
     thread_local! {
         /// The most stream jobs that ran at once in the last rewrite on this thread.
         pub(super) static MOST_JOBS: Cell<usize> = const { Cell::new(0) };
+        /// The most of the plan's counts that ran at once in the last plan on this thread.
+        pub(super) static MOST_COUNTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Sets `MOST_COUNTS` when the plan is done, whichever way it returns.
+    pub(super) struct MostCounts<'r>(pub(super) &'r Running);
+
+    impl Drop for MostCounts<'_> {
+        fn drop(&mut self) {
+            MOST_COUNTS.set(self.0.most());
+        }
     }
 
     fn parse(text: &str) -> Obj {
@@ -5075,6 +5166,80 @@ pub(super) mod job_tests {
                 assert!((1..=threads).contains(&most), "{threads} threads, seed {seed}: {most} jobs at once");
             }
         }
+    }
+
+    #[test]
+    fn jobs_in_flight_decode_at_most_the_budget() {
+        // 40 images of 3,072 decoded bytes each: a budget of three images runs at most three jobs at once, a budget
+        // of 0 one, and the bytes are the same.
+        let pdf = images_pdf(40);
+        let one = optimize(&pdf, &Options { threads: 1, ..Options::effort(0) });
+        // Without a budget that binds, they do run side by side.
+        for (budget, most) in [(3 * 3072, 1..=3), (3 * 3072 - 1, 1..=2), (0, 1..=1), (64 << 20, 2..=4)] {
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("jobs_decoded_budget", budget));
+            let opt = Options { threads: 4, rewrite_rules: Arc::new(rules), ..Options::effort(0) };
+            for seed in 1..=3 {
+                let r = slowly(500, || par::jitter::with(seed, || optimize(&pdf, &opt)));
+                assert!(r.data == one.data, "budget {budget}, seed {seed}");
+                assert!(most.contains(&MOST_JOBS.get()), "budget {budget}, seed {seed}: {}", MOST_JOBS.get());
+            }
+        }
+    }
+
+    #[test]
+    fn counts_in_flight_hold_at_most_the_budget() {
+        // Twelve contents of ASCIIHex before Flate: counting each holds its hex decoded. A budget of 1 byte counts
+        // one at a time at effort 0 (the fast path's map) and at effort 20 (the counts' map), the default side by
+        // side, and the bytes are the same.
+        let refs: String = (4..16).map(|n| format!("{n} 0 R ")).collect();
+        let mut objs = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{refs}] >>").into_bytes(),
+        ];
+        for k in 0..12 {
+            let text: Vec<u8> = (0..20_000).map(|i| b"abcdefgh 0123\n"[(i * (k + 1)) % 14]).collect();
+            let hex: Vec<u8> = flate::deflate_zlib(&text, &flate::Options::quick())
+                .iter()
+                .flat_map(|b| format!("{b:02x}").into_bytes())
+                .collect();
+            objs.push(stream_of("/Filter [/ASCIIHexDecode /FlateDecode]", &hex));
+        }
+        let pdf = file_of(&objs);
+        for effort in [0, 20] {
+            let base = optimize(&pdf, &Options { threads: 1, ..Options::effort(effort) });
+            assert!(matches!(base.outcome, Outcome::Smaller(_)), "{:?}", base.outcome);
+            for (budget, most) in [(1, 1..=1), (64 << 20, 2..=4)] {
+                let mut rules = RewriteRules::default();
+                assert!(rules.set("jobs_decoded_budget", budget));
+                let opt = Options { threads: 4, rewrite_rules: Arc::new(rules), ..Options::effort(effort) };
+                let r = slowly(2000, || optimize(&pdf, &opt));
+                assert!(r.data == base.data, "effort {effort}, budget {budget}");
+                let n = MOST_COUNTS.get();
+                assert!(most.contains(&n), "effort {effort}, budget {budget}: {n} counts at once");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_holds_two_outputs_of_its_earlier_filters() {
+        let s = |filters: &str| Stream { dict: dict(&format!("<< /Filter {filters} >>")), data: vec![b'0'; 1000] };
+        // One general filter, none, or one before an image codec: counted or decoded without holding.
+        assert_eq!(held(&s("/FlateDecode"), usize::MAX), 0);
+        assert_eq!(held(&s("[/FlateDecode]"), usize::MAX), 0);
+        assert_eq!(held(&s("null"), usize::MAX), 0);
+        assert_eq!(held(&s("[/FlateDecode /DCTDecode]"), usize::MAX), 0);
+        // ASCIIHex before Flate: its output, at most half the bytes and one.
+        assert_eq!(held(&s("[/AHx /Fl]"), usize::MAX), 501);
+        // ASCII85 (4,000 at most), then ASCIIHex (2,001), both held at once, then Flate; each within the limit.
+        assert_eq!(held(&s("[/A85 /AHx /Fl]"), usize::MAX), 6001);
+        assert_eq!(held(&s("[/A85 /AHx /Fl]"), 3000), 4501);
+        // Flate behind Flate: 1,032 times the bytes, then the limit.
+        assert_eq!(held(&s("[/Fl /Fl /Fl]"), 1 << 20), 1_032_000 + (1 << 20));
+        assert_eq!(held(&s("[/LZW /Fl]"), usize::MAX), 4096 * 1000);
+        // A chain that can't be read is not decoded.
+        assert_eq!(held(&s("[/Fl 1]"), usize::MAX), 0);
     }
 
     #[test]

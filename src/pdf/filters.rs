@@ -90,6 +90,21 @@ pub fn is_general(name: &[u8]) -> bool {
     matches!(name, b"FlateDecode" | b"LZWDecode" | b"ASCIIHexDecode" | b"ASCII85Decode" | b"RunLengthDecode")
 }
 
+/// The most bytes `n` bytes decode to through stage `st`, the format's largest expansion (saturating): ASCIIHex
+/// half and one, ASCII85 four times (a `z` is four zero bytes), RunLength 64 times (two bytes give 128), Flate
+/// 1,032 times (a 258-byte match in two bits), LZW 4,096 times (a code of at least 9 bits for at most 4,096
+/// bytes); any other filter, no bound.
+pub fn most(st: &Stage, n: usize) -> usize {
+    match st.name.as_slice() {
+        b"ASCIIHexDecode" => n / 2 + 1,
+        b"ASCII85Decode" => n.saturating_mul(4),
+        b"RunLengthDecode" => n.saturating_mul(64),
+        b"FlateDecode" => n.saturating_mul(1032),
+        b"LZWDecode" => n.saturating_mul(4096),
+        _ => usize::MAX,
+    }
+}
+
 /// Decodes one general stage. For Flate and LZW the predictor is NOT undone: the result is what the
 /// compressor saw, so re-encoding it with the same DecodeParms gives the same data back.
 pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
@@ -527,6 +542,7 @@ mod tests {
                 for limit in [usize::MAX, 40, 10, 3, 0] {
                     let full = decode_stage(&st, &data, limit);
                     assert_eq!(decoded_size(&st, &data, limit), full.as_ref().map(|d| d.len()).map_err(Clone::clone));
+                    assert!(full.as_ref().map_or(0, |d| d.len()) <= most(&st, data.len()));
                     let n = full.as_ref().map_or(7, |d| d.len());
                     for expected in [0, n, n + 1] {
                         assert_eq!(decode_stage_to(&st, &data, limit, Some(expected)), full);
@@ -534,6 +550,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_most_a_filter_decodes_to_is_reached_and_never_passed() {
+        let stage = |name: &[u8]| Stage { name: name.to_vec(), parms: None };
+        let len = |name: &[u8], data: &[u8]| decode_stage(&stage(name), data, usize::MAX).unwrap().len();
+        // The largest expansions, reached.
+        assert_eq!(len(b"ASCIIHexDecode", b"0>"), 1);
+        assert_eq!(most(&stage(b"ASCIIHexDecode"), 1), 1);
+        assert_eq!(len(b"ASCII85Decode", &[b'z'; 50]), most(&stage(b"ASCII85Decode"), 50));
+        assert_eq!(len(b"RunLengthDecode", &[129, 7].repeat(25)), most(&stage(b"RunLengthDecode"), 50));
+        // Flate's best: a long run of zeros, at the closest it gets, within 1,032 to 1.
+        let z = crate::flate::deflate_zlib(&vec![0; 8 << 20], &crate::flate::Options::quick());
+        assert!(len(b"FlateDecode", &z) <= most(&stage(b"FlateDecode"), z.len()));
+        assert!(len(b"FlateDecode", &z) > most(&stage(b"FlateDecode"), z.len()) / 2);
+        assert_eq!(most(&stage(b"LZWDecode"), usize::MAX / 2), usize::MAX);
+        assert_eq!(most(&stage(b"DCTDecode"), 1), usize::MAX);
     }
 
     #[test]

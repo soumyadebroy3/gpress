@@ -121,11 +121,15 @@ pub struct Options {
     /// 100 (more counts as 100), in place of the one the effort means. Set, the effort decides nothing: the
     /// lossy step is off unless `lossy` is `Some`. `None`: the effort decides.
     pub engine_effort: Option<u8>,
-    /// Worker threads for independent work: 0 = every core the machine offers, at most 8 for now (each thread
-    /// holds a stream of its own, so memory grows with them), but one for a small file (the rules
-    /// `rewrite_one_thread_below` and `archive_one_thread_below`); else at most [`MAX_THREADS`]. Output is identical
-    /// whatever the count; this only changes speed. A thread the system refuses is no loss: the calling thread
-    /// does the work.
+    /// Worker threads for independent work: 0 = every core the machine offers, at most 8 for now, but one for a
+    /// small file (the rules `rewrite_one_thread_below` and `archive_one_thread_below`); else at most
+    /// [`MAX_THREADS`]. Output is identical whatever the count; this only changes speed. A thread the system
+    /// refuses is no loss: the calling thread does the work. The stream jobs of a PDF running at once decode at
+    /// most the rule `rewrite_jobs_decoded_budget` between them (or one job alone up to `max_stream`). Under an
+    /// address-space limit (`ulimit -v`, Linux), [`optimize`] runs only as many threads as fit in it, fewer than
+    /// asked when need be ([`Optimized::fewer_threads`]): each counted for the rule `rewrite_thread_memory` and,
+    /// with glibc, a heap of 64 MiB but the calling thread, on top of three times the larger of that budget and
+    /// `max_stream`, twice the file, and what the process maps already.
     pub threads: usize,
     /// Largest input accepted, in bytes. Inputs over this return [`Error::TooLarge`] at once.
     pub max_input: usize,
@@ -570,6 +574,9 @@ pub enum Outcome {
 pub struct Optimized {
     pub data: Vec<u8>,
     pub outcome: Outcome,
+    /// The threads the work ran on when an address-space limit (`ulimit -v`, Linux) had room for fewer than
+    /// asked (see [`Options::threads`]); the output is the same.
+    pub fewer_threads: Option<usize>,
 }
 
 /// What [`optimize_to_size`] picked for a target size.
@@ -656,7 +663,7 @@ fn optimize_until(input: &[u8], opt: &Options, engine: rewrite::Options) -> Resu
             rewrite::Outcome::TimedOut => return Err(Error::TimeBudget(opt.time_budget.unwrap_or_default())),
             rewrite::Outcome::NoMemory => return Err(Error::OutOfMemory),
         };
-        Ok(Optimized { data: r.data, outcome })
+        Ok(Optimized { data: r.data, outcome, fewer_threads: r.fewer_threads })
     })
 }
 

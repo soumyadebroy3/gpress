@@ -23,7 +23,7 @@ gpress reads files that may be hostile. These are the rules the code is held to,
 | A wrong file is never returned | Archive: length and a 128-bit SHA-256 prefix of the restored bytes are checked against the header, and every archive is expanded and compared before it is returned. Normal PDF: the output is re-read and every reachable object compared with the input before it is returned; when in doubt the input comes back untouched. At efforts 60 and above the lossy step changes images on purpose, within the floors of docs/reference.md, "Effort levels"; every other value is kept. | `src/pack/mod.rs` (`unpack_with`, `pack_pass`), `src/pdf/rewrite.rs` (`self_check`, `gate`) |
 | Strict parsing | The Flate decoder accepts exactly what zlib accepts, nothing damaged is silently repaired; the PDF parser rejects ambiguous syntax; the JPEG, CCITT and JBIG2 codecs read back and compare before anything they wrote is used. | `src/flate/inflate.rs`, `src/pdf/parse.rs`, `src/jpeg/`, `src/fax/` |
 | Nothing is shared between calls | The engine keeps nothing it made from one input for a later call. (The raw WebAssembly module holds its last result until the host calls `gpress_clear_out` or makes the next call.) There is no store of outputs across calls on purpose: a cache shared between requests is a timing side channel (a request could learn from its own speed what another one held). Any later one must be off by default and kept per tenant. | `src/pdf/rewrite.rs` |
-| Deterministic | Integer arithmetic in the model; format constants fixed in code; nothing read from the environment but the `PDFE_DEBUG` print switch; the same input and options give the same bytes on every platform and thread count, with or without a time budget (a budget that runs out gives an error, not a different file); the choices made in floating point take their log2 and exp2 from our own code, not the platform's maths library. | `src/cm/`, `src/pack/mod.rs`, `src/par.rs`, `src/clock.rs`, `src/math.rs` |
+| Deterministic | Integer arithmetic in the model; format constants fixed in code; nothing read from the environment but the `PDFE_DEBUG` print switch and, on Linux, the address-space limit, which can lower the threads `optimize` runs and nothing else; the same input and options give the same bytes on every platform and thread count, with or without a time budget (a budget that runs out gives an error, not a different file); the choices made in floating point take their log2 and exp2 from our own code, not the platform's maths library. | `src/cm/`, `src/pack/mod.rs`, `src/par.rs`, `src/clock.rs`, `src/math.rs` |
 | Memory safety at the C boundary | Null and length checks on every pointer; buffers and messages are only freed with the library's own functions, which take the field's address and clear it, so a double free or a part freed before the whole result is harmless by construction; an empty output is a null pointer with length 0, never a dangling one; every `unsafe` block carries its reason (`bench/security.py supply` counts them). | `crates/gpress-c/src/lib.rs` |
 | 32-bit targets | Sizes are `u64` in the format and clamped, never wrapped, in the WebAssembly module; the TypeScript wrapper refuses inputs of 2 GiB and more before they reach it. | `crates/gpress-wasm` |
 | Encrypted and signed files | Files that need a password, signed or certified files, PDF/A and PDF/X are left untouched by the normal-PDF writer (all but the first may be rewritten once `respect_conformance`, on by default, is turned off; files the empty password opens are rewritten with their encryption kept exactly). A file that keeps earlier saves is left untouched when any save is signed, certified, PDF/A or PDF/X or has usage rights, whatever the options say, so no earlier save that carries a signature is dropped. | `src/pdf/rewrite.rs` (`gate`), `src/pdf/rewrite/history.rs`, `src/pdf/crypt.rs` |
@@ -34,7 +34,7 @@ gpress reads files that may be hostile. These are the rules the code is held to,
 
 With T threads (at most 64), the normal-PDF writer needs about this for one file (an estimate, see below):
 
-    Peak(T) <= Peak(1) + (T - 1) x (J + E) + T x 2 x RANK_TOGETHER
+    Peak(T) <= Peak(1) + (T - 1) x E + T x 2 x RANK_TOGETHER + min((T - 1) x J, 6 x BUDGET)
 
 - Peak(1): what one thread needs: the input, the object table and the output, and in the self-check the
   output's object table and the largest stream it compares, one at a time once the others are done (to 1 GiB a
@@ -52,6 +52,9 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   search. A stream tried as a table of records (the rule `rewrite_table_predictor_widths`, under the same 48 MiB)
   adds its differences, as many bytes as its content, and their encodes, the ranking's and then the full one.
 - E: one encoder's working set at the effort, about 42 MB at effort 40 (measured).
+- BUDGET, 64 MiB (the rule `rewrite_jobs_decoded_budget`, which can only lower it): the decoded bytes the stream
+  jobs running at once hold between them, of which J holds three copies, and up to six for images whose predictor
+  is chosen again (below). A job heavier than that runs alone, which Peak(1) counts.
 - RANK_TOGETHER, 8 MiB (the rule `rewrite_rank_together`, which can only lower it): an image's predictor
   candidates are ranked side by side only up to this size, and one after another above it; so are its two full
   encodes, when a thread is spare.
@@ -66,6 +69,31 @@ No more stream jobs run at once than there are threads. The stream map takes eve
 starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no stream job is left
 to start: lending adds no term. (`src/par.rs` `map`, `src/pdf/rewrite.rs`; the test
 `jobs_in_flight_never_exceed_threads` counts the jobs at once.)
+
+The stream jobs running at once decode at most BUDGET between them. A job weighs what its last general filter
+decodes to, as the plan counted it, and what its earlier filters hold (two of their outputs at a time, each at
+most what its input can decode to, `filters::most`, and `max_stream`); a stream kept as it is weighs nothing.
+The jobs are cut, in the order they start, into runs whose weights fit in BUDGET, one alone when it is heavier,
+and one run starts when the one before is done: the runs follow from the counts alone, so no thread waits for
+room and the output is the same. The plan's counts run the same way, weighed by what their earlier filters hold
+(a lone filter is counted without holding its output). (`src/par.rs` `map_within`; the tests
+`pieces_in_flight_weigh_at_most_the_budget` and `jobs_in_flight_decode_at_most_the_budget`.)
+
+Under an address-space limit (`ulimit -v`, RLIMIT_AS) on Linux, `optimize` runs only as many threads as fit in
+it: the most T, up to the count asked for or the default's, with
+
+    (T - 1) x HEAP + T x THREAD + 3 x max(BUDGET, max_stream) + 2 x the file <= the limit - what is mapped
+
+at least 1. HEAP is the 64 MiB of address space glibc maps for each helper thread's heap on a 64-bit machine
+(0 with other allocators), whatever is used of it; THREAD is the rule `rewrite_thread_memory`, 64 MiB, for E,
+2 x RANK_TOGETHER and a stack; three copies of the jobs' bytes, and the output and its check. What is mapped is
+VmSize when the threads start, after the file is read. The limit and VmSize come from /proc/self/limits and
+/proc/self/status, read with the standard library; without them, or without a limit, the count stays as asked.
+With the defaults and a small file that is 2 threads under 512 MB, 6 under 1 GB and 8 from about 1.2 GB. Only
+the speed changes, never the output; `Optimized::fewer_threads` says how many ran, and the CLI says it in a
+line on stderr. It counts three copies: a run of images whose predictor is chosen again can hold up to six, and
+memory beyond the count can still run out (the row on out of memory above says where that is an error).
+(`src/par.rs` `with_room`; the test `the_threads_that_fit_an_address_space_limit`.)
 
 The self-check runs on the same threads once the stream jobs are done, and their data and the
 rankings are gone by then. On the pool each decoded copy is at most 16 MiB (`CHECK_ON_POOL`); a stream that
