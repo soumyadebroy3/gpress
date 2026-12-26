@@ -56,11 +56,31 @@ With T threads (at most 64), the normal-PDF writer needs about this for one file
   candidates are ranked side by side only up to this size, and one after another above it; so are its two full
   encodes, when a thread is spare.
 
-It is an estimate: memory the allocator keeps after a free, and jobs whose peaks fall at the same time, come
-on top. The case that holds the most per job of those measured, a file of eight RGB images of 8.3 MB of
-samples each (44.9 MB) at effort 40, took 193 MiB with 1 thread, 335 to 352 MiB with 2, 566 to 569 with 4
-and 953 with 8: up to about 10% over the formula with 2 threads, under it with 4 and 8. On the 120-file
-sample it holds by a wide margin.
+It is an estimate: memory the allocator keeps after a free, and jobs whose peaks fall at the same time, come on top.
+On Linux with glibc the command line holds glibc's mmap threshold at 640 KiB and its trim threshold at 1 MiB
+(`pin_mmap_threshold` in `src/bin/gpress.rs`) unless the host set either (`MALLOC_MMAP_THRESHOLD_` or
+`MALLOC_TRIM_THRESHOLD_`, or `glibc.malloc.mmap_threshold` or `glibc.malloc.trim_threshold` in `GLIBC_TUNABLES`), so
+a larger buffer freed goes back to the system at once instead of staying in a thread's heap: over the 907 corpus
+files at effort 40 with 4 threads (two runs of each file beside two with no pin, both builds with the same features,
+the lower peak of each) the highest peak went from 210.5 to 165.5 MiB (GeoTopo.pdf), and the sum of the peaks from
+8,445 to 8,349 MiB (-1.1%): the cut is in the files that hold the most. The CPU of those two passes was 2.8% and
+1.9% lower, the wall time 0.5% lower in each, and the system time 1.0 and 1.1 s higher. 640 KiB is above the match
+finder's table of 512 KiB, which the Deflate encoder takes again for each segment: a threshold of 512 KiB maps that
+table afresh each time and faults its pages in (issue6605.pdf at effort 20 and one thread, the median of ten runs
+with builds of the same features: 13,288 page faults at 512 KiB, 436 with no pin, 416 with the pin's values). With
+the threshold set, glibc gives back the free memory at a heap's end once it is over 128 KiB, the same table again,
+unless the trim threshold is raised: at 1 MiB it stays for the next segment. glibc's starting mmap threshold, 128
+KiB, is not used because it maps and unmaps each buffer of 128 to 512 KiB taken again and again (packing
+`bench/security.py`'s unlinked_saves.pdf took two to three times the CPU of no pin on an idle machine; with the pin,
+a median of 1.5 s of CPU against 1.9 s in six runs). At one thread the pin costs no CPU the machine measured can
+resolve: summing each file's fastest run over the corpus, +0.1% at effort 0 (five runs) and -0.9% at effort 20
+(three), the system time up by at most 0.23 and 0.68 s for each pass. A host that prefers glibc's own behaviour sets
+either variable itself, which turns the pin off; a program using the library gets the pin's effect with
+`MALLOC_MMAP_THRESHOLD_=655360 MALLOC_TRIM_THRESHOLD_=1048576`. Measured in October, before
+the pin: the case that holds the most per job of those measured, a file of eight RGB images of 8.3 MB of samples
+each (44.9 MB) at effort 40, took 193 MiB with 1 thread, 335 to 352 MiB with 2, 566 to 569 with 4 and 953 with 8: up
+to about 10% over the formula with 2 threads, under it with 4 and 8. On the 120-file sample it holds by a wide
+margin.
 
 No more stream jobs run at once than there are threads. The stream map takes every free thread when it
 starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no stream job is left

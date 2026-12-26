@@ -1392,11 +1392,11 @@ def licence_ok(expr, allowed):
 
 def unsafe_blocks(src):
     """Every place in our own code that opens an unsafe context (`unsafe {`, `unsafe fn`, `unsafe impl`,
-    `unsafe trait`), with the file, line and whether a reason sits next to it: a `//` comment on the line
-    or one of the three lines above, or for an `unsafe fn` a `#[target_feature(...)]` attribute, which is
-    exactly the condition the caller must meet."""
+    `unsafe trait`, `unsafe extern`), with the file, line and whether a reason sits next to it: a `//`
+    comment on the line or one of the three lines above, or for an `unsafe fn` a `#[target_feature(...)]`
+    attribute, which is exactly the condition the caller must meet."""
     found = []
-    opener = re.compile(r'\bunsafe\s+(\{|fn\b|impl\b|trait\b)')
+    opener = re.compile(r'\bunsafe\s+(\{|fn\b|impl\b|trait\b|extern\b)')
     for root, _, names in sorted(os.walk(src)):
         for name in sorted(names):
             if not name.endswith('.rs'):

@@ -1,7 +1,8 @@
 //! The command-line tool's Flate flags: `--fast N`, the engine's level and the effort, the strong encoder's
 //! tuning flags and the thread count, each checked against the library's own output for the same settings;
 //! `--target-size`; and the earlier saves it drops. What it refuses: flags it doesn't know, numbers
-//! out of range, inputs over the limit; and how it writes its output, to a file and to standard output.
+//! out of range, inputs over the limit; how it writes its output, to a file and to standard output; and, on Linux
+//! with glibc, that its large buffers go back to the system.
 
 use gpress::flate::{self, zlib, Options};
 use std::path::{Path, PathBuf};
@@ -85,7 +86,12 @@ fn the_flate_flags_mean_what_the_library_means() {
 
 /// A one-page PDF with two content streams of the same text, unfiltered (a classic cross-reference table).
 fn small_pdf() -> Vec<u8> {
-    let text = input(20_000);
+    text_pdf(20_000)
+}
+
+/// `small_pdf` with `len` bytes of text in each stream.
+fn text_pdf(len: usize) -> Vec<u8> {
+    let text = input(len);
     page_pdf(&[stream("", &text), stream("", &text)])
 }
 
@@ -460,6 +466,77 @@ fn standard_output_takes_the_file_alone() {
     assert!(std::fs::read(dir.join("out.pdf")).unwrap() == small);
     // The file itself, though, has to arrive.
     assert_eq!(run("/dev/stdout").stdout(full()).output().unwrap().status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On Linux with glibc the tool holds the allocator's mmap threshold at 640 KiB and its trim threshold at 1 MiB
+/// (`pin_mmap_threshold`). A buffer of more freed goes back to the system, so the heap the allocator keeps
+/// (`[heap]`), which holds the smaller blocks, stays under 2 MiB while 4 MB of text is encoded; and the match
+/// finder's table of 512 KiB, which each encode at effort 20 takes again, stays in that heap for the next instead
+/// of being mapped and its pages faulted in afresh. A threshold the host set (`MALLOC_MMAP_THRESHOLD_` or
+/// `MALLOC_TRIM_THRESHOLD_`, or either in `GLIBC_TUNABLES`) is kept: at an mmap threshold of 32 MiB, glibc's highest,
+/// the large buffers come from that heap too, which then holds several times as much when the work is done (as it
+/// does with the threshold left to move); a trim threshold alone leaves the mmap threshold at glibc's 128 KiB, which
+/// maps each table afresh.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn large_buffers_go_back_to_the_system() {
+    use std::io::Read;
+    let (dir, _) = folder("heap");
+    let text = text_pdf(2_000_000);
+    // 64 streams of 20 KB, each encoded on its own.
+    let lines = input(64 * 20_000);
+    let many = page_pdf(&lines.chunks(20_000).map(|c| stream("", c)).collect::<Vec<_>>());
+    std::fs::write(dir.join("text.pdf"), &text).unwrap();
+    std::fs::write(dir.join("many.pdf"), &many).unwrap();
+    // The heap the tool keeps at the end of the work, and the page faults it took.
+    let run = |name: &str, pdf: &[u8], effort: u8, host: Option<(&str, &str)>| {
+        // Standard output is a pipe not read yet, and the file is more than a pipe holds: once its first byte is there
+        // the work is done and the tool waits in its last write, so its memory map can be read. (A pipe holds 16
+        // pages: on a kernel with pages over 4 KiB the file can fit, the tool be gone first and the test fail on a
+        // heap of 0.)
+        let mut tool = Command::new(env!("CARGO_BIN_EXE_gpress"));
+        for v in ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_", "GLIBC_TUNABLES"] {
+            tool.env_remove(v);
+        }
+        tool.current_dir(&dir);
+        if let Some((var, value)) = host {
+            tool.env(var, value);
+        }
+        let mut child = tool
+            .args(["optimize", name, "/dev/stdout", "--effort", &effort.to_string(), "--threads", "1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let mut file = vec![0; 1];
+        out.read_exact(&mut file).unwrap();
+        let maps = std::fs::read_to_string(format!("/proc/{}/maps", child.id())).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        out.read_to_end(&mut file).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(file == gpress::optimize(pdf, &gpress::Options::new().effort(effort)).unwrap().data);
+        let size = |l: &str| {
+            let (a, b) = l.split(' ').next().unwrap().split_once('-').unwrap();
+            usize::from_str_radix(b, 16).unwrap() - usize::from_str_radix(a, 16).unwrap()
+        };
+        // The minor faults, the tenth field: the seventh after the name's closing parenthesis.
+        let faults: u64 = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(7).unwrap().parse().unwrap();
+        (maps.lines().filter(|l| l.ends_with("[heap]")).map(size).sum::<usize>(), faults)
+    };
+    let (pinned, _) = run("text.pdf", &text, 0, None);
+    // No heap at all would mean the tool was gone before its map was read.
+    assert!(pinned > 0 && pinned < 2 << 20, "{pinned} bytes of heap");
+    for host in [("MALLOC_MMAP_THRESHOLD_", "33554432"), ("GLIBC_TUNABLES", "glibc.malloc.mmap_threshold=33554432")] {
+        let (kept, _) = run("text.pdf", &text, 0, Some(host));
+        assert!(kept > 8 << 20, "{kept} bytes of heap with the host's {host:?}");
+    }
+    let (_, few) = run("many.pdf", &many, 20, None);
+    for host in [("MALLOC_TRIM_THRESHOLD_", "131072"), ("GLIBC_TUNABLES", "glibc.malloc.trim_threshold=131072")] {
+        let (_, faults) = run("many.pdf", &many, 20, Some(host));
+        assert!(faults > 3 * few, "{faults} page faults with the host's {host:?}, {few} without");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
