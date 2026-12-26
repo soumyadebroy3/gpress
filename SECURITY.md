@@ -135,8 +135,8 @@ decode to 23.7 to 33 MiB each, and at 128 MiB most runs hold four of them, as ma
 the budget; with the same settings and no budget, the 150 streams of zeros took about the same at 4 threads (200
 MiB, two runs) and more at 8 (367 to 380); with glibc's own settings, as a program using the library runs, they take
 more with the budget than without at 4 threads (314 to 347 MiB against 265 to 270, three runs each) and about the
-same at 8 (490 to 546 against 494 to 502); with the budget at 64 MiB they run one or two at a time (the 16 of more
-than 32 MiB alone) and take 131 to 135 MiB at 4 and 8 threads with the settings above. Under an address-space limit
+same at 8 (490 to 546 against 494 to 502); with the budget at 64 MiB they run one or two at a time (the 16 largest
+alone) and take 131 to 135 MiB at 4 and 8 threads with the settings above. Under an address-space limit
 of 512 MB with 8 threads asked and glibc's own settings, each file of images or contents and each of the three of
 the corpus ran on 1 thread and was written; without the budget and the fitting each aborted.
 
