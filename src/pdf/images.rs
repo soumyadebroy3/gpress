@@ -1,6 +1,7 @@
 //! Image rows and PNG predictors: undoing them and choosing better ones. A predictor only changes how the
 //! samples are stored; the decoded image is the same.
 
+use super::filters::{room, FilterError};
 use super::object::{Dict, Lookup, Obj};
 use super::rules::{RewriteRules, Rule};
 
@@ -216,16 +217,33 @@ pub fn png_filter(px: &[u8], row: usize, bpp: usize, how: Choice) -> Vec<u8> {
 
 /// What `png_filter` gives for the rows of `bands` only (ranges of whole rows, in order): row `a` of a band
 /// reads row `a - 1` as the row above, as it does in the whole image. Exact, since a filtered row depends on
-/// that row and the one above only (`MinSum` and `MinBits` too choose for each row alone).
-pub fn filter_rows(px: &[u8], row: usize, bpp: usize, how: Choice, bands: &[(usize, usize)]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bands.iter().map(|&(a, b)| (b - a) * (row + 1)).sum());
+/// that row and the one above only (`MinSum` and `MinBits` too choose for each row alone). Its output is taken
+/// with `filters::room`: a stream's job filters its image here, where no room is `NoMemory`, not an abort.
+pub fn filter_rows(
+    px: &[u8],
+    row: usize,
+    bpp: usize,
+    how: Choice,
+    bands: &[(usize, usize)],
+) -> Result<Vec<u8>, FilterError> {
+    let mut out = room(bands.iter().map(|&(a, b)| (b - a) * (row + 1)).sum())?;
+    let mut cand = vec![0u8; row];
+    // `row_type`'s scratch, for a type chosen for each row only (a table of records is one row of its whole size).
+    let mut other = if matches!(how, Choice::Fixed(_)) { Vec::new() } else { vec![0u8; row] };
     for &(a, b) in bands {
-        // From the row above the band, whose own filtered row is left out.
-        let from = a.saturating_sub(1);
-        let f = png_filter(&px[from * row..b * row], row, bpp, how);
-        out.extend_from_slice(&f[(a - from) * (row + 1)..]);
+        for r in a..b {
+            let t = match how {
+                Choice::Fixed(t) => {
+                    residuals(px, row, bpp, r, t, &mut cand);
+                    t
+                }
+                per_row => row_type(px, row, bpp, r, per_row, &mut cand, &mut other),
+            };
+            out.push(t);
+            out.extend_from_slice(&cand);
+        }
     }
-    out
+    Ok(out)
 }
 
 /// The predictor to store the samples with on the fast path, chosen without encoding: None (as they are),
@@ -531,7 +549,7 @@ mod tests {
                     for bands in &cases {
                         let want: Vec<u8> =
                             bands.iter().flat_map(|&(a, b)| &whole[a * (row + 1)..b * (row + 1)]).copied().collect();
-                        assert_eq!(filter_rows(&px, row, bpp, how, bands), want, "{how:?}, bpp {bpp}, {bands:?}");
+                        assert_eq!(filter_rows(&px, row, bpp, how, bands), Ok(want), "{how:?}, bpp {bpp}, {bands:?}");
                     }
                 }
             }

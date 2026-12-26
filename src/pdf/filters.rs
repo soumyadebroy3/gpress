@@ -128,12 +128,41 @@ pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<u
         (b"ASCII85Decode", None) => ascii85_decode(data, limit),
         (b"RunLengthDecode", None) => run_length_decode(data, limit),
         (b"LZWDecode" | b"ASCIIHexDecode" | b"ASCII85Decode" | b"RunLengthDecode", Some(n)) => {
-            let mut out = Vec::new();
-            out.try_reserve_exact(n.min(limit)).map_err(|_| FilterError::NoMemory)?;
+            let mut out = room(n.min(limit))?;
             walk(st, data, limit, Some(&mut out))?;
             Ok(out)
         }
         _ => Err(FilterError::Unsupported),
+    }
+}
+
+/// Room for `n` bytes (an empty buffer of that capacity), asked for without an abort: `NoMemory` when memory has
+/// none (in WebAssembly, a `memory.grow` that fails). A stream's job takes here the copies it makes of its decoded
+/// bytes after their decode (SECURITY.md lists them): a predictor undone (`unpredict_in`), the predictor candidates
+/// and the winner (`images::filter_rows`), and its other copies of them.
+pub fn room(n: usize) -> Result<Vec<u8>, FilterError> {
+    #[cfg(test)]
+    let n = no_room_fault(n);
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| FilterError::NoMemory)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `room`'s calls on this thread so far, and the one of them (counted from 1) that has no room.
+    pub(crate) static ROOMS: std::cell::Cell<(usize, Option<usize>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+/// `n`, or more than any memory holds at the call `ROOMS` names.
+#[cfg(test)]
+fn no_room_fault(n: usize) -> usize {
+    let (calls, fail) = ROOMS.get();
+    ROOMS.set((calls + 1, fail));
+    if fail == Some(calls + 1) {
+        usize::MAX
+    } else {
+        n
     }
 }
 
@@ -205,9 +234,20 @@ pub fn predictor(st: &Stage) -> Option<(i64, i64, i64, i64)> {
 
 /// Undoes a PNG (10-15) or TIFF (2, 8-bit samples) predictor.
 pub fn unpredict(st: &Stage, data: &[u8]) -> Result<Vec<u8>, FilterError> {
+    unpredict_in(st, data, |n| Ok(Vec::with_capacity(n)))
+}
+
+/// `unpredict` with its output from `room` (`filters::room` in a stream's job), asked for once the parameters are good.
+pub fn unpredict_in(
+    st: &Stage,
+    data: &[u8],
+    room: impl FnOnce(usize) -> Result<Vec<u8>, FilterError>,
+) -> Result<Vec<u8>, FilterError> {
     let (pred, colors, bpc, cols) = predictor(st).ok_or(FilterError::Bad("predictor parameters"))?;
     if pred == 1 {
-        return Ok(data.to_vec());
+        let mut out = room(data.len())?;
+        out.extend_from_slice(data);
+        return Ok(out);
     }
     if !(1..=32).contains(&colors) || ![1, 2, 4, 8, 16].contains(&bpc) || !(1..=1 << 24).contains(&cols) {
         return Err(FilterError::Bad("predictor parameters"));
@@ -221,7 +261,8 @@ pub fn unpredict(st: &Stage, data: &[u8]) -> Result<Vec<u8>, FilterError> {
         if bpc != 8 {
             return Err(FilterError::Unsupported);
         }
-        let mut out = data.to_vec();
+        let mut out = room(data.len())?;
+        out.extend_from_slice(data);
         for r in out.chunks_mut(row) {
             for i in bpp..r.len() {
                 r[i] = r[i].wrapping_add(r[i - bpp]);
@@ -232,7 +273,7 @@ pub fn unpredict(st: &Stage, data: &[u8]) -> Result<Vec<u8>, FilterError> {
     if !(10..=15).contains(&pred) {
         return Err(FilterError::Bad("unknown predictor"));
     }
-    let mut out = Vec::with_capacity(data.len());
+    let mut out = room(data.len())?;
     let first = vec![0u8; row];
     for chunk in data.chunks(row + 1) {
         if chunk.len() < 2 {

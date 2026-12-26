@@ -501,8 +501,10 @@ pub enum Error {
     /// (`optimize` skips a step whose feature is left out, and leaves an encrypted file untouched without
     /// `encryption`.)
     NeedsFeature(Feature),
-    /// Optimize: memory had no room for the decoded bytes of one of the file's streams. There is no output, never
-    /// one that depends on the memory there was. A lower `max_stream` or fewer threads need less.
+    /// Optimize: memory had no room for the decoded bytes of one of the file's streams, or for a copy its job makes
+    /// of them (an image's samples, a predictor candidate; SECURITY.md lists them).
+    /// There is no output, never one that depends on the memory there was. A lower `max_stream` or fewer threads
+    /// need less.
     OutOfMemory,
 }
 
@@ -532,7 +534,7 @@ impl std::fmt::Display for Error {
                 write!(f, "the archive's parts claim {declared} decoded bytes, more than the limit of {limit}")
             }
             Error::NeedsFeature(feature) => f.write_str(&feature.missing()),
-            Error::OutOfMemory => f.write_str("out of memory: no room for the decoded bytes of a stream of this file"),
+            Error::OutOfMemory => f.write_str("out of memory: no room for the decoded bytes of a stream of this file or a copy of them"),
         }
     }
 }
