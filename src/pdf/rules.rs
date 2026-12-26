@@ -106,7 +106,8 @@ rules! {
     // when the ranking puts it at most this percentage above the winner (101: always, as before).
     stored_rank_margin = 10, 0, 101;
     // From `full_from` on, the bytes of an image the candidates are ranked on, taken as bands like the samples
-    // below it (0: the whole image, as before). The winner is still encoded in full.
+    // below it (0: the whole image, as before; the whole image too when the bands would hold every row). The
+    // winner is still encoded in full.
     full_rank_sample = 4 << 20, 0, ANY;
     // Candidate inputs up to this size are ranked side by side, bigger ones one after another; an image up to it
     // gets its two full encodes side by side when a thread is spare. Speed and memory only; it bounds the memory

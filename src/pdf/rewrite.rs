@@ -1188,7 +1188,7 @@ fn predictor_budget(effort: u8, rules: &RewriteRules) -> usize {
 /// Rows for ranking the predictor candidates of an image: bands of whole rows spread over the image (see
 /// `sample_bands`), at most a budget of bytes that grows with the effort, and from effort 100 (the rule
 /// `full_from`) that of `full_rank_sample`. None: rank on the whole image (an image within the budget, or
-/// `full_rank_sample` 0).
+/// `full_rank_sample` 0, or from `full_from` on bands that would hold every row, which spares copies of it).
 pub(super) fn predictor_sample(
     nrows: usize,
     row: usize,
@@ -1199,7 +1199,9 @@ pub(super) fn predictor_sample(
         // The rule `full_rank_sample`; 0: the whole image.
         return match rules.size(R::full_rank_sample) {
             0 => None,
-            budget => sample_bands(nrows, row, budget, rules),
+            budget => {
+                sample_bands(nrows, row, budget, rules).filter(|r| r.iter().map(|&(a, b)| b - a).sum::<usize>() < nrows)
+            }
         };
     }
     sample_bands(nrows, row, predictor_budget(effort, rules), rules)
@@ -2658,6 +2660,9 @@ mod effort_tests {
         assert!(rules.set("full_rank_sample", 0));
         assert_eq!(predictor_sample(4000, 4000, 100, &rules), None);
         let rules = RewriteRules::default();
+        // From `full_from` on, bands that would hold every row (8 rows of over 512 KiB) are the whole image.
+        assert_eq!(predictor_sample(8, 600_000, 100, &rules), None);
+        assert_eq!(predictor_sample(9, 600_000, 100, &rules).map(|r| r.len()), Some(8));
         for (nrows, row, effort) in
             [(3000usize, 1000usize, 0u8), (5000, 4000, 50), (7, 200_000, 10), (1_000_000, 3, 99)]
         {
