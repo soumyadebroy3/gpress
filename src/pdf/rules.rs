@@ -1,11 +1,12 @@
 //! The values the lossless rewrite decides by, as rules a caller can set.
 //!
 //! A rule is one value with a name, a default (the value that was fixed in the code before), a lowest and a highest
-//! value. Three came later, with the cheaper ranking (`full_rank_level`, `sampled_rank_level`,
-//! `stored_rank_margin`); 0, 0 and 101 turn that off. Any value in a rule's range is safe: a rule only moves which
-//! candidates are tried or kept, how much work a stream gets, or how the output is laid out. Whatever the rules
-//! say, the output is read back and compared with the input before it is returned, and it is returned only when it
-//! is smaller than the input.
+//! value. Four came later, with the cheaper ranking (`full_rank_level`, `sampled_rank_level`,
+//! `stored_rank_margin`, `full_rank_sample`); 0, 0, 101 and 0 turn that off. So did `full_decoded_factor`, of
+//! which 0 is no limit, as before. Any value in a rule's range is safe: a rule only moves which candidates are
+//! tried or kept, how much work a stream gets, or how the output is laid out. Whatever the rules say, the output is
+//! read back and compared with the input before it is returned, and it is returned only when it is smaller than
+//! the input.
 //!
 //! What stays fixed: the facts of the formats, the bounds on hostile input, the rules kept for other PDF
 //! readers (the gate), and the scale of the effort itself (0 to 100, in bands of 20, the fast encoder below
@@ -94,9 +95,9 @@ rules! {
     // The fast encoder's level the candidates are ranked with on the fast path (0: the strong encoder's quick
     // settings).
     predictor_rank_level = 7, 0, TOP;
-    // From `full_from` on, where the candidates are ranked on the whole image: the fast encoder's level they are
-    // ranked with (0: the strong encoder's quick settings, as before). On the fast path `predictor_rank_level`
-    // decides, also where `full_from` is lowered into it.
+    // From `full_from` on, where the candidates are ranked on the whole image (up to `full_rank_sample`): the
+    // fast encoder's level they are ranked with (0: the strong encoder's quick settings, as before). On the fast
+    // path `predictor_rank_level` decides, also where `full_from` is lowered into it.
     full_rank_level = 10, 0, TOP;
     // The same below `full_from`, where the candidates are ranked on a sample of rows, for the streams the strong
     // encoder gets: every one from effort 20 on, and on the bridge those that take the most room (0: the strong
@@ -105,10 +106,29 @@ rules! {
     // From `full_from` on, an image's data as it is stored gets its full encode beside the ranking's winner only
     // when the ranking puts it at most this percentage above the winner (101: always, as before).
     stored_rank_margin = 10, 0, 101;
+    // From `full_from` on, the bytes of an image the candidates are ranked on, taken as bands like the samples
+    // below it (0: the whole image, as before; the whole image too when the bands would hold every row). The
+    // winner is still encoded in full.
+    full_rank_sample = 4 << 20, 0, ANY;
     // Candidate inputs up to this size are ranked side by side, bigger ones one after another; an image up to it
     // gets its two full encodes side by side when a thread is spare. Speed and memory only; it bounds the memory
     // of each thread (SECURITY.md), so its highest value is its default.
     rank_together = 8 << 20, 0, 8 << 20;
+    // A stream that is not an image, from `full_from` on: its bytes are tried as records of these widths, each
+    // byte stored as its difference from the byte one record back (PNG Sub over the whole data as one row), and
+    // the best one by the ranking encoder is encoded in full when it beats the plain data there. Bits: 1 width 1,
+    // 2 width 2, 4 width 3, 8 width 4 (0: never, as before). `min_predictor_image` and `max_predictor_image` hold
+    // for it too.
+    table_predictor_widths = 15, 0, 15;
+    // A width is tried only when the order-0 cost of its differences is this percentage or more under that of the
+    // plain bytes (the two ranking encodes are not spent on data that is no table).
+    table_predictor_min_gain = 10, 0, 100;
+    // The fast encoder's level that the width and the plain bytes are then ranked with (an image is ranked at
+    // `full_rank_level`'s 10 there too: at 4, made data was ranked the wrong way round).
+    table_rank_level = 10, 1, TOP;
+    // A width is tried only when its row holds at most this many records (its /Columns): pypdf reads at most
+    // 250,000 and gpress itself 16,777,216.
+    table_max_columns = 250_000, 1, 1 << 24;
 
     // The layout of the output. Small objects are packed into object streams (1) or written one by one (0).
     object_streams = 1, 0, 1;
@@ -121,9 +141,13 @@ rules! {
     // longer one), 1 in hexadecimal.
     string_form = 0, 0, 1;
 
-    // The effort. From this effort on there are no budgets: every stream gets the effort's full settings and
-    // predictors are ranked on the whole image (101: never).
+    // The effort. From this effort on there are no budgets but the next rule's: every stream within it gets the
+    // effort's full settings and predictors are ranked on the whole image, up to `full_rank_sample` (101: never).
     full_from = 100, 0, 101;
+    // There, the streams may decode to this many bytes per byte of the file in all; the ones past it are kept as
+    // they are. One Flate stage gives at most 1032 times its input, so only filters behind filters reach it.
+    // 0: no limit, as before.
+    full_decoded_factor = 4096, 0, ANY;
     // On the fast path, from this effort on predictors are chosen by encoding the candidates, below it from
     // an estimate.
     trial_predictors_from = 10, 0, 20;

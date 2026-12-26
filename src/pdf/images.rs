@@ -301,7 +301,7 @@ fn candidate_bits(px: &[u8], row: usize, bpp: usize, bands: &[(usize, usize)], p
 
 /// Order-0 entropy of byte counts, in 1/65536 bits, with integer arithmetic only (so the choice is the same on
 /// every machine): the sum of c * (log2 n - log2 c) with a piecewise-linear log2.
-fn entropy_bits(counts: &[u32; 256]) -> u64 {
+pub(crate) fn entropy_bits(counts: &[u32; 256]) -> u64 {
     fn log2(x: u64) -> u64 {
         let k = 63 - x.leading_zeros() as u64;
         (k << 16) + (((x - (1 << k)) << 16) >> k)

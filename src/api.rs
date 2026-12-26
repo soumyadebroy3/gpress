@@ -497,6 +497,9 @@ pub enum Error {
     /// (`optimize` skips a step whose feature is left out, and leaves an encrypted file untouched without
     /// `encryption`.)
     NeedsFeature(Feature),
+    /// Optimize: memory had no room for the decoded bytes of one of the file's streams. There is no output, never
+    /// one that depends on the memory there was. A lower `max_stream` or fewer threads need less.
+    OutOfMemory,
 }
 
 impl std::fmt::Display for Error {
@@ -525,6 +528,7 @@ impl std::fmt::Display for Error {
                 write!(f, "the archive's parts claim {declared} decoded bytes, more than the limit of {limit}")
             }
             Error::NeedsFeature(feature) => f.write_str(&feature.missing()),
+            Error::OutOfMemory => f.write_str("out of memory: no room for the decoded bytes of a stream of this file"),
         }
     }
 }
@@ -545,6 +549,7 @@ impl Error {
             Error::NeedsExistingLibrary => 8,
             Error::DecodedTooLarge { .. } => 9,
             Error::NeedsFeature(_) => 10,
+            Error::OutOfMemory => 11,
         }
     }
 }
@@ -649,6 +654,7 @@ fn optimize_until(input: &[u8], opt: &Options, engine: rewrite::Options) -> Resu
             rewrite::Outcome::Smaller(report) => Outcome::Smaller(report),
             rewrite::Outcome::Untouched(why) => Outcome::Untouched(why),
             rewrite::Outcome::TimedOut => return Err(Error::TimeBudget(opt.time_budget.unwrap_or_default())),
+            rewrite::Outcome::NoMemory => return Err(Error::OutOfMemory),
         };
         Ok(Optimized { data: r.data, outcome })
     })
@@ -815,9 +821,10 @@ mod tests {
             Error::NeedsExistingLibrary,
             Error::DecodedTooLarge { declared: 2, limit: 1 },
             Error::NeedsFeature(Feature::Archive),
+            Error::OutOfMemory,
         ];
         let codes: Vec<i32> = errors.iter().map(Error::code).collect();
-        assert_eq!(codes, (1..=10).collect::<Vec<i32>>());
+        assert_eq!(codes, (1..=11).collect::<Vec<i32>>());
         for e in &errors {
             let m = e.to_string();
             assert!(!m.is_empty() && !m.contains("src/") && !m.contains(".rs:"), "{m}");

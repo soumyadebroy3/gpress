@@ -46,7 +46,8 @@
 //! Exit status: 0 done; a library error exits with its code (1 input too large, 2 not an archive or damaged,
 //! 3 archive version, 4 internal error (a caught panic: a bug), 5 invalid options, 6 time budget, 7 declared
 //! length over the limit or memory, 8 needs the existing library, 9 decoded bytes over the limit, 10 needs a
-//! feature this build leaves out, such as pack and unpack without `archive`); 2 for a usage or file error.
+//! feature this build leaves out, such as pack and unpack without `archive`, 11 out of memory for a stream's
+//! decoded bytes); 2 for a usage or file error.
 #![deny(unsafe_code)]
 
 use gpress::{flate, par};
@@ -64,7 +65,7 @@ fn die(msg: &str) -> ! {
 
 /// A library error: its message and its stable code as the exit status (1 too large, 2 damaged, 3 version,
 /// 4 internal, 5 options, 6 time budget, 7 declared length (limit or memory), 8 needs the existing library,
-/// 9 decoded bytes, 10 needs a feature). 4 is a caught panic, a bug, and the security suite counts it as one
+/// 9 decoded bytes, 10 needs a feature, 11 out of memory). 4 is a caught panic, a bug, and the security suite counts it as one
 /// rather than as a refusal.
 fn fail(e: &gpress::Error) -> ! {
     eprintln!("gpress: {e}");
@@ -173,9 +174,9 @@ const TUNING: [&str; 8] = ["--iter", "--exact", "--chain", "--nice", "--nosplit"
 /// glibc's malloc with its mmap threshold held at 512 KiB. Left alone, glibc raises the threshold to the size of each
 /// large block freed (up to 32 MiB on a 64-bit system), and from then on the encoders' buffers of that size come out
 /// of the heaps instead of mappings of their own: a freed one goes back to the system only when it is at a heap's
-/// end, so several threads leave the peak about a fifth higher on large files. Setting the value, to anything, is
+/// end, so several threads leave the peak about a sixth higher on large files. Setting the value, to anything, is
 /// what stops glibc moving it. glibc's starting value, 128 KiB, maps and unmaps each buffer of 128 to 512 KiB taken
-/// again and again (2.4 times the CPU packing a file of many saves). A host that sets the threshold itself
+/// again and again (two to three times the CPU packing a file of many saves). A host that sets the threshold itself
 /// (`MALLOC_MMAP_THRESHOLD_`, or `glibc.malloc.mmap_threshold` in `GLIBC_TUNABLES`) keeps its value. The library
 /// never does this: the allocator is its caller's.
 /// The program's only unsafe code, allowed here alone (`#![deny(unsafe_code)]`). Called first in `main` only:

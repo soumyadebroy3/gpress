@@ -123,6 +123,7 @@ fn every_effort_gives_a_checked_smaller_file() {
             }
             Outcome::Untouched(why) => panic!("effort {effort}: untouched ({why})"),
             Outcome::TimedOut => panic!("effort {effort}: timed out"),
+            Outcome::NoMemory => panic!("effort {effort}: out of memory"),
         }
         sizes.push(r.data.len());
     }

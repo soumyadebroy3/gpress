@@ -16,9 +16,6 @@ const ELSEWHERE: &str = "keeps earlier revisions: a row that doesn't point at it
 const LACKS: &str = "keeps earlier revisions: a trailer key that only an earlier save has";
 const NOT_CATALOG: &str = "keeps earlier revisions: a /Root that isn't a catalog";
 
-/// What a save's trailer reaches: each object's generation and value, by number.
-type Reached = BTreeMap<u32, (u16, Obj)>;
-
 /// An earlier save that was dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dropped {
@@ -141,10 +138,11 @@ fn read(
     if let Some(Err(why)) = &doc.crypt {
         return Err(format!("encrypted: revision {k} of {of}: {why}"));
     }
-    let objs = load_reachable(&doc).map_err(|e| format!("keeps earlier revisions: revision {k} of {of}: {e}"))?;
+    let (objs, followed) =
+        load_reachable(&doc, true).map_err(|e| format!("keeps earlier revisions: revision {k} of {of}: {e}"))?;
     // The saves are told apart already: this one is checked as a file of one save.
     doc.has_revisions = false;
-    gate(&doc, &objs, true)?;
+    gate(&doc, &objs, &followed.targets, true)?;
     // A /Root that names some other dictionary: PDFium opens no such file, and pypdf shows an earlier save's
     // catalog, which a file of the newest save alone no longer has.
     let root = match doc.trailer.get(b"Root") {

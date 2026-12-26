@@ -71,6 +71,7 @@ fn normal_pdf_keeps_the_encryption_and_applies_every_step() {
             Outcome::Smaller(s) => s,
             Outcome::Untouched(why) => panic!("untouched: {why}"),
             Outcome::TimedOut => panic!("timed out"),
+            Outcome::NoMemory => panic!("out of memory"),
         };
         assert_eq!(stats.encryption, if aes { "R4/AESV2" } else { "R3/RC4" });
         // The font program is encrypted bytes, which Flate can't shrink; the rest loses at least a quarter.

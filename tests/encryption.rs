@@ -155,6 +155,7 @@ fn every_standard_mode_is_rewritten_with_the_same_encryption() {
             }
             Outcome::Untouched(why) => panic!("{name}: untouched: {why}"),
             Outcome::TimedOut => panic!("{name}: timed out"),
+            Outcome::NoMemory => panic!("{name}: out of memory"),
         }
         let a = xref::open(&input).unwrap();
         let b = xref::open(&r.data).unwrap();
@@ -250,6 +251,7 @@ fn files_that_need_a_password_or_that_readers_disagree_on_are_left_untouched() {
             Outcome::Untouched(w) => assert!(w.contains(why), "{what}: {w}"),
             Outcome::Smaller(_) => panic!("{what}: rewritten"),
             Outcome::TimedOut => panic!("{what}: timed out"),
+            Outcome::NoMemory => panic!("{what}: out of memory"),
         }
         assert_eq!(r.data, input, "{what}");
         // The gpress archive restores them exactly too.
@@ -377,4 +379,44 @@ fn saves_that_differ_in_their_encryption_are_written_as_the_newest() {
     }
     // The earlier save is dropped: the output has the newest save's encryption alone.
     newest_alone(&input, "r4_aes_128");
+}
+
+/// rc4_40_plain_title with object 8, << /Predictor 1 >>, the content stream's /DecodeParms, and named by the
+/// encryption dictionary too when `own`; the cross-reference table written again.
+fn parms_by_reference(own: bool) -> Vec<u8> {
+    let d = file("rc4_40_plain_title");
+    let mut body = d[..find(&d, b"xref\n").unwrap()].to_vec();
+    let at = |body: &[u8], s: &str| find(body, s.as_bytes()).unwrap_or_else(|| panic!("{s}"));
+    let i = at(&body, "<<  /Length");
+    body.splice(i..i + 3, *b"<< /DecodeParms 8 0 R ");
+    if own {
+        let i = at(&body, "<< /Filter /Standard");
+        body.splice(i + 3..i + 3, *b"/X 8 0 R ");
+    }
+    body.extend_from_slice(b"8 0 obj\n<< /Predictor 1 >>\nendobj\n");
+    let x = body.len();
+    body.extend_from_slice(b"xref\n0 9\n0000000000 65535 f \n");
+    for n in 1..=8 {
+        let off = at(&body, &format!("\n{n} 0 obj\n")) + 1;
+        body.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    let trailer = &d[find(&d, b"trailer\n").unwrap()..find(&d, b"startxref").unwrap()];
+    body.extend_from_slice(&replaced(trailer.to_vec(), "/Size 8", "/Size 9"));
+    body.extend_from_slice(format!("startxref\n{x}\n%%EOF\n").as_bytes());
+    body
+}
+
+#[test]
+fn a_filter_parameters_object_that_the_encryption_dictionary_names_too_leaves_the_file_untouched() {
+    // The writer copies object 8 into the content stream's /DecodeParms: it is the document's, and the encryption
+    // dictionary's too, which is written as it is.
+    let r = optimize(&parms_by_reference(false), &opts());
+    assert!(matches!(r.outcome, Outcome::Smaller(_)), "{:?}", r.outcome);
+    let input = parms_by_reference(true);
+    let r = optimize(&input, &opts());
+    match &r.outcome {
+        Outcome::Untouched(w) => assert!(w.contains("also part of the document"), "{w}"),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(r.data, input);
 }
