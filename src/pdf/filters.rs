@@ -95,7 +95,7 @@ pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, Fi
 
 /// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): the output then takes
 /// its buffer once, at that size (for Flate see `inflate_to`). The result is the same, or `NoMemory` when there is
-/// no room for that buffer: it is the largest a stream's work takes, so no room for it is an error, not an abort.
+/// no room for that buffer: it is as large as any a stream's work takes, so no room for it is an error, not an abort.
 pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<usize>) -> Result<Vec<u8>, FilterError> {
     use crate::flate::InflateError;
     match (st.name.as_slice(), expected) {
@@ -535,7 +535,8 @@ mod tests {
 
     #[test]
     fn no_room_for_a_counted_buffer_is_an_error() {
-        // A count no memory can hold: each general filter says so, and an uncounted decode is not affected.
+        // A count no memory can hold: each general filter says so, and an uncounted decode is not affected. A
+        // count past the limit takes no more than the limit.
         let text = b"0 0 m 100 100 l S ".repeat(50);
         let z = crate::flate::deflate_zlib(&text, &crate::flate::Options::quick());
         let rl: Vec<u8> = text.chunks(100).flat_map(|c| [&[c.len() as u8 - 1][..], c].concat()).collect();
@@ -552,6 +553,7 @@ mod tests {
             let whole = decode_stage(&st, data, usize::MAX).unwrap();
             assert_eq!(decode_stage_to(&st, data, usize::MAX, Some(usize::MAX)), Err(FilterError::NoMemory));
             assert_eq!(decode_stage_to(&st, data, usize::MAX, Some(whole.len())).unwrap(), whole);
+            assert_eq!(decode_stage_to(&st, data, whole.len(), Some(usize::MAX)).unwrap(), whole);
         }
     }
 
@@ -606,6 +608,12 @@ mod tests {
         let enc = [0x80u8, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
         let dec = lzw_decode(&enc, true, 1000).unwrap();
         assert_eq!(dec, vec![45, 45, 45, 45, 45, 65, 45, 45, 45, 66]);
+        // Its ten bytes are within a limit of 10 and too large for 9, written or counted.
+        let st = Stage { name: b"LZWDecode".to_vec(), parms: None };
+        assert_eq!(decode_stage(&st, &enc, 10), Ok(dec));
+        assert_eq!(decoded_size(&st, &enc, 10), Ok(10));
+        assert_eq!(decode_stage(&st, &enc, 9), Err(FilterError::TooLarge));
+        assert_eq!(decoded_size(&st, &enc, 9), Err(FilterError::TooLarge));
     }
 
     #[test]

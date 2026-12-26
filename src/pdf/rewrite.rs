@@ -910,14 +910,22 @@ fn second_pass(flate: usize, retabled: usize, original: usize, rules: &RewriteRu
 
 /// An encrypted XMP metadata stream (no tool reads it from the file without decrypting it): our Flate when
 /// that is smaller. Only general filters without parameters are undone; anything else stays as it is.
-fn reencode_xmp(s: &Stream, opt: &Options) -> Option<Reencoded> {
+fn reencode_xmp(s: &Stream, opt: &Options, decoded: Option<usize>, short: &AtomicBool) -> Option<Reencoded> {
     let stages = chain(&s.dict)?;
     if s.dict.has(b"F") || stages.iter().any(|st| !is_general(&st.name) || st.parms.is_some()) {
         return None;
     }
+    // The last stage into one buffer of the size the plan counted, as in `reencode_sized`.
     let mut data = s.data.clone();
-    for st in &stages {
-        data = decode_stage(st, &data, opt.max_stream).ok()?;
+    for (i, st) in stages.iter().enumerate() {
+        let expected = decoded.filter(|_| i + 1 == stages.len());
+        data = match filters::decode_stage_to(st, &data, opt.max_stream, expected) {
+            Ok(d) => d,
+            Err(e) => {
+                short.fetch_or(e == filters::FilterError::NoMemory, Relaxed);
+                return None;
+            }
+        };
     }
     let z = flate::deflate_zlib(&data, &opt.flate);
     if z.len() as u64 + opt.rewrite_rules.at(R::min_stream_saving) > s.data.len() as u64 {
@@ -1650,13 +1658,13 @@ fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<R
     let mut content = None;
     let r = job.settings.as_ref().and_then(|o| {
         let o = Options { palette: o.palette && job.palette, ..o.clone() };
+        #[cfg(test)]
+        let decoded = check_tests::no_room_fault(n, job.decoded);
+        #[cfg(not(test))]
+        let decoded = job.decoded;
         if job.xmp {
-            reencode_xmp(s, &o)
+            reencode_xmp(s, &o, decoded, short)
         } else {
-            #[cfg(test)]
-            let decoded = check_tests::no_room_fault(n, job.decoded);
-            #[cfg(not(test))]
-            let decoded = job.decoded;
             reencode_sized(s, &o, &resolve, &mut content, decoded, short)
         }
     });
@@ -3956,6 +3964,19 @@ pub(super) mod check_tests {
             assert!(matches!(r.outcome, Outcome::NoMemory) && r.data.is_empty(), "stream {n}: {:?}", r.outcome);
         }
         assert!(matches!(optimize(&pdf, &opt).outcome, Outcome::Smaller(_)));
+    }
+
+    #[test]
+    fn an_encrypted_xmp_stream_without_room_for_its_count_marks_the_rewrite_short() {
+        // Its last stage decodes into one buffer of the size the plan counted, as any other stream's does.
+        let xmp = vec![b' '; 50_000];
+        let mut d = Dict::default();
+        d.set(b"Type", Obj::Name(b"Metadata".to_vec()));
+        d.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
+        let s = Stream { dict: d, data: stored(&xmp) };
+        let (opt, short) = (Options { max_stream: usize::MAX, ..Options::effort(0) }, AtomicBool::new(false));
+        assert!(reencode_xmp(&s, &opt, Some(xmp.len()), &short).is_some() && !short.load(Relaxed));
+        assert!(reencode_xmp(&s, &opt, Some(usize::MAX), &short).is_none() && short.load(Relaxed));
     }
 
     /// The rewrite of `pdf` at effort 0 with `fault` planted, and the streams its self-check took on their

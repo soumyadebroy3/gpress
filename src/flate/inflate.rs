@@ -224,8 +224,8 @@ pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
 
 /// `inflate` with room for `expected` bytes of output (never more than `limit`) taken at the start: a caller that
 /// has counted the output (`inflate_pieces`) gets a buffer of that size, which never grows. A count off the mark
-/// costs room or growth, never another result. Room that can't be had is `NoMemory`, not an abort: it is the
-/// largest buffer a stream's work takes.
+/// costs room or growth, never another result. Room that can't be had is `NoMemory`, not an abort: it is as
+/// large a buffer as any a stream's work takes.
 pub fn inflate_to(input: &[u8], limit: usize, expected: usize) -> Result<Inflated, InflateError> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(expected.min(limit).saturating_add(SLACK)).map_err(|_| InflateError::NoMemory)?;

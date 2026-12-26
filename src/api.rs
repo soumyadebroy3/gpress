@@ -497,8 +497,8 @@ pub enum Error {
     /// (`optimize` skips a step whose feature is left out, and leaves an encrypted file untouched without
     /// `encryption`.)
     NeedsFeature(Feature),
-    /// Optimize: memory had no room for the decoded bytes of one of the file's streams, the largest buffer the
-    /// work on a stream takes. There is no output, never one that depends on the memory there was. A lower
+    /// Optimize: memory had no room for the decoded bytes of one of the file's streams, as large a buffer as
+    /// any the work on a stream takes. There is no output, never one that depends on the memory there was. A lower
     /// `max_stream` or fewer threads need less.
     OutOfMemory,
 }
