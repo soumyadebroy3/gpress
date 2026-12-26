@@ -129,6 +129,16 @@ rules! {
     // A width is tried only when its row holds at most this many records (its /Columns): pypdf reads at most
     // 250,000 and gpress itself 16,777,216.
     table_max_columns = 250_000, 1, 1 << 24;
+    // The decoded bytes the stream jobs running at once hold between them, and so do the plan's counts: a job
+    // weighs what its last general filter decodes to and what its earlier filters hold. Past it they start in runs
+    // that fit, one alone when it is heavier; 0: one at a time, but those that weigh nothing (a stream kept as it is,
+    // the count of a lone filter) together. Speed and memory only; it bounds the memory of the threads (SECURITY.md),
+    // and a host with memory to spare can raise that bound with it. Under an address-space limit three copies of it
+    // are counted, so a host under a tight limit can lower it to fit more threads.
+    jobs_decoded_budget = 128 << 20, 0, ANY;
+    // Under an address-space limit (`ulimit -v`, Linux), the bytes each thread is counted for when the threads are
+    // fitted to it, on top of the jobs' budget; fewer threads run than asked when they don't fit. Speed only.
+    thread_memory = 64 << 20, 0, ANY;
 
     // The layout of the output. Small objects are packed into object streams (1) or written one by one (0).
     object_streams = 1, 0, 1;

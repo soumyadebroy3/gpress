@@ -66,7 +66,7 @@ fn content(s: &Stream) -> Vec<u8> {
 
 fn smaller(pdf: &[u8], opt: &Options) -> Vec<u8> {
     match optimize(pdf, opt).unwrap() {
-        Optimized { data, outcome: Outcome::Smaller(_) } => data,
+        Optimized { data, outcome: Outcome::Smaller(_), .. } => data,
         Optimized { outcome: Outcome::Untouched(why), .. } => panic!("untouched: {why}"),
     }
 }
@@ -331,7 +331,7 @@ fn a_stream_kept_as_it_is_gets_its_references_back() {
     let pdf = pdf_naming(3, &objs);
     let input = xref::open(&pdf).unwrap();
     for effort in [0, 40] {
-        let Optimized { data: out, outcome: Outcome::Smaller(r) } =
+        let Optimized { data: out, outcome: Outcome::Smaller(r), .. } =
             optimize(&pdf, &Options::new().effort(effort).threads(1)).unwrap()
         else {
             panic!("untouched")
