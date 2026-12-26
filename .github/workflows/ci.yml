@@ -191,9 +191,10 @@ jobs:
         with:
           toolchain: nightly
       - run: cargo install cargo-fuzz --locked
-      # cargo fuzz has no --locked: this stops when fuzz/Cargo.lock no longer fits its manifest, where the build
-      # below would quietly pick other versions. LIBZ_SYS_STATIC: the C zlib that inflate_diff holds our decoder
-      # against is the one libz-sys carries (fuzz/Cargo.toml), whatever else says how to find a zlib.
+      # cargo fuzz has no --locked: this stops when fuzz/Cargo.lock no longer fits its manifest (or the library's,
+      # which it builds), where the build below would quietly pick other versions. LIBZ_SYS_STATIC: the C zlib
+      # that inflate_diff holds our decoder against is the one libz-sys carries (fuzz/Cargo.toml), whatever else
+      # says how to find a zlib.
       - env:
           FUZZ_TARGET: ${{ matrix.target }}
           LIBZ_SYS_STATIC: 1

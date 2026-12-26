@@ -1,11 +1,11 @@
 #![no_main]
 // Our Flate decoder against C zlib (through flate2; Cargo.toml says which zlib) on the same bytes, twice: the
-// input as a zlib stream, and what follows its two header bytes as Deflate data alone. The second comparison is
-// the one most inputs reach: a zlib stream whose checksum is wrong, as in nearly everything the fuzzer makes of
-// a good one, is refused by both sides whatever each made of the data. Up to 1 MiB of decoded data the two must
-// agree on accept or refuse, on the decoded bytes and on how many input bytes the stream took; a longer stream
-// ours must refuse. Our piecewise decoder, which sizes a zlib stream without holding it, must give the whole
-// one's answer: the same length or the same error.
+// input as a zlib stream, and what follows its two header bytes as Deflate data alone. Nearly every comparison of
+// decoded bytes is the second one's: a zlib stream whose checksum is wrong, as in nearly everything the fuzzer
+// makes of a good one, is refused by both sides whatever each made of the data. Up to 1 MiB of decoded data the
+// two must agree on accept or refuse, on the decoded bytes and on how many input bytes the stream took; a longer
+// stream ours must refuse. Our piecewise decoder, which sizes a stream without holding it, must give the whole
+// one's answer on both: the same length (and, for Deflate data alone, the same input taken) or the same error.
 use flate2::{Decompress, FlushDecompress, Status};
 use gpress::flate::{inflate, zlib};
 use libfuzzer_sys::fuzz_target;
@@ -19,6 +19,8 @@ fuzz_target!(|data: &[u8]| {
     beside_zlib(data, true, ours.map(|u| (data.len() - u.trailing, u.data)).map_err(|e| format!("{e:?}")));
     if let Some(deflate) = data.get(2..) {
         let ours = inflate(deflate, LIMIT);
+        let whole = ours.as_ref().map(|i| Some((i.data.len(), i.consumed))).map_err(Clone::clone);
+        assert_eq!(inflate::inflate_pieces(deflate, LIMIT, |_| true), whole, "our two decoders differ");
         beside_zlib(deflate, false, ours.map(|i| (i.consumed, i.data)).map_err(|e| format!("{e:?}")));
     }
 });
