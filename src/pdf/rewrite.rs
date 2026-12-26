@@ -38,7 +38,8 @@ pub struct Options {
     /// 1 to 19 bridge to the strong encoder: images get closer parses and from 10 (`on_bridge`) the streams
     /// that take the most room get the strong encoder's quick settings within a budget that doubles every
     /// point, except a Flate stream that effort 0's settings can't shrink, which is kept as it is. From
-    /// 20 on the strong encoder: at 100 every stream gets `flate` and the full predictor search; below, the
+    /// 20 on the strong encoder: at 100 every stream gets `flate` and the full predictor search while their
+    /// decoded bytes fit in 4,096 per byte of the file (the rule `rewrite_full_decoded_factor`); below, the
     /// streams that take the most room come first and get `flate`, or a cheaper step of 20, while the work
     /// stays within a budget proportional to the file's size, the others get the quick settings, and image
     /// predictors are chosen from a sample of rows (see `effort_plan`). Below 100 the decoded bytes have a
@@ -1383,8 +1384,9 @@ fn work_per_byte(effort: u8, rules: &RewriteRules) -> f64 {
 }
 
 /// The settings for each distinct stream (see `Options::effort`), or None to keep it exactly as it is. At
-/// effort 100, `opt` for every stream whose general filters decode within `max_stream`, None for the others
-/// (`reencode` would keep them). Below, the streams that take the most room in the file come first:
+/// effort 100, `opt` for every stream whose general filters decode within `max_stream` and whose decoded bytes
+/// fit in what is left of the rule `full_decoded_factor` times the file's length, None for the others
+/// (`reencode` would keep the first). Below, the streams that take the most room in the file come first:
 /// each gets the quick settings while its decoded bytes fit in what is left of `quick_budget` (and is kept
 /// otherwise), then the strongest settings up to the effort (`opt` itself, or a lower step of 20) whose
 /// extra work fits in what is left of `work_budget`. Sizes decide, never time. With the settings, what the last
@@ -1411,7 +1413,21 @@ fn effort_plan(
     };
     let rules = &*opt.rewrite_rules;
     if opt.effort as u64 >= rules.at(R::full_from) {
-        return counted().into_iter().map(|(n, decodes)| (decodes.then(|| opt.clone()), decodes.then_some(n))).unzip();
+        // What they decode to in all follows the file's length (the rule `full_decoded_factor`): a stream of
+        // filters behind filters can decode to a million times its bytes, and each such byte is encoded. In
+        // u64, so that a 32-bit machine makes the same plan.
+        let mut left = match rules.at(R::full_decoded_factor) {
+            0 => u64::MAX,
+            factor => (input_len as u64).saturating_mul(factor),
+        };
+        return counted()
+            .into_iter()
+            .map(|(n, decodes)| {
+                let fits = decodes && n as u64 <= left;
+                left -= if fits { n as u64 } else { 0 };
+                (fits.then(|| opt.clone()), fits.then_some(n))
+            })
+            .unzip();
     }
     // The rule `budget_order`: the streams that take the most room first, or as they are numbered.
     let mut order: Vec<usize> = (0..unique.len()).collect();
@@ -1658,7 +1674,7 @@ fn run_job(job: &Job, opt: &Options, dbg: bool) -> (Option<Reencoded>, Option<Pr
         let how = job
             .settings
             .as_ref()
-            .map_or("kept: over the quick budget, or not decodable".to_string(), |o| format!("effort {}", o.effort));
+            .map_or("kept: over a budget, or not decodable".to_string(), |o| format!("effort {}", o.effort));
         eprintln!(
             "stream {n}: {} -> {new} bytes, {how}, {:?}{}",
             s.data.len(),
@@ -2731,6 +2747,40 @@ mod effort_tests {
     }
 
     #[test]
+    fn from_full_from_the_streams_decode_to_the_rule_s_factor_of_the_file_at_most() {
+        // Three streams of 300,000 bytes in a file of 200: 4,096 bytes a byte of the file (819,200) take the
+        // first two in the order they are numbered, 1,500 the first alone (exactly), 0 every one.
+        let x: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8 ^ (i / 1000) as u8).collect();
+        let s = flate_stream(&x, &[]);
+        let streams: Vec<(u32, &Stream)> = vec![(1, &s), (2, &s), (3, &s)];
+        let plan = |factor: u64| {
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("full_decoded_factor", factor));
+            let opt = Options { rewrite_rules: Arc::new(rules), ..Options::effort(100) };
+            let (settings, sizes) = effort_plan(&streams, &[0, 1, 2], &opt, 200, None);
+            assert!(settings.iter().zip(&sizes).all(|(o, n)| o.is_some() == n.is_some()));
+            sizes
+        };
+        let n = Some(x.len());
+        assert_eq!(plan(RewriteRules::default().at(R::full_decoded_factor)), [n, n, None]);
+        assert_eq!(plan(1500), [n, None, None]);
+        assert_eq!(plan(1499), [None, None, None]);
+        assert_eq!(plan(0), [n, n, n]);
+        // A stream that does not fit takes nothing, and a later one that fits is still taken: 100,000, 300,000
+        // and 100,000 bytes in a file of 250 at 1,400 (350,000). The product saturates: 2^30 x 2^40 is no limit.
+        let small = flate_stream(&x[..100_000], &[]);
+        let streams: Vec<(u32, &Stream)> = vec![(1, &small), (2, &s), (3, &small)];
+        let plan = |factor: u64, input_len: usize| {
+            let mut rules = RewriteRules::default();
+            assert!(rules.set("full_decoded_factor", factor));
+            let opt = Options { rewrite_rules: Arc::new(rules), ..Options::effort(100) };
+            effort_plan(&streams, &[0, 1, 2], &opt, input_len, None).1
+        };
+        assert_eq!(plan(1400, 250), [Some(100_000), None, Some(100_000)]);
+        assert_eq!(plan(1 << 40, 1 << 30), [Some(100_000), n, Some(100_000)]);
+    }
+
+    #[test]
     fn a_stream_too_big_for_its_step_gets_a_cheaper_one() {
         // 1 MB decoded. At effort 60 the budget is about 60 times the file: the 60 step needs 2.1 MB of extra
         // work, the 40 step 1.0 MB, the 20 step 0.7 MB.
@@ -2948,7 +2998,7 @@ mod effort_tests {
             let p = plan(e, 20_000);
             assert!(p[0].is_none() && p[1].is_some(), "effort {e}: {p:?}");
         }
-        // 20 KB x 16 x 2^5 = 10.2 MB at effort 50; effort 100 has no budget.
+        // 20 KB x 16 x 2^5 = 10.2 MB at effort 50; effort 100 has no quick budget.
         assert!(plan(50, 20_000).iter().all(|o| o.is_some()));
         assert_eq!(plan(100, 20_000), vec![Some(100), Some(100)]);
         // A bigger file pays for it at effort 0 (16 x 600 KB = 9.6 MB).
@@ -3007,7 +3057,7 @@ mod effort_tests {
         // again in reencode (which would find the same). From 20 on its stored size still counts in the quick
         // budget (4 MiB here) as it did when it was decoded only to fail: at effort 50, 1.5 MB of text after it
         // no longer fits, 0.9 MB does. Below 20 (the fast path) a stream that does not decode takes nothing
-        // from the budget, and at 100 there is none.
+        // from the budget, and at 100 there is no quick budget (and 1,000 x 4,096 bytes for the decoded ones).
         let resolve = |_: u32| None;
         let mut r = 9u64;
         let noise: Vec<u8> = (0..3 << 20)
