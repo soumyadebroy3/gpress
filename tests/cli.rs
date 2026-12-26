@@ -86,19 +86,27 @@ fn the_flate_flags_mean_what_the_library_means() {
 /// A one-page PDF with two content streams of the same text, unfiltered (a classic cross-reference table).
 fn small_pdf() -> Vec<u8> {
     let text = input(20_000);
-    let stream = |d: &[u8]| {
-        let mut b = format!("<< /Length {} >>\nstream\n", d.len()).into_bytes();
-        b.extend_from_slice(d);
-        b.extend_from_slice(b"\nendstream");
-        b
-    };
-    let objs = [
+    page_pdf(&[stream("", &text), stream("", &text)])
+}
+
+/// A stream object: `entries` (each after a space) in its dictionary, besides its length.
+fn stream(entries: &str, d: &[u8]) -> Vec<u8> {
+    let mut b = format!("<<{entries} /Length {} >>\nstream\n", d.len()).into_bytes();
+    b.extend_from_slice(d);
+    b.extend_from_slice(b"\nendstream");
+    b
+}
+
+/// A one-page PDF drawn by `contents`, objects 4 on (a classic cross-reference table).
+fn page_pdf(contents: &[Vec<u8>]) -> Vec<u8> {
+    let refs: Vec<String> = (4..4 + contents.len()).map(|n| format!("{n} 0 R")).collect();
+    let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{}] >>", refs.join(" "));
+    let mut objs = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] >>".to_vec(),
-        stream(&text),
-        stream(&text),
+        page.into_bytes(),
     ];
+    objs.extend_from_slice(contents);
     let mut d = b"%PDF-1.4\n".to_vec();
     let mut offs = Vec::new();
     for (i, body) in objs.iter().enumerate() {
@@ -452,6 +460,30 @@ fn standard_output_takes_the_file_alone() {
     assert!(std::fs::read(dir.join("out.pdf")).unwrap() == small);
     // The file itself, though, has to arrive.
     assert_eq!(run("/dev/stdout").stdout(full()).output().unwrap().status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No memory for the decoded bytes of a stream is an error, exit 11, with nothing written, not an abort: a page
+/// drawn by 60 MiB of zeros (60 KiB behind Flate) under an address-space limit (bash's `ulimit -v`) that holds
+/// everything else the work takes. Without the limit the same file is made smaller.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_memory_for_a_stream_is_an_error() {
+    let (dir, _) = folder("no-memory");
+    let z = flate::deflate_zlib(&vec![0; 60 << 20], &Options::effort(0));
+    std::fs::write(dir.join("big.pdf"), page_pdf(&[stream(" /Filter /FlateDecode", &z)])).unwrap();
+    let run = |limit_kib: &str| {
+        Command::new("bash")
+            .current_dir(&dir)
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
+            .args(["optimize", "big.pdf", "out.pdf", "--threads", "1"])
+            .output()
+            .unwrap()
+    };
+    let r = run("40000");
+    assert_eq!(r.status.code(), Some(11), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("out of memory") && !dir.join("out.pdf").exists());
+    assert!(run("unlimited").status.success() && dir.join("out.pdf").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

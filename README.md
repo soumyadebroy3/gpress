@@ -327,6 +327,7 @@ Errors are a plain `Error` enum with a stable numeric code and a message without
 | 3 | unsupported archive version | 8 | needs the existing library |
 | 4 | internal | 9 | declared decoded total over the limit |
 | 5 | invalid options | 10 | needs a part this build leaves out ([building only what a product needs](docs/reference.md#building-only-what-a-product-needs)) |
+| | | 11 | out of memory for the decoded bytes of a stream (optimize; no output) |
 
 `Optimized.outcome` says what happened: `Smaller` with a `Report` (objects, streams re-encoded and kept, object
 streams, JPEGs given new tables, fax and other 1-bit images written as JBIG2, images written as Indexed, how the

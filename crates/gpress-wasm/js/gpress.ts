@@ -13,8 +13,10 @@
  *   const a = await Gpress.load(module), b = await Gpress.load(module);   // ... and make instances cheaply
  *
  * The module is deterministic (the same bytes as the native library, on any machine) and problems come
- * back as GpressError with a stable numeric code. The module is built with panic = "abort", so a bug in
- * the engine (or a failed memory growth) traps it instead of returning: the wrapper turns the trap into a
+ * back as GpressError with a stable numeric code; no room in memory for the decoded bytes of one of the
+ * file's streams is OUT_OF_MEMORY (11), after which the instance can be used again. The module is built
+ * with panic = "abort", so a bug in the engine (or any other failed memory growth) traps it instead of
+ * returning: the wrapper turns the trap into a
  * GpressError with code INTERNAL (4), and the instance is then dead (every later call throws the same
  * error): load a fresh one. Work happens on the calling thread and there is no clock inside the module
  * (so no time budget); run it in a Web Worker to keep a page responsive and to end it when it has taken
@@ -151,6 +153,7 @@ export class GpressError extends Error {
   static readonly NEEDS_EXISTING_LIBRARY = 8;
   static readonly DECODED_TOO_LARGE = 9;
   static readonly NEEDS_FEATURE = 10;
+  static readonly OUT_OF_MEMORY = 11;
 }
 
 /** A part of the engine a module may leave out, named as its Cargo feature. */

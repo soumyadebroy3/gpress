@@ -9,6 +9,8 @@ pub enum FilterError {
     Unsupported,
     Bad(&'static str),
     TooLarge,
+    /// No memory for the decoded bytes a caller counted (`decode_stage_to`).
+    NoMemory,
 }
 
 /// One stage of a stream's filter chain.
@@ -91,31 +93,34 @@ pub fn decode_stage(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, Fi
     decode_stage_to(st, data, limit, None)
 }
 
-/// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): Flate then takes its
-/// buffer once, at that size (see `inflate_to`). The result is the same.
+/// `decode_stage` for a caller that has counted what the stage decodes to (`decoded_size`): the output then takes
+/// its buffer once, at that size (for Flate see `inflate_to`). The result is the same, or `NoMemory` when there is
+/// no room for that buffer: it is the largest a stream's work takes, so no room for it is an error, not an abort.
 pub fn decode_stage_to(st: &Stage, data: &[u8], limit: usize, expected: Option<usize>) -> Result<Vec<u8>, FilterError> {
-    match st.name.as_slice() {
-        b"FlateDecode" => match zlib::unwrap_to(data, limit, expected) {
+    use crate::flate::InflateError;
+    match (st.name.as_slice(), expected) {
+        (b"FlateDecode", _) => match zlib::unwrap_to(data, limit, expected) {
             Ok(u) => Ok(u.data),
-            Err(zlib::ZlibError::Inflate(crate::flate::InflateError::TooLarge)) => Err(FilterError::TooLarge),
+            Err(zlib::ZlibError::Inflate(InflateError::TooLarge)) => Err(FilterError::TooLarge),
+            Err(zlib::ZlibError::Inflate(InflateError::NoMemory)) => Err(FilterError::NoMemory),
             Err(_) => Err(FilterError::Bad("flate")),
         },
-        b"LZWDecode" => {
-            let early = int_parm(&st.parms, b"EarlyChange", 1).ok_or(FilterError::Bad("EarlyChange"))?;
-            if early != 0 && early != 1 {
-                return Err(FilterError::Bad("EarlyChange"));
-            }
-            lzw_decode(data, early == 1, limit)
+        (b"LZWDecode", None) => lzw_decode(data, early_change(st)?, limit),
+        (b"ASCIIHexDecode", None) => ascii_hex_decode(data, limit),
+        (b"ASCII85Decode", None) => ascii85_decode(data, limit),
+        (b"RunLengthDecode", None) => run_length_decode(data, limit),
+        (b"LZWDecode" | b"ASCIIHexDecode" | b"ASCII85Decode" | b"RunLengthDecode", Some(n)) => {
+            let mut out = Vec::new();
+            out.try_reserve_exact(n.min(limit)).map_err(|_| FilterError::NoMemory)?;
+            walk(st, data, limit, Some(&mut out))?;
+            Ok(out)
         }
-        b"ASCIIHexDecode" => ascii_hex_decode(data, limit),
-        b"ASCII85Decode" => ascii85_decode(data, limit),
-        b"RunLengthDecode" => run_length_decode(data, limit),
         _ => Err(FilterError::Unsupported),
     }
 }
 
-/// The length of what `decode_stage` gives, or the same error, without holding the decoded bytes for Flate
-/// and RunLength (Flate holds at most about 160 KiB of them, see `zlib::unwrapped_len`).
+/// The length of what `decode_stage` gives, or the same error, without holding the decoded bytes (Flate holds
+/// at most about 160 KiB of them, see `zlib::unwrapped_len`).
 pub fn decoded_size(st: &Stage, data: &[u8], limit: usize) -> Result<usize, FilterError> {
     match st.name.as_slice() {
         b"FlateDecode" => match zlib::unwrapped_len(data, limit) {
@@ -123,8 +128,50 @@ pub fn decoded_size(st: &Stage, data: &[u8], limit: usize) -> Result<usize, Filt
             Err(zlib::ZlibError::Inflate(crate::flate::InflateError::TooLarge)) => Err(FilterError::TooLarge),
             Err(_) => Err(FilterError::Bad("flate")),
         },
-        b"RunLengthDecode" => run_length_len(data, limit),
-        _ => decode_stage(st, data, limit).map(|d| d.len()),
+        _ => walk(st, data, limit, None),
+    }
+}
+
+/// A general stage other than Flate, its output put in `out` when there is one and only counted when not: the
+/// output's length, or the error `decode_stage` gives.
+fn walk(st: &Stage, data: &[u8], limit: usize, out: Option<&mut Vec<u8>>) -> Result<usize, FilterError> {
+    let out = Out { n: 0, limit, out };
+    match st.name.as_slice() {
+        b"LZWDecode" => lzw(data, early_change(st)?, out),
+        b"ASCIIHexDecode" => ascii_hex(data, out),
+        b"ASCII85Decode" => ascii85(data, out),
+        b"RunLengthDecode" => run_length(data, out),
+        _ => Err(FilterError::Unsupported),
+    }
+}
+
+/// LZW's /EarlyChange, 0 or 1.
+fn early_change(st: &Stage) -> Result<bool, FilterError> {
+    match int_parm(&st.parms, b"EarlyChange", 1) {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(FilterError::Bad("EarlyChange")),
+    }
+}
+
+/// Where a decoder's output goes: `n` bytes so far, at most `limit`, kept in `out` when there is one.
+struct Out<'a> {
+    n: usize,
+    limit: usize,
+    out: Option<&'a mut Vec<u8>>,
+}
+
+impl Out<'_> {
+    /// Adds `bytes`, or TooLarge when they would pass the limit.
+    fn put(&mut self, bytes: &[u8]) -> Result<(), FilterError> {
+        if bytes.len() > self.limit - self.n {
+            return Err(FilterError::TooLarge);
+        }
+        if let Some(out) = self.out.as_deref_mut() {
+            out.extend_from_slice(bytes);
+        }
+        self.n += bytes.len();
+        Ok(())
     }
 }
 
@@ -186,12 +233,19 @@ pub fn unpredict(st: &Stage, data: &[u8]) -> Result<Vec<u8>, FilterError> {
 }
 
 pub fn lzw_decode(data: &[u8], early: bool, limit: usize) -> Result<Vec<u8>, FilterError> {
-    // The string of a code from 258 on: that of `prefix`, then the byte `last`. Below 256 it is the byte itself.
+    let mut out = Vec::new();
+    lzw(data, early, Out { n: 0, limit, out: Some(&mut out) })?;
+    Ok(out)
+}
+
+fn lzw(data: &[u8], early: bool, mut out: Out) -> Result<usize, FilterError> {
+    // The string of a code from 258 on: that of `prefix`, then the byte `last`, `len` bytes in all. Below 256 it
+    // is the byte itself. A count needs only the lengths.
     let mut prefix = [0u16; 4096];
     let mut last = [0u8; 4096];
+    let mut len = [1u16; 4096];
     let (mut next, mut width) = (258usize, 9u32);
     let mut prev: Option<usize> = None;
-    let mut out = Vec::new();
     let (mut acc, mut nbits, mut pos) = (0u32, 0u32, 0usize);
     loop {
         while nbits < width && pos < data.len() {
@@ -213,33 +267,39 @@ pub fn lzw_decode(data: &[u8], early: bool, limit: usize) -> Result<Vec<u8>, Fil
         if code == 257 {
             break;
         }
-        // The string for `code`, written from its end: the code about to be made is the one before it and that
-        // one's first byte again.
-        let start = out.len();
-        let mut c = match prev {
-            _ if code < next => code,
-            Some(p) if code == next => {
-                out.push(0);
-                p
-            }
+        // The string for `code`: the code about to be made is the one before it and that one's first byte again.
+        let (c, n) = match prev {
+            _ if code < next => (code, len[code] as usize),
+            Some(p) if code == next => (p, len[p] as usize + 1),
             _ => return Err(FilterError::Bad("LZW code out of range")),
         };
-        while c > 255 {
-            out.push(last[c]);
-            c = prefix[c] as usize;
-        }
-        let first = c as u8;
-        out.push(first);
-        if code == next {
-            out[start] = first;
-        }
-        if out.len() > limit {
+        if n > out.limit - out.n {
             return Err(FilterError::TooLarge);
         }
-        out[start..].reverse();
+        out.n += n;
+        // Written from its end.
+        let mut first = 0;
+        if let Some(out) = out.out.as_deref_mut() {
+            let start = out.len();
+            if code == next {
+                out.push(0);
+            }
+            let mut c = c;
+            while c > 255 {
+                out.push(last[c]);
+                c = prefix[c] as usize;
+            }
+            first = c as u8;
+            out.push(first);
+            if code == next {
+                out[start] = first;
+            }
+            out[start..].reverse();
+        }
         if let Some(p) = prev.filter(|_| next < 4096) {
             prefix[next] = p as u16;
             last[next] = first;
+            len[next] = len[p] + 1;
             next += 1;
         }
         prev = Some(code);
@@ -250,12 +310,17 @@ pub fn lzw_decode(data: &[u8], early: bool, limit: usize) -> Result<Vec<u8>, Fil
             _ => 12,
         };
     }
-    Ok(out)
+    Ok(out.n)
 }
 
 /// ASCIIHex, to at most `limit` bytes (TooLarge beyond them, as the other decoders).
 pub fn ascii_hex_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
     let mut out = Vec::with_capacity((data.len() / 2).min(limit));
+    ascii_hex(data, Out { n: 0, limit, out: Some(&mut out) })?;
+    Ok(out)
+}
+
+fn ascii_hex(data: &[u8], mut out: Out) -> Result<usize, FilterError> {
     let mut hi: Option<u8> = None;
     for &c in data {
         if c == b'>' {
@@ -268,36 +333,31 @@ pub fn ascii_hex_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterErro
         match hi {
             None => hi = Some(v),
             Some(h) => {
-                if out.len() == limit {
-                    return Err(FilterError::TooLarge);
-                }
-                out.push(h << 4 | v);
+                out.put(&[h << 4 | v])?;
                 hi = None;
             }
         }
     }
     if let Some(h) = hi {
-        if out.len() == limit {
-            return Err(FilterError::TooLarge);
-        }
-        out.push(h << 4);
+        out.put(&[h << 4])?;
     }
-    Ok(out)
+    Ok(out.n)
 }
 
 /// ASCII85, to at most `limit` bytes (TooLarge beyond them, as the other decoders): each "z" is four zero
 /// bytes, so the output can be four times the input.
 pub fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
     let mut out = Vec::with_capacity((data.len() * 4 / 5).min(limit));
+    ascii85(data, Out { n: 0, limit, out: Some(&mut out) })?;
+    Ok(out)
+}
+
+fn ascii85(data: &[u8], mut out: Out) -> Result<usize, FilterError> {
     // The first `n` bytes of the four a group of five digits stands for.
-    let push = |out: &mut Vec<u8>, group: &[u8; 5], n: usize| {
+    let push = |out: &mut Out, group: &[u8; 5], n: usize| {
         let v = group.iter().fold(0u64, |v, &g| v * 85 + g as u64);
         let v = u32::try_from(v).map_err(|_| FilterError::Bad("ASCII85 group overflow"))?;
-        if out.len() + n > limit {
-            return Err(FilterError::TooLarge);
-        }
-        out.extend_from_slice(&v.to_be_bytes()[..n]);
-        Ok(())
+        out.put(&v.to_be_bytes()[..n])
     };
     let mut group = [0u8; 5];
     let mut n = 0;
@@ -342,12 +402,17 @@ pub fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError>
         group[n..].fill(84);
         push(&mut out, &group, n - 1)?;
     }
-    Ok(out)
+    Ok(out.n)
 }
 
 pub fn run_length_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterError> {
-    // Sized first, so the output is made once at its size, and nothing is made for data that fails.
-    let mut out = Vec::with_capacity(run_length_len(data, limit)?);
+    // Counted first, so the output is made once at its size, and nothing is made for data that fails.
+    let mut out = Vec::with_capacity(run_length(data, Out { n: 0, limit, out: None })?);
+    run_length(data, Out { n: 0, limit, out: Some(&mut out) })?;
+    Ok(out)
+}
+
+fn run_length(data: &[u8], mut out: Out) -> Result<usize, FilterError> {
     let mut i = 0;
     while i < data.len() {
         let l = data[i] as usize;
@@ -360,49 +425,15 @@ pub fn run_length_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, FilterErr
             if end > data.len() {
                 return Err(FilterError::Bad("RunLength literal past the end"));
             }
-            out.extend_from_slice(&data[i..end]);
+            out.put(&data[i..end])?;
             i = end;
         } else {
             let b = *data.get(i).ok_or(FilterError::Bad("RunLength repeat past the end"))?;
             i += 1;
-            out.extend(std::iter::repeat_n(b, 257 - l));
-        }
-        if out.len() > limit {
-            return Err(FilterError::TooLarge);
+            out.put(&[b; 128][..257 - l])?;
         }
     }
-    Ok(out)
-}
-
-/// The length `run_length_decode` gives, or its error, without decoding: the same walk over the runs.
-fn run_length_len(data: &[u8], limit: usize) -> Result<usize, FilterError> {
-    let mut n = 0usize;
-    let mut i = 0;
-    while i < data.len() {
-        let l = data[i] as usize;
-        i += 1;
-        if l == 128 {
-            break;
-        }
-        if l < 128 {
-            let end = i + l + 1;
-            if end > data.len() {
-                return Err(FilterError::Bad("RunLength literal past the end"));
-            }
-            n += l + 1;
-            i = end;
-        } else {
-            if i >= data.len() {
-                return Err(FilterError::Bad("RunLength repeat past the end"));
-            }
-            i += 1;
-            n += 257 - l;
-        }
-        if n > limit {
-            return Err(FilterError::TooLarge);
-        }
-    }
-    Ok(n)
+    Ok(out.n)
 }
 
 #[cfg(test)]
@@ -436,7 +467,6 @@ mod tests {
             let data: Vec<u8> = (0..len).map(|_| next() as u8).collect();
             for limit in [usize::MAX, 300, 50, 0] {
                 let full = run_length_decode(&data, limit).map(|d| d.len());
-                assert_eq!(run_length_len(&data, limit), full);
                 let st = Stage { name: b"RunLengthDecode".to_vec(), parms: None };
                 assert_eq!(decoded_size(&st, &data, limit), full);
             }
@@ -456,6 +486,73 @@ mod tests {
         }
         assert_eq!(decoded_size(&flate, &z, usize::MAX), Ok(text.len()));
         assert_eq!(decoded_size(&flate, &z, text.len() - 1), Err(FilterError::TooLarge));
+    }
+
+    #[test]
+    fn counts_and_counted_buffers_agree_with_the_decoders() {
+        // Random bytes through the four filters other than Flate (they decode a little and then most often fail),
+        // and the LZW example: a count holds nothing and gives the decoder's length or error, and a counted
+        // decode the decoder's bytes or error, for any count.
+        let mut s = 5u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let lzw = [0x80u8, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
+        let early = |e: i64| Some(Dict(vec![(b"EarlyChange".to_vec(), Obj::Int(e))]));
+        for i in 0..4000 {
+            let len = (next() % 60) as usize;
+            let mut data: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+            if i % 4 == 1 {
+                data.iter_mut().for_each(|b| *b = b"0123456789abcdef \n>"[*b as usize % 19]);
+            } else if i % 4 == 2 {
+                data.iter_mut().for_each(|b| *b = b'!' + *b % 86);
+            } else if i == 3 {
+                data = lzw.to_vec();
+            }
+            let names: [(&[u8], Option<Dict>); 5] = [
+                (b"LZWDecode", None),
+                (b"LZWDecode", early(0)),
+                (b"ASCIIHexDecode", None),
+                (b"ASCII85Decode", None),
+                (b"RunLengthDecode", None),
+            ];
+            for (name, parms) in names {
+                let st = Stage { name: name.to_vec(), parms };
+                for limit in [usize::MAX, 40, 10, 3, 0] {
+                    let full = decode_stage(&st, &data, limit);
+                    assert_eq!(decoded_size(&st, &data, limit), full.as_ref().map(|d| d.len()).map_err(Clone::clone));
+                    let n = full.as_ref().map_or(7, |d| d.len());
+                    for expected in [0, n, n + 1] {
+                        assert_eq!(decode_stage_to(&st, &data, limit, Some(expected)), full);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_room_for_a_counted_buffer_is_an_error() {
+        // A count no memory can hold: each general filter says so, and an uncounted decode is not affected.
+        let text = b"0 0 m 100 100 l S ".repeat(50);
+        let z = crate::flate::deflate_zlib(&text, &crate::flate::Options::quick());
+        let rl: Vec<u8> = text.chunks(100).flat_map(|c| [&[c.len() as u8 - 1][..], c].concat()).collect();
+        let hex: Vec<u8> = text.iter().flat_map(|b| format!("{b:02x}").into_bytes()).collect();
+        let cases: [(&[u8], &[u8]); 5] = [
+            (b"FlateDecode", &z),
+            (b"LZWDecode", &[0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01]),
+            (b"ASCIIHexDecode", &hex),
+            (b"ASCII85Decode", b"zz~>"),
+            (b"RunLengthDecode", &rl),
+        ];
+        for (name, data) in cases {
+            let st = Stage { name: name.to_vec(), parms: None };
+            let whole = decode_stage(&st, data, usize::MAX).unwrap();
+            assert_eq!(decode_stage_to(&st, data, usize::MAX, Some(usize::MAX)), Err(FilterError::NoMemory));
+            assert_eq!(decode_stage_to(&st, data, usize::MAX, Some(whole.len())).unwrap(), whole);
+        }
     }
 
     #[test]

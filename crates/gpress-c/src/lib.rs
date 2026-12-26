@@ -367,11 +367,13 @@ pub unsafe extern "C" fn gpress_result_free(res: *mut GpressResult) {
 mod tests {
     use super::*;
 
-    /// The header's code for a part this build leaves out is the library's.
+    /// The header's codes for a part this build leaves out and for no memory are the library's.
     #[test]
     fn the_header_has_the_code_for_a_missing_feature() {
         let code = gpress::Error::NeedsFeature(gpress::Feature::Archive).code();
         assert!(include_str!("../include/gpress.h").contains(&format!("GPRESS_ERR_NEEDS_FEATURE = {code}")));
+        let code = gpress::Error::OutOfMemory.code();
+        assert!(include_str!("../include/gpress.h").contains(&format!("GPRESS_ERR_OUT_OF_MEMORY = {code}")));
     }
 
     /// zlib's own stream of `text`, which the archive rebuilds: only a build with the archive has its encoder,

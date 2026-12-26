@@ -155,6 +155,7 @@ fn every_standard_mode_is_rewritten_with_the_same_encryption() {
             }
             Outcome::Untouched(why) => panic!("{name}: untouched: {why}"),
             Outcome::TimedOut => panic!("{name}: timed out"),
+            Outcome::NoMemory => panic!("{name}: out of memory"),
         }
         let a = xref::open(&input).unwrap();
         let b = xref::open(&r.data).unwrap();
@@ -250,6 +251,7 @@ fn files_that_need_a_password_or_that_readers_disagree_on_are_left_untouched() {
             Outcome::Untouched(w) => assert!(w.contains(why), "{what}: {w}"),
             Outcome::Smaller(_) => panic!("{what}: rewritten"),
             Outcome::TimedOut => panic!("{what}: timed out"),
+            Outcome::NoMemory => panic!("{what}: out of memory"),
         }
         assert_eq!(r.data, input, "{what}");
         // The gpress archive restores them exactly too.
