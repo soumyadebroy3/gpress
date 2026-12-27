@@ -1247,9 +1247,9 @@ fn optimal(seg: &mut Seg, lv: &Level) -> Result<(), TryReserveError> {
     let mut mf = Tree::new(end, lv)?;
     let mut cands: Vec<(u16, u16)> = Vec::new();
     room(&mut cands, cand_cap.min(4 * (end - seg.start)) + max_cands, true)?;
-    // A position adds at most `max_cands` candidates. Below `roof` there is room for them and the block is not
-    // full: one comparison for both, where the block is checked for being full.
-    let mut roof = cand_cap.min(cands.capacity());
+    // A position adds at most `max_cands` candidates. Below `lim` there is room for them and the block is not
+    // full: the block's end is checked against it, and where it is the room that ran short, more is asked for.
+    let mut lim = cand_cap.min(cands.capacity() - max_cands);
     for q in 0..seg.start.min(stop) {
         mf.walk::<false>(buf, q, (end - q).min(MAX_MATCH), nice, lv.depth, &mut cands);
     }
@@ -1270,6 +1270,8 @@ fn optimal(seg: &mut Seg, lv: &Level) -> Result<(), TryReserveError> {
         if p < stop {
             let max = (end - p).min(MAX_MATCH);
             let k0 = cands.len();
+            #[cfg(test)]
+            let cap = cands.capacity();
             let mut best = mf.walk::<true>(buf, p, max, nice, lv.depth, &mut cands);
             // The greedy pass's last distances often come back (rows of an image, columns of a table): a
             // match there longer than the trees found is kept too.
@@ -1288,6 +1290,8 @@ fn optimal(seg: &mut Seg, lv: &Level) -> Result<(), TryReserveError> {
                     }
                 }
             }
+            #[cfg(test)]
+            assert_eq!(cands.capacity(), cap, "a candidate grew the vector");
             counts.push((cands.len() - k0) as u8);
             if p >= next {
                 let d = cands.last().map_or(0, |e| e.1 as usize);
@@ -1323,17 +1327,20 @@ fn optimal(seg: &mut Seg, lv: &Level) -> Result<(), TryReserveError> {
             }
         }
         p += step;
-        let mut full = p - start >= max_opt_block;
-        if cands.len() + max_cands > roof {
-            if cands.len() + max_cands > cand_cap {
-                full = true;
-            } else {
-                room(&mut cands, max_cands, false)?;
-                roof = cand_cap.min(cands.capacity());
-            }
-        }
-        let full = full && p < end;
+        let full = (p - start >= max_opt_block || cands.len() + max_cands > lim) && p < end;
         if split.n_now >= lv.batch || full {
+            // Short of room, not of the block: more room, and the block goes on.
+            let full = full
+                && (p - start >= max_opt_block || cands.len() + max_cands > cand_cap || {
+                    room(&mut cands, max_cands, false)?;
+                    #[cfg(test)]
+                    tests::CANDIDATE_ROOMS.set(tests::CANDIDATE_ROOMS.get() + 1);
+                    lim = cand_cap.min(cands.capacity() - max_cands);
+                    false
+                });
+            if !full && split.n_now < lv.batch {
+                continue;
+            }
             if full {
                 take_into(&mut seen, &mut now);
                 optimal_block(seg, &mut o, start, p, &counts, &cands, &seen, lv, false)?;
@@ -1368,6 +1375,42 @@ fn optimal(seg: &mut Seg, lv: &Level) -> Result<(), TryReserveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The times `optimal` asked for more room for its candidates on this thread.
+        pub(super) static CANDIDATE_ROOMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn candidates_past_their_first_room_ask_for_more_before_a_position_adds_them() {
+        // Two letters at random: each position meets ever longer matches, more of them than the four a position
+        // the first room counts on. (In `optimal` a test build checks that no position's candidates grew the
+        // vector.)
+        let mut s = 9u64;
+        let d: Vec<u8> = (0..30_000)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                b'a' + (s & 1) as u8
+            })
+            .collect();
+        CANDIDATE_ROOMS.set(0);
+        let z = round_trip(&d, LEVELS, None);
+        assert!(CANDIDATE_ROOMS.get() > 0);
+        // Without room at any of its reservations, an error; and with room the same bytes again.
+        use crate::flate::fault::ROOMS;
+        ROOMS.set((0, None));
+        super::deflate(&d, LEVELS, None, Deadline::NONE, &FlateRules::default()).unwrap();
+        let calls = ROOMS.get().0;
+        for k in 1..=calls {
+            ROOMS.set((0, Some(k)));
+            let r = super::deflate(&d, LEVELS, None, Deadline::NONE, &FlateRules::default());
+            assert!(r.is_err(), "reservation {k} of {calls}");
+        }
+        ROOMS.set((0, None));
+        assert_eq!(deflate(&d, LEVELS, None, Deadline::NONE), z);
+    }
     use crate::flate::inflate;
     use std::time::Duration;
 
