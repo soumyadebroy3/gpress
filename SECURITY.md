@@ -93,7 +93,16 @@ margin.
 No more stream jobs run at once than there are threads. When their weights fit in BUDGET, the stream map takes
 every free thread when it starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no
 stream job is left to start; when they don't, a job starts only while fewer than T run, whatever slot a job lends.
-Lending adds no term. (`src/par.rs` `map` and `map_within`, `src/pdf/rewrite.rs`; the tests
+Lending adds no job and no thread computing: a thread waiting in a map inside a job holds that job's J, counted
+with the job. Without an address-space limit a helper waiting in its own map lends its slot too (below), and while
+the pieces of an encode run on other threads, the thread that called it keeps the output written so far and the
+finished plans of the group's segments (`segments_at_once`), or the fast encoder's finished segments: E counts that
+once for each thread, but with helpers lending more encodes than T can wait so at once, and each thread alive has
+its stack and what its heap keeps after a free. Measured at the default effort and 8 threads, the lower peak of two
+runs each, against the same code with no helper lending: pages8 (eight images of 24.9 MiB) 817 MiB against 782,
+the 150 streams of up to 33 MiB of zeros 239 against 229, scan12 389 against 386, and the same within 3 MiB for
+16 RGB images of 60 MiB, 8 gray images of 47 MiB and GeoTopo.pdf. (`src/par.rs` `map` and `map_within`,
+`src/pdf/rewrite.rs`; the tests
 `jobs_in_flight_never_exceed_threads` and `a_slot_lent_inside_a_piece_starts_no_piece_beyond_the_pool` count the
 jobs at once.)
 
@@ -116,16 +125,28 @@ holding its output). (`src/par.rs` `map_within`; the tests `pieces_in_flight_wei
 Under an address-space limit (`ulimit -v`, RLIMIT_AS) on Linux, `optimize` runs only as many threads as fit in
 it: the most T, up to the count asked for or the default's, with
 
-    (T - 1) x HEAP + T x THREAD + 3 x max(BUDGET, max_stream) + 2 x the file <= the limit - what is mapped
+    T x (HEAP + THREAD) + 3 x max(BUDGET, max_stream) + 2 x the file <= the limit - what is mapped
 
 at least 1. HEAP is the 64 MiB of address space glibc maps for each helper thread's heap on a 64-bit machine
-(counted on 64-bit Linux built for glibc, whatever allocator serves malloc; 0 elsewhere), whatever is used of it;
-THREAD is the rule `rewrite_thread_memory`, 64 MiB, for E, 2 x RANK_TOGETHER and a stack; three copies of the
-jobs' bytes, and the output and its check. What is mapped is VmSize when the threads start, after the file is
-read. The limit and VmSize come from /proc/self/limits and /proc/self/status, read with the standard library;
-without them, or without a limit, the count stays as asked. With the defaults and a small file that is 1 thread
-under 512 MB, 4 under 1 GB (10^9 bytes) and 8 from about 1.4 GB; with the budget at 64 MiB, 2, 6 and about 1.2 GB,
-so a host under a tight limit can set it to 64 MiB to fit more threads. Only the speed changes, never the output;
+(counted on 64-bit Linux built for glibc, whatever allocator serves malloc; 0 elsewhere), whatever is used of it,
+for each of T helper threads: the calling thread lends its slot while its helpers finish, so T can be alive, and
+under the limit a helper waiting in its own map (a job's segment encodes, its image's side-by-side work) keeps its
+slot, so no more are, but for a moment: a helper gives its slot back as its work ends, before its thread exits and
+glibc takes its heap back, so a helper started then maps one more, one for each helper in that moment at once (at 8
+threads under a limit of 2e9 bytes, 1 of 21 runs of three files had 9 helpers and 9 heaps, the others at most 8,
+sampled from /proc every 2 ms). glibc 2.39 (`malloc/arena.c`, `arena_get2`, `alloc_new_heap`) gives a new thread a
+free heap if there is one, else maps a new one while there are fewer than 8 per core (for a moment twice its size,
+to align it); when that does not fit under the limit it maps none, and that thread's allocations are each mapped on
+their own, at least a page each. The moment so costs a heap's room where there is room, and slower small allocations
+where there is not. Without a limit such a helper lends its slot too, so more than T threads can be alive, each with
+a heap, though never more than T computing (8 gray images of 47 MiB had up to 10 helpers alive at 8 threads in three
+runs without a limit). In the formula THREAD is the rule `rewrite_thread_memory`, 64 MiB, for E, 2 x RANK_TOGETHER
+and a stack; three copies of the jobs' bytes, and the output and its check. What is mapped is VmSize when the
+threads start, after the file is read. The limit and VmSize come from /proc/self/limits and /proc/self/status, read
+with the standard library; without them, or without a limit, the count stays as asked. With the defaults and a small
+file that is 1 thread under 512 MB, 4 under 1 GB (10^9 bytes), 7 under 1.42 GB and 8 from about 1.5 GB; with the
+budget at 64 MiB, 2, 5 and 8 from about 1.3 GB, so a host under a tight limit can set it to 64 MiB to fit more
+threads. Only the speed changes, never the output;
 `Optimized::fewer_threads` says how many ran, and the CLI says it in a line on stderr. It counts three copies:
 images whose predictor is chosen again can hold up to six, a 1-bit image tried as JBIG2 holds its changing
 elements beside its weight, the buffers of earlier filters can have up to twice their length reserved while they
@@ -133,7 +154,8 @@ grow, and memory beyond the count can still run out (the row on out of memory ab
 A second rewrite in one process (`optimize_to_size`, the lossy step's retry at a lower level, a program calling
 the library again) counts the helper threads' heaps again, although glibc keeps those of the first and gives them
 to the new threads, so it can run on fewer threads than fit: slower, with the same output.
-(`src/par.rs` `with_room`; the test `the_threads_that_fit_an_address_space_limit`.)
+(`src/par.rs` `with_room` and `Pool::fitted`; the tests `the_threads_that_fit_an_address_space_limit` and
+`more_helpers_than_threads_are_alive_only_without_a_limit`.)
 
 Measured at the default effort (40) and budget, with glibc's mmap threshold held at 640 KiB and its trim threshold
 at 1 MiB, one run each, the peak RSS at 1, 4 and 8 threads in MiB: 16 RGB images of 60 MiB 79, 181, 182; 16 1-bit

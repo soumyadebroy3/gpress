@@ -26,6 +26,8 @@ pub struct Pool {
     /// Callers waiting for the slot they lent (see `map`), and slots handed to them.
     lent: Mutex<(usize, usize)>,
     back: Condvar,
+    /// Fitted to an address-space limit: a helper waiting in its own map keeps its slot (see [`Pool::fitted`]).
+    keep: bool,
     /// Helper threads alive now (tests only).
     #[cfg(test)]
     live: AtomicUsize,
@@ -34,6 +36,19 @@ pub struct Pool {
 impl Pool {
     /// A pool for `threads` threads in all (at least 1: the caller, at most [`MAX_THREADS`]).
     pub fn new(threads: usize) -> Arc<Pool> {
+        Pool::build(threads, false)
+    }
+
+    /// A pool for as many of `threads` as fit the address-space limit ([`with_room`]). Under a limit a helper waiting
+    /// in its own map keeps its slot, so no more helper threads are alive than the pool has threads, each with the
+    /// heap `with_room` counts (but for a moment: a helper gives its slot back before its thread exits, and glibc
+    /// takes its heap back at the exit); without one it lends its slot as the calling thread does ([`map`]), so more
+    /// can be alive, though never more computing.
+    pub fn fitted(threads: usize, each: usize, held: usize) -> Arc<Pool> {
+        Pool::build(with_room(threads, each, held), address_space_limit().is_some())
+    }
+
+    fn build(threads: usize, keep: bool) -> Arc<Pool> {
         let threads = threads.clamp(1, MAX_THREADS);
         Arc::new(Pool {
             free: AtomicUsize::new(threads - 1),
@@ -42,6 +57,7 @@ impl Pool {
             waiting: AtomicUsize::new(0),
             lent: Mutex::new((0, 0)),
             back: Condvar::new(),
+            keep,
             #[cfg(test)]
             live: AtomicUsize::new(0),
         })
@@ -124,6 +140,7 @@ impl Pool {
         // Refused: the closure, slot included, is dropped, so the slot goes back.
         let ok = spawn(s, move || {
             let _slot = slot;
+            HELPER.set(true);
             #[cfg(test)]
             let _live = tests::Live::new(&self.live);
             work();
@@ -158,9 +175,11 @@ const THREAD_HEAP: usize =
     if cfg!(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64")) { 64 << 20 } else { 0 };
 
 /// How many of `threads` (1 to [`MAX_THREADS`]) fit the address-space limit (`ulimit -v`; Linux only), each
-/// counted for `each` bytes and a heap ([`THREAD_HEAP`]) but the calling thread, with `held` bytes of the work on
-/// top and what the process maps already. At least 1; `threads` without a limit or where it can't be read. Only
-/// a thread count: never the output.
+/// counted for `each` bytes and a heap ([`THREAD_HEAP`]), with `held` bytes of the work on top and what the process
+/// maps already. A heap for each thread: the calling thread lends its slot while its helpers finish, so as many
+/// helpers as threads can be alive, and no more in a pool fitted to the limit, where a helper keeps its slot
+/// ([`Pool::fitted`]). At least 1; `threads` without a limit or where it can't be read. Only a thread count: never
+/// the output.
 pub fn with_room(threads: usize, each: usize, held: usize) -> usize {
     let threads = threads.clamp(1, MAX_THREADS);
     match free_address_space() {
@@ -171,20 +190,24 @@ pub fn with_room(threads: usize, each: usize, held: usize) -> usize {
 
 /// The most threads, up to `threads`, whose memory fits in `free` bytes (see [`with_room`]); at least 1.
 fn fitting(threads: usize, each: usize, held: usize, free: usize) -> usize {
-    let need =
-        |t: usize| (t - 1).saturating_mul(THREAD_HEAP).saturating_add(t.saturating_mul(each)).saturating_add(held);
+    let need = |t: usize| t.saturating_mul(THREAD_HEAP.saturating_add(each)).saturating_add(held);
     (2..=threads).rev().find(|&t| need(t) <= free).unwrap_or(1)
 }
 
 /// The address space the process may still map: its soft limit less what it maps now. None without a limit, where
 /// /proc can't be read, and off Linux.
 fn free_address_space() -> Option<usize> {
+    let limit = address_space_limit()?;
+    let size = size_in(&std::fs::read_to_string("/proc/self/status").ok()?)?;
+    Some(limit.saturating_sub(size))
+}
+
+/// The process's address-space limit (soft). None without one, where /proc can't be read, and off Linux.
+fn address_space_limit() -> Option<usize> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let limit = limit_in(&std::fs::read_to_string("/proc/self/limits").ok()?)?;
-    let size = size_in(&std::fs::read_to_string("/proc/self/status").ok()?)?;
-    Some(limit.saturating_sub(size))
+    limit_in(&std::fs::read_to_string("/proc/self/limits").ok()?)
 }
 
 /// The soft limit of "Max address space" in /proc/self/limits, in bytes; None when it is unlimited.
@@ -210,6 +233,11 @@ pub fn spawn<'scope, T: Send + 'scope>(
         return None;
     }
     std::thread::Builder::new().spawn_scoped(s, f).ok()
+}
+
+thread_local! {
+    /// Set on a pool's helper threads, which keep their slot in a pool fitted to a limit ([`Pool::fitted`]).
+    static HELPER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Gives a pool slot back when a helper thread ends, even if its work panicked.
@@ -247,12 +275,13 @@ impl Pool {
     }
 }
 
-/// `f(i)` for every `i` in `0..n`, results in index order. Indices are started in the order given by
-/// `order` (all of `0..n`, e.g. the biggest piece first); without a pool, or with nothing free in it, the
-/// calling thread does everything. Every free thread joins at the start; later, a pool slot released by
-/// another part of the job is picked up at the next piece. A caller with nothing left to start lends its
-/// slot to the rest of the job while its helpers finish, and takes a slot back before it goes on, so the
-/// job never runs more threads than its pool has.
+/// `f(i)` for every `i` in `0..n`, results in index order. Indices are started in the order given by `order` (all
+/// of `0..n`, e.g. the biggest piece first); without a pool, or with nothing free in it, the calling thread does
+/// everything. Every free thread joins at the start; later, a pool slot released by another part of the job is
+/// picked up at the next piece. A thread with nothing left to start lends its slot to the rest of the job while its
+/// helpers finish and takes one back before it goes on, so the job never runs more threads than its pool has. In a
+/// pool fitted to an address-space limit only the job's calling thread lends: a helper waiting here keeps its slot,
+/// so no more helper threads are alive than the pool has threads either ([`Pool::fitted`]).
 pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
     debug_assert!(order.is_none_or(|o| o.len() == n));
     let at = |k: usize| order.map_or(k, |o| o[k]);
@@ -315,9 +344,9 @@ pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: i
             }
             run(k);
         }
-        // Nothing left to start. While the helpers finish their pieces, the caller's slot works elsewhere in
-        // the job (the scope waits for them here, and `lend` takes a slot back after it).
-        if done.load(Ordering::Acquire) < n {
+        // Nothing left to start. While the helpers finish their pieces, this thread's slot works elsewhere in the job
+        // (the scope waits for them here, and `lend` takes a slot back after it); a helper's stays under a limit.
+        if done.load(Ordering::Acquire) < n && !(pool.keep && HELPER.get()) {
             lend.1.set(true);
             pool.release();
         }
@@ -364,7 +393,7 @@ pub fn map_within<R: Send>(
         within.help(s);
         // No piece with room is left for this thread: lend its slot while the others finish (and start the rest).
         let g = within.gate.lock().unwrap_or_else(|e| e.into_inner());
-        if g.next < n || g.running > 0 {
+        if (g.next < n || g.running > 0) && !(pool.keep && HELPER.get()) {
             lend.1.set(true);
             pool.release();
         }
@@ -1100,6 +1129,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn more_helpers_than_threads_are_alive_only_without_a_limit() {
+        // The calling thread lends its slot and two helpers each run a map of their own. The first one's other piece
+        // goes to a third helper, and the first, its own piece done, waits for it. Without a limit it lends its
+        // slot, the second one's map starts a fourth helper on it, and four are alive in a pool of three threads. In
+        // a pool fitted to a limit it keeps its slot, so no more helpers are alive than threads (a heap for each).
+        let within = |ms: u128, done: &dyn Fn() -> bool| {
+            let t0 = std::time::Instant::now();
+            while !done() && t0.elapsed().as_millis() < ms {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        for keep in [false, true] {
+            let pool = Pool::build(3, keep);
+            let (lent, third, fourth) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+            let most = AtomicUsize::new(0);
+            let count = || most.fetch_max(pool.live.load(Ordering::SeqCst), Ordering::SeqCst);
+            std::thread::scope(|s| {
+                assert!(pool.helper(s, || {
+                    assert!(until(|| lent.load(Ordering::SeqCst)));
+                    let me = std::thread::current().id();
+                    map(Some(&pool), 2, None, |_| {
+                        if std::thread::current().id() == me {
+                            assert!(until(|| third.load(Ordering::SeqCst)));
+                        } else {
+                            third.store(true, Ordering::SeqCst);
+                            count();
+                            within(200, &|| fourth.load(Ordering::SeqCst));
+                            count();
+                        }
+                    });
+                }));
+                assert!(pool.helper(s, || {
+                    within(200, &|| third.load(Ordering::SeqCst) && pool.free.load(Ordering::SeqCst) > 0);
+                    let me = std::thread::current().id();
+                    map(Some(&pool), 2, None, |_| {
+                        if std::thread::current().id() == me {
+                            within(200, &|| fourth.load(Ordering::SeqCst));
+                        } else {
+                            fourth.store(true, Ordering::SeqCst);
+                            count();
+                        }
+                    });
+                }));
+                pool.release();
+                lent.store(true, Ordering::SeqCst);
+            });
+            pool.take_back();
+            assert_eq!(most.load(Ordering::SeqCst), if keep { 3 } else { 4 }, "keep {keep}");
+            all_back(&pool);
+        }
+    }
+
+    #[test]
     fn the_threads_that_fit_an_address_space_limit() {
         const MIB: usize = 1 << 20;
         // A 512 MB limit (`prlimit --as=512000000`) with 21 MiB mapped, 64 MiB a thread, three copies of a 64 MiB
@@ -1113,8 +1195,8 @@ pub(crate) mod tests {
         assert_eq!(fitting(8, usize::MAX, 0, free), 1);
         assert_eq!(fitting(8, 0, 0, usize::MAX), 8);
         assert_eq!(fitting(8, 64 * MIB, 192 * MIB, 2000 * MIB), 8);
-        // Exactly at the edge.
-        let need = |t: usize| (t - 1) * heap + t * 64 * MIB + 192 * MIB;
+        // Exactly at the edge, with a heap for each of the threads.
+        let need = |t: usize| t * (heap + 64 * MIB) + 192 * MIB;
         assert_eq!(fitting(8, 64 * MIB, 192 * MIB, need(5)), 5);
         assert_eq!(fitting(8, 64 * MIB, 192 * MIB, need(5) - 1), 4);
         assert_eq!(with_room(1, usize::MAX, usize::MAX), 1);

@@ -2148,9 +2148,9 @@ fn rewrite(input: &[u8], opt: &Options, fewer: &Cell<Option<usize>>) -> Result<(
 
     // One pool of threads for everything this file needs. At the default count a small file on the fast path
     // gets the calling thread alone: starting threads would cost it more than they save (rule
-    // `one_thread_below`). Under an address-space limit (Linux), only as many as fit in it (`par::with_room`):
-    // each counted for the rule `thread_memory`, and the work for `JOB_COPIES` copies of the most the jobs decode
-    // at once (`jobs_decoded_budget`, or one job up to `max_stream`) and for the output and its check.
+    // `one_thread_below`). Under an address-space limit (Linux), only as many as fit in it (`par::Pool::fitted`):
+    // each counted for the rule `thread_memory` and a heap, and the work for `JOB_COPIES` copies of the most the
+    // jobs decode at once (`jobs_decoded_budget`, or one job up to `max_stream`) and for the output and its check.
     let asked = match opt.threads {
         0 if opt.effort < FAST_BELOW && input.len() < opt.rewrite_rules.size(R::one_thread_below) => 1,
         0 => par::default_threads(),
@@ -2159,7 +2159,7 @@ fn rewrite(input: &[u8], opt: &Options, fewer: &Cell<Option<usize>>) -> Result<(
     .clamp(1, par::MAX_THREADS);
     let budget = opt.rewrite_rules.size(R::jobs_decoded_budget);
     let work = JOB_COPIES.saturating_mul(budget.max(opt.max_stream)).saturating_add(input.len().saturating_mul(2));
-    let workers = par::Pool::new(par::with_room(asked, opt.rewrite_rules.size(R::thread_memory), work));
+    let workers = par::Pool::fitted(asked, opt.rewrite_rules.size(R::thread_memory), work);
     if workers.threads() < asked {
         fewer.set(Some(workers.threads()));
     }
