@@ -144,8 +144,9 @@ pub fn decode_counted(st: &Stage, data: &[u8], limit: usize) -> Result<Vec<u8>, 
 
 /// Room for `n` bytes (an empty buffer of that capacity), asked for without an abort: `NoMemory` when memory has
 /// none (in WebAssembly, a `memory.grow` that fails). A stream's job takes here the buffers it sizes by its decoded
-/// bytes after their decode (SECURITY.md lists them): a predictor undone (`unpredict_in`), the predictor candidates
-/// and the winner (`images::filter_rows`), the content its checks decode again (`content_with`), and its copies.
+/// bytes after their decode that SECURITY.md's out-of-memory row lists as asked for without an abort, among them a
+/// predictor undone (`unpredict_in`), the predictor candidates and the winner (`images::filter_rows`) and the
+/// content its checks decode again (`content_with`).
 pub fn room(n: usize) -> Result<Vec<u8>, FilterError> {
     #[cfg(test)]
     let n = no_room_fault(n);

@@ -419,8 +419,9 @@ single-threaded and has no clock (so no time budget: run it in a Web Worker to k
 end it when it has taken too long). It is built with `panic = "abort"` (`wasm32-unknown-unknown` aborts on a
 panic anyway), so the panic guard that turns a bug into `Error::Internal` natively catches nothing there: a bug,
 or most other failed memory growth in the engine, traps the module, and the wrapper turns the trap into a
-`GpressError` with code 4 and marks the instance dead (load a fresh one); no room for the work on one of the
-file's streams is code 11 instead, after which the instance can be used again. Sizes are 32-bit inside it: the
+`GpressError` with code 4 and marks the instance dead (load a fresh one); no room for most of the work on one of
+the file's streams is code 11 instead, after which the instance can be used again (SECURITY.md's out-of-memory row
+lists the work that still traps: a JPEG's new tables and JBIG2 among it). Sizes are 32-bit inside it: the
 wrapper refuses inputs of 2 GiB and more. Pages with a Content Security Policy need `'wasm-unsafe-eval'` in its
 `script-src`.
 

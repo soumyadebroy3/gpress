@@ -1805,7 +1805,8 @@ fn effort_plan(
             #[cfg(test)]
             let _running = running.enter_slowly();
             let s = streams[unique[u]].1;
-            if opt.deadline.passed() {
+            // Out of time or of memory (a count before this one had no room): nothing more is decoded.
+            if opt.deadline.passed() || short.load(Relaxed) {
                 return (s.data.len(), false);
             }
             decoded_len(s, opt.max_stream, short)
@@ -1843,15 +1844,15 @@ fn effort_plan(
     // smoothly to 20. A stream whose filters don't decode within `max_stream` is kept as it is (`reencode` would
     // find the same).
     if opt.effort < FAST_BELOW {
-        // Out of time: nothing more is decoded (the whole rewrite is given up after the plan). A stream that
-        // decodes to more than the whole budget is kept whatever comes before it, so its decoding stops there
-        // (a 450 KB image of 243 MB in a 1.1 MB file took 0.2 s to decode as far as `max_stream`, only to be
+        // Out of time or of memory: nothing more is decoded (the whole rewrite is given up after the plan). A
+        // stream that decodes to more than the whole budget is kept whatever comes before it, so its decoding stops
+        // there (a 450 KB image of 243 MB in a 1.1 MB file took 0.2 s to decode as far as `max_stream`, only to be
         // kept).
         let whole = floor as usize;
         let sizes = par::map_within(pool, None, &held, budget, |u| {
             #[cfg(test)]
             let _running = running.enter_slowly();
-            if opt.deadline.passed() {
+            if opt.deadline.passed() || short.load(Relaxed) {
                 return None;
             }
             decoded_size(streams[unique[u]].1, opt.max_stream, whole, short)
@@ -2043,7 +2044,8 @@ fn may_index(streams: &[(u32, &Stream)], same: &[usize], objs: &BTreeMap<u32, (u
 
 /// One stream job: the stream's new encoding (None: it is kept as it is) and the job's check of it (see
 /// `prove`). It is given its `Job` only, so it can't reach the object table, the encryption or another job.
-/// With `dbg` it prints a line. A job with no room for a buffer of its work (SECURITY.md lists them) sets `short`.
+/// With `dbg` it prints a line. A job with no room for one of the buffers SECURITY.md lists as asked for without an
+/// abort (its out-of-memory row) sets `short`.
 fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<Reencoded>, Option<Proof>) {
     // Out of time or of memory: nothing more is encoded (the whole rewrite is given up below).
     if opt.deadline.passed() || short.load(Relaxed) {
@@ -4818,11 +4820,11 @@ pub(super) mod check_tests {
 
     #[test]
     fn no_room_in_a_job_s_encoder_gives_no_output() {
-        // Every reservation our Flate makes in the stream jobs (`flate::room`), failed in turn, ends optimize with no
-        // output (never the stream kept as it is or written another way); one made where an encode aborts instead
-        // (`flate::deflate_zlib`) ends the test. Through each way a job encodes: the estimate's pick and the plain
-        // encode (0), the bridge's quick test (15), the ranking's scores and the winner's encode (40, 100). (The fault
-        // is planted on this thread, so one thread.)
+        // The reservations our Flate makes in the stream jobs (`flate::room`), failed one at a time (the first 60,
+        // every seventh after them and the last), each end optimize with no output (never the stream kept as it is
+        // or written another way); one made where an encode aborts instead (`flate::deflate_zlib`) ends the test.
+        // Efforts 0, 15, 40 and 100 reach the plain encode, the estimate's pick, the ranking's scores and the
+        // winner's encode. (The fault is planted on this thread, so one thread.)
         use crate::flate::fault::ROOMS;
         let (w, h) = (96usize, 64usize);
         let gradient: Vec<u8> = (0..w * h).map(|i| ((i % w) * 3 + (i / w) * 2) as u8).collect();

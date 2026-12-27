@@ -1411,6 +1411,29 @@ mod tests {
         ROOMS.set((0, None));
         assert_eq!(deflate(&d, LEVELS, None, Deadline::NONE), z);
     }
+
+    #[test]
+    fn blocks_end_where_they_ended_before_the_candidates_asked_for_room() {
+        // Inputs whose blocks end at `max_opt_block`, at `cand_cap` or at a batch while the candidates' room runs
+        // short: the length and the Adler-32 of each stream as main 18fcc74 wrote it (`gpress deflate --fast`, less
+        // the zlib frame's 2-byte header and 4-byte trailer).
+        let mut s = 9u64;
+        let ab: Vec<u8> = (0..150_000).map(|_| b'a' + (rng(&mut s) & 1) as u8).collect();
+        let line = b"The quick brown fox jumps over the lazy dog; pack my box with five dozen liquor jugs.\n";
+        let text: Vec<u8> = line.iter().copied().cycle().take(900 << 10).collect();
+        let zeros = vec![0u8; 700 << 10];
+        let cases: [(&[u8], u8, usize, u32); 5] = [
+            (&ab[..30_000], 9, 4521, 4_247_321_702),
+            (&ab, 9, 22_255, 1_611_409_765),
+            (&ab, 12, 21_551, 3_664_797_905),
+            (&zeros, 9, 736, 2_045_469_856),
+            (&text, 9, 3258, 2_028_581_853),
+        ];
+        for (d, level, len, adler) in cases {
+            let z = deflate(d, level, None, Deadline::NONE);
+            assert_eq!((z.len(), crate::flate::zlib::adler32(&z)), (len, adler), "{} bytes at level {level}", d.len());
+        }
+    }
     use crate::flate::inflate;
     use std::time::Duration;
 
