@@ -23,7 +23,8 @@ archive  Both builds over the 120-file sample as archives, engine levels 0 and 1
          thread: each archive is unpacked and compared with its input byte for byte (benchmark.py does that for every
          row).
 hostile  bench/security.py on head: the damaged archives, the hostile PDFs (one thread, then the default
-         thread count) and the suite's check of itself. The hostile PDFs also on base, for the cost of each
+         thread count, then the default settings twice, the second time under each file's memory bound) and the
+         suite's check of itself. The hostile PDFs also on base, for the cost of each
          file on both builds.
 
 Each part writes DIR/<part>.md (the report) and DIR/<part>.json (every row behind it, also printed as one line
@@ -383,12 +384,12 @@ def part_hostile(a):
             if rc != 0:
                 failed.append([mode, side, rc])
     tables = {}
-    for name in ('archives', 'pdfs', 'threads0-pdfs', 'selfcheck'):
+    for name in ('archives', 'pdfs', 'threads0-pdfs', 'default-pdfs', 'default-limit-pdfs', 'selfcheck'):
         rows = read_tsv(os.path.join(runs['head'], name + '.tsv'))
         bad = [r for r in rows if r.get('result') == 'FAIL' or r.get('ok') == 'BAD']
         tables[name] = {'rows': len(rows), 'failures': [[r.get('file') or r.get('check') or r.get('seed'), r.get('op') or r.get('kind') or '', r.get('verdict') or r.get('outcome') or ''] for r in bad],
                         'skipped': rows[0].get('detail') if rows and rows[0].get('status') == 'skipped' else None}
-    cost = [[name] + c for name in ('pdfs', 'threads0-pdfs') for c in costlier(read_tsv(os.path.join(runs['base'], name + '.tsv')), read_tsv(os.path.join(runs['head'], name + '.tsv')))]
+    cost = [[name] + c for name in ('pdfs', 'threads0-pdfs', 'default-pdfs', 'default-limit-pdfs') for c in costlier(read_tsv(os.path.join(runs['base'], name + '.tsv')), read_tsv(os.path.join(runs['head'], name + '.tsv')))]
     return {'part': 'hostile', 'errors': [f'security.py {m} on head ended with exit {rc}: see hostile.log' for m, side, rc in failed if side == 'head'],
             'base_failed': [m for m, side, _ in failed if side == 'base'], 'base_rows': len(read_tsv(os.path.join(runs['base'], 'pdfs.tsv'))),
             'tables': tables, 'costlier': cost, 'seconds': round(time.time() - t0)}
@@ -517,7 +518,8 @@ def render_archive(res):
 def render_hostile(res):
     t = res['tables']
     L = ['### Hostile input: bench/security.py on head', ''] + verdict(res)
-    rows = [['Damaged archives', t['archives']], ['Hostile PDFs, one thread', t['pdfs']], ['Hostile PDFs, default thread count', t['threads0-pdfs']], ['The suite checking itself (planted failures)', t['selfcheck']]]
+    rows = [['Damaged archives', t['archives']], ['Hostile PDFs, one thread', t['pdfs']], ['Hostile PDFs, default thread count', t['threads0-pdfs']],
+            ['Hostile PDFs, default settings', t['default-pdfs']], ['Hostile PDFs, default settings under their memory bound', t['default-limit-pdfs']], ['The suite checking itself (planted failures)', t['selfcheck']]]
     L += table(['Part', 'Cases', 'Failures'], [[name, 'skipped: ' + x['skipped'] if x['skipped'] else x['rows'], len(x['failures'])] for name, x in rows]) + ['']
     bad = [[name] + f for name, x in rows for f in x['failures']]
     if bad:
@@ -642,12 +644,13 @@ def selftest():
     ok = {'rows': 3, 'failures': [], 'skipped': None}
     hostile = {'part': 'hostile', 'errors': [], 'base_failed': [], 'base_rows': 0, 'costlier': [], 'seconds': 1,
                'tables': {'archives': ok, 'pdfs': dict(ok, failures=[['bomb.pdf', 'optimize', 'too-slow']]),
-                          'threads0-pdfs': {'rows': 1, 'failures': [], 'skipped': 'one core'}, 'selfcheck': ok}}
+                          'threads0-pdfs': {'rows': 1, 'failures': [], 'skipped': 'one core'}, 'default-pdfs': ok,
+                          'default-limit-pdfs': dict(ok, failures=[['big.pdf', 'pack', 'oom-abort']]), 'selfcheck': ok}}
     text = render_hostile(hostile)
-    assert red(hostile) == ['1 x failing in the hostile suite (pdfs)'], red(hostile)
-    for word in ('Needs a reviewer', 'bomb.pdf', 'too-slow', 'skipped: one core', 'Costs not compared'):
+    assert red(hostile) == ['1 x failing in the hostile suite (pdfs)', '1 x failing in the hostile suite (default-limit-pdfs)'], red(hostile)
+    for word in ('Needs a reviewer', 'bomb.pdf', 'too-slow', 'skipped: one core', 'Costs not compared', 'big.pdf', 'oom-abort'):
         assert word in text, word
-    clean = dict(hostile, base_rows=3, tables=dict(hostile['tables'], pdfs=ok))
+    clean = dict(hostile, base_rows=3, tables=dict(hostile['tables'], pdfs=ok, **{'default-limit-pdfs': ok}))
     assert 'Costs not compared' in render_hostile(dict(clean, tables=dict(clean['tables'], pdfs=dict(ok, rows=0)))), 'head wrote no table'
     assert not red(clean) and '**No finding.**' in render_hostile(clean) and 'No hostile PDF costs head' in render_hostile(clean)
     text = render_hostile(dict(clean, costlier=[['threads0-pdfs', 'f.pdf', 'optimize', '2 -> 2.6 s of CPU']]))

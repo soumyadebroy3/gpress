@@ -5,7 +5,8 @@ bound. Pass or fail, with every failing input saved so it can be replayed. Part 
 
   security.py archives  [RUN] [options]   20 packs, damaged every way; unpack must error or restore, never a wrong file
   security.py pdfs      [RUN] [options]   hostile PDFs through optimize and pack: untouched, smaller or a clean error, bounded;
-                                          then again at the engine's default thread count
+                                          then again at the engine's default thread count, and at its default settings,
+                                          also under each file's memory bound as an address-space limit
   security.py fuzz      [RUN] [options]   mutation fuzzing of optimize, pack and unpack (--fuzz-seconds per entry point)
   security.py supply    [RUN] [options]   cargo audit, the licence of every dependency, unsafe blocks and their reasons
   security.py selfcheck [RUN] [options]   plant a wrong file, a crash, a hang, a memory blow-up, a bad licence, a bare unsafe
@@ -30,7 +31,11 @@ the child's CPU time (user + system), which does not depend on what else the mac
 the hang limit in wall time is killed and counted as a hang. The engine runs single-threaded, and the hostile
 PDFs run a second time at the engine's default thread count (`--threads 0`), since each thread can hold a
 stream of its own: that pass allows each thread beyond the first `mem_per_thread_mib` more memory and
-`as_per_thread_mib` more address space, and its outputs must be the same bytes as the first pass's.
+`as_per_thread_mib` more address space, and its outputs must be the same bytes as the first pass's. Then twice at
+the engine's default settings (no effort or thread flag): under those limits, with `default_time_per_mib` seconds
+per MiB of input in the time bound (the default effort searches streams in full, up to 4,096 decoded bytes per byte
+of the file), and under an address-space limit of each file's memory bound, where the engine must fit its threads:
+an error passes there, an abort fails, and every output is the same bytes as the run before.
 
 The bounds (also in the report): a damaged archive is refused in under 5 s with a peak under 512 MiB; a
 hostile PDF returns or errors in under 30 s plus 5 s per MiB of input, with a peak under 512 MiB or 16 bytes
@@ -60,6 +65,11 @@ DEFAULTS = {
     # every thread may. The engine's default is every core, at most this many (par::DEFAULT_MAX).
     'pdf_default_threads': True,
     'engine_default_threads_max': 8,
+    # The hostile PDFs at the engine's default settings (no effort flag, --threads 0), whose full search a file can
+    # make cost far more per byte than effort 0. Twice: under the ceiling of the pass above, with the time bound of
+    # pdf.default_time_per_mib, and under an address-space limit of the file's own memory bound, where the engine fits
+    # its threads and may end with any exit code but an abort; the two give the same bytes.
+    'pdf_default_effort': True,
     # The engine's decoded-bytes budget (Options::max_decoded) for every pack and unpack: what a service that
     # takes files from anyone sets to what it can afford. The archive bounds below hold for this setting; an
     # archive declaring more is refused before anything is decoded, and pack stores streams past it as they are.
@@ -81,6 +91,15 @@ DEFAULTS = {
         # The pass at the default thread count: per thread beyond the first, this much more resident memory
         # (about one stream of max_stream with its encodings) and address space (that, plus an allocator arena).
         'mem_per_thread_mib': 128, 'as_per_thread_mib': 256,
+        # At the default effort: the streams re-encoded decode to at most 4,096 bytes per byte of the file (the rule
+        # rewrite_full_decoded_factor), and the full search ran at 12.7 MiB of them a second at the slowest measured
+        # (sixteen content streams of 60 MiB: 960 MiB in 75.8 s of CPU at 4 threads; images_multi.pdf, the same at 15.7
+        # MiB a second, 61.2 s): 4,096 / 12.7 s, about 320 s per MiB of input.
+        'default_time_per_mib': 320.0,
+        # Shaped like the two gaps the default effort had: images different enough that none is merged with another,
+        # each a job of its own on every thread (memory with threads under a limit); streams of two Flate stages, each
+        # under max_stream (the full search on what every stage decodes to).
+        'images_streams': 16, 'images_mib': 60, 'nested_multi_streams': 20, 'nested_multi_mib': 60,
         'objects': 1_000_000, 'runlength_mib': 2,
         # Object streams: past max_stream (64 MiB); held at once, never read through; read through, but many;
         # entries sharing one offset before a long object; each holding the next one in its stored bytes.
@@ -286,12 +305,12 @@ def classify(r, cfg, time_bound, mem_bound):
     return ('ok' if r['rc'] == 0 else 'refused'), False
 
 
-def pdf_bounds(cfg, nbytes, threads=1):
-    """Time and memory a hostile PDF may take: a base plus a share per byte of input, and for memory a share
-    per thread beyond the first."""
+def pdf_bounds(cfg, nbytes, threads=1, per_mib=None):
+    """Time and memory a hostile PDF may take: a base plus a share per byte of input (`per_mib` seconds per MiB, by
+    default the effort-0 share), and for memory a share per thread beyond the first."""
     p = cfg['pdf']
     mem = max(p['mem_mib'] * MIB, p['mem_per_byte'] * nbytes) + (threads - 1) * p['mem_per_thread_mib'] * MIB
-    return p['time'] + p['time_per_mib'] * nbytes / MIB, mem
+    return p['time'] + (p['time_per_mib'] if per_mib is None else per_mib) * nbytes / MIB, mem
 
 
 def hang_after(cfg, time_bound):
@@ -305,16 +324,18 @@ class Tool:
     """argv for optimize / pack / unpack. `kind` is 'binary' (pdfe or gpress: `CMD IN OUT [--effort N --engine-effort N
     --threads N]`) or 'charness' (bench/gpress_harness.c: optimize / compress / expand)."""
 
-    def __init__(self, path, cfg, kind='binary'):
+    def __init__(self, path, cfg, kind='binary', default=False):
+        """`default`: the engine's own settings, with no effort or thread flag (the binary only)."""
         self.path, self.kind = os.path.abspath(path), kind
         self.effort, self.threads = cfg['effort'], cfg['threads']
         self.max_decoded = cfg['max_decoded_mib'] * MIB
+        self.default = default
 
     def argv(self, op, inp, out):
         budget = ['--max-decoded', self.max_decoded]
         if self.kind == 'binary':
             args = [self.path, op, inp, out] + budget
-            if op != 'unpack':
+            if op != 'unpack' and not self.default:
                 # Both flags: a build from before the effort levels knows only --effort (it skips the other),
                 # and in a later one --engine-effort decides.
                 args += ['--effort', self.effort, '--engine-effort', self.effort, '--threads', self.threads]
@@ -464,6 +485,20 @@ def zeros_deflated(nbytes):
     return bytes(out)
 
 
+def pattern_deflated(nbytes, pattern):
+    """zlib stream of nbytes of `pattern` over and over, made a MiB at a time."""
+    c = zlib.compressobj(9)
+    out = bytearray()
+    piece = (pattern * (MIB // len(pattern) + 1))[:MIB]
+    left = nbytes
+    while left > 0:
+        n = min(left, MIB)
+        out += c.compress(piece[:n])
+        left -= n
+    out += c.flush()
+    return bytes(out)
+
+
 def a85_zeros_deflated(nbytes):
     """zlib stream of nbytes of ASCII85 "z" (each one four zero bytes) and the end marker, made in pieces."""
     c = zlib.compressobj(9)
@@ -554,6 +589,26 @@ def hostile_pdfs(cfg, dst):
     inner = zeros_deflated(p['nested_bomb_mib'] * MIB)
     outer = zlib.compress(inner, 9)
     doc(stream_obj(outer, filters=b'[/FlateDecode /FlateDecode]'), 'flate_bomb_nested.pdf', f'two-stage Flate ({len(outer)} B) decoding to {p["nested_bomb_mib"]} MiB')
+    # Under max_stream, each stage is decoded and each stream searched in full at the default effort: a two-stage
+    # stream expands about a million times, so without a budget for the full search the work per byte of the file
+    # had no bound.
+    k, mib = p['nested_multi_streams'], p['nested_multi_mib']
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: PAGES,
+            3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [" + b" ".join(f"{4 + i} 0 R".encode() for i in range(k)) + b"] >>"}
+    for i in range(k):
+        objs[4 + i] = stream_obj(zlib.compress(pattern_deflated(mib * MIB, b"%d 0 m " % i), 9), filters=b'[/FlateDecode /FlateDecode]')
+    add('flate_nested_multi.pdf', make_pdf(objs), f'{k} two-stage Flate streams decoding to {mib} MiB each, each a little different')
+    # RGB images that each decode to under max_stream and differ, so every thread takes one: what the threads hold
+    # at once grows with them, which an address-space limit must fit.
+    k, mib = p['images_streams'], p['images_mib']
+    w = 4096
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: PAGES}
+    xo = b" ".join(f"/Im{i} {4 + i} 0 R".encode() for i in range(k))
+    objs[3] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << " + xo + b" >> >> >>"
+    for i in range(k):
+        objs[4 + i] = stream_obj(pattern_deflated(mib * MIB, bytes([i, 0, 0])), filters=b'/FlateDecode',
+                                 extra=f"/Subtype /Image /Width {w} /Height {mib * MIB // (3 * w)} /BitsPerComponent 8 /ColorSpace /DeviceRGB".encode())
+    add('images_multi.pdf', make_pdf(objs), f'{k} RGB images of {mib} MiB each behind Flate, each a different colour')
     lzw = lzw_runs()
     doc(stream_obj(lzw, filters=b'/LZWDecode'), 'lzw_bomb.pdf', f'LZW stream of {len(lzw)} B that keeps repeating one byte')
     rl = (b'\x00' + b'A') * (p['runlength_mib'] * MIB // 2) + b'\x80'
@@ -1108,7 +1163,7 @@ def archives(cfg, run, tool=None, tag=''):
 # ----------------------------------------------------------------------------------------------------
 # Hostile PDFs
 
-def pdf_verdict(cfg, tool, run, r, op, path, outp, tb, mb):
+def pdf_verdict(cfg, tool, run, r, op, path, outp, tb, mb, as_limit=None):
     sp = tool.special(r)
     if sp:
         return sp
@@ -1126,7 +1181,7 @@ def pdf_verdict(cfg, tool, run, r, op, path, outp, tb, mb):
         return tag, False
     # pack: prove the archive restores (through unpack, measured under the same bounds).
     back = run.tmp('back.tmp')
-    u = spawn(tool.argv('unpack', outp, back), timeout=hang_after(cfg, tb), as_limit=cfg['as_ceiling_mib'] * MIB)
+    u = spawn(tool.argv('unpack', outp, back), timeout=hang_after(cfg, tb), as_limit=as_limit or cfg['as_ceiling_mib'] * MIB)
     uword, ufail = classify(u, cfg, tb, mb)
     if ufail:
         return 'unpack-' + uword, True
@@ -1135,9 +1190,11 @@ def pdf_verdict(cfg, tool, run, r, op, path, outp, tb, mb):
     return ('packed-exact', False) if same_bytes(back, open(path, 'rb').read()) else ('PACK-NOT-EXACT', True)
 
 
-def pdfs(cfg, run, tool=None, tag='', threads=1, same_as=None):
+def pdfs(cfg, run, tool=None, tag='', threads=1, same_as=None, per_mib=None, fit=False):
     """The hostile PDFs through optimize and pack. `threads` is how many the engine will use (for the bounds);
-    `same_as` maps (file, op) to the sha256 another pass wrote, which this pass's outputs must match."""
+    `same_as` maps (file, op) to the sha256 another pass wrote, which this pass's outputs must match; `per_mib` is
+    the time bound's seconds per MiB of input (pdf_bounds); `fit`: each file under an address-space limit of its own
+    memory bound at one thread, pack's unpack too, where the engine must fit its threads."""
     tool = tool or Tool(cfg['engine'], cfg)
     cases = hostile_pdfs(cfg, os.path.join(run.work, 'hostile'))
     header = ['file', 'op', 'result', 'verdict', 'wall_s', 'cpu_s', 'maxrss_mib', 'bytes_in', 'bytes_out', 'time_bound_s', 'mem_bound_mib', 'saved', 'what', 'sha256']
@@ -1146,11 +1203,12 @@ def pdfs(cfg, run, tool=None, tag='', threads=1, same_as=None):
     ceiling = (cfg['as_ceiling_mib'] + (threads - 1) * cfg['pdf']['as_per_thread_mib']) * MIB
     for name, path, what in cases:
         nbytes = os.path.getsize(path)
-        tb, mb = pdf_bounds(cfg, nbytes, threads)
+        tb, mb = pdf_bounds(cfg, nbytes, 1 if fit else threads, per_mib)
+        limit = mb if fit else ceiling
         for op in ('optimize', 'pack'):
             outp = run.tmp('out.tmp')
-            r = spawn(tool.argv(op, path, outp), timeout=hang_after(cfg, tb), as_limit=ceiling)
-            verdict, fail = pdf_verdict(cfg, tool, run, r, op, path, outp, tb, mb)
+            r = spawn(tool.argv(op, path, outp), timeout=hang_after(cfg, tb), as_limit=limit)
+            verdict, fail = pdf_verdict(cfg, tool, run, r, op, path, outp, tb, mb, limit)
             sha = sha256_file(outp) if r['rc'] == 0 and os.path.exists(outp) else ''
             other = (same_as or {}).get((name, op), '')
             if not fail and sha and other and sha != other:
@@ -1183,6 +1241,27 @@ def pdfs_default_threads(cfg, run):
     first = {(r['file'], r['op']): r.get('sha256', '') for r in read_tsv(run.path('pdfs.tsv'))}
     say(f"pdfs: again at the default thread count (--threads 0: {n} threads on {cores()} cores)")
     return pdfs(cfg, run, Tool(cfg['engine'], dict(cfg, threads=0)), tag='threads0-', threads=n, same_as=first)
+
+
+def pdfs_default_effort(cfg, run):
+    """The hostile PDFs at the engine's default settings (no effort or thread flag), twice: under the ceiling of the
+    pass at the default thread count, with pdf.default_time_per_mib seconds per MiB of input, then under an
+    address-space limit of each file's own memory bound, with the same bytes as the first. Skipped, with a note in
+    each TSV, when the configuration turns it off."""
+    tags = ('default-', 'default-limit-')
+    if not cfg['pdf_default_effort']:
+        for tag in tags:
+            shutil.rmtree(os.path.join(run.failures, tag + 'pdfs'), ignore_errors=True)
+            write_tsv(run.path(tag + 'pdfs.tsv'), ['status', 'detail'], [['skipped', 'turned off (pdf_default_effort)']])
+        say('pdfs: the passes at the default settings are skipped: turned off (pdf_default_effort)')
+        return 0
+    n = min(cores(), cfg['engine_default_threads_max'])
+    tool, per_mib = Tool(cfg['engine'], cfg, default=True), cfg['pdf']['default_time_per_mib']
+    say(f"pdfs: again at the default settings ({n} threads on {cores()} cores)")
+    fails = pdfs(cfg, run, tool, tag=tags[0], threads=n, per_mib=per_mib)
+    first = {(r['file'], r['op']): r.get('sha256', '') for r in read_tsv(run.path(tags[0] + 'pdfs.tsv'))}
+    say("pdfs: again at the default settings, each file under an address-space limit of its own memory bound")
+    return fails + pdfs(cfg, run, tool, tag=tags[1], threads=n, same_as=first, per_mib=per_mib, fit=True)
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -1591,6 +1670,22 @@ def report(cfg, run):
         L[-2:-2] = [f"Each thread beyond the first may add {cfg['pdf']['mem_per_thread_mib']} MiB to the memory bound and "
                     f"{cfg['pdf']['as_per_thread_mib']} MiB to the address space; every output is the same bytes as the "
                     f"one-thread pass's (`THREADS-DIFFER` otherwise).", '']
+    for tag, title, note in (
+            ('default-', 'Hostile PDFs at the default settings',
+             f"The engine's own effort and thread count (no `--effort`, `--engine-effort` or `--threads`), with the bounds and "
+             f"address space of the pass above but {cfg['pdf']['default_time_per_mib']:.0f} s per MiB of input in the time bound "
+             f"in place of {cfg['pdf']['time_per_mib']:.0f}: at the default effort the streams re-encoded may decode to 4,096 "
+             f"bytes per byte of the file (the rule `rewrite_full_decoded_factor`), each searched in full."),
+            ('default-limit-', 'Hostile PDFs at the default settings under an address-space limit',
+             "The same runs, each under an address-space limit (`prlimit --as`) of its file's memory bound, pack's unpack "
+             "too: the engine fits its threads to it, and may end with an error but never an abort (`oom-abort` or a crash). "
+             "Every output is the same bytes as the pass above (`THREADS-DIFFER` otherwise).")):
+        pdf = read_tsv(run.path(tag + 'pdfs.tsv'))
+        if pdf and 'status' in pdf[0]:
+            L += [f"### {title}", '', f"Skipped: {pdf[0]['detail']}.", '']
+        elif pdf:
+            L += pdf_table(pdf, title)
+            L[-2:-2] = [note, '']
     fzr = read_tsv(run.path('fuzz.tsv'))
     if fzr:
         seeds = read_tsv(run.path('fuzz_seeds.tsv'))
@@ -1757,7 +1852,8 @@ def failures(run):
     for r in read_tsv(run.path('archives.tsv')):
         if r['result'] == 'FAIL':
             out.append(f"archives: `{r['seed']}` ({r['file']}) {r['kind']}: {r['verdict']} (`{r['saved']}`)")
-    for tag, how in (('', ''), ('threads0-', ' at --threads 0')):
+    for tag, how in (('', ''), ('threads0-', ' at --threads 0'), ('default-', ' at the default settings'),
+                     ('default-limit-', ' at the default settings under its memory bound')):
         for r in read_tsv(run.path(tag + 'pdfs.tsv')):
             if r.get('result') == 'FAIL':
                 out.append(f"pdfs: `{r['file']}` through {r['op']}{how}: {r['verdict']}, {r['cpu_s']} s CPU, {r['maxrss_mib']} MiB against {r['time_bound_s']} s / {r['mem_bound_mib']} MiB (`{r['saved']}`)")
@@ -1829,6 +1925,7 @@ def write_meta(cfg, run, build, mode):
              'python': sys.version.split()[0], 'measured_by': Launcher.note, 'tools': tools,
              'bounds': {'archive': cfg['archive'], 'pdf': cfg['pdf'], 'fuzz': cfg['fuzz'], 'hang': cfg['hang'], 'time_metric': cfg['time_metric'],
                         'max_decoded_mib': cfg['max_decoded_mib'], 'pdf_default_threads': cfg['pdf_default_threads'],
+                        'pdf_default_effort': cfg['pdf_default_effort'],
                         'engine_default_threads_max': cfg['engine_default_threads_max']}}
     meta = read_json(run.path('meta.json')) or {}
     runs = meta.get('runs', [])
@@ -1932,7 +2029,7 @@ def main():
     if a.mode == 'archives':
         fails = archives(cfg, run)
     elif a.mode == 'pdfs':
-        fails = pdfs(cfg, run) + pdfs_default_threads(cfg, run)
+        fails = pdfs(cfg, run) + pdfs_default_threads(cfg, run) + pdfs_default_effort(cfg, run)
     elif a.mode == 'fuzz':
         fails = fuzz(cfg, run, fresh=a.fresh)
     elif a.mode == 'supply':
@@ -1943,7 +2040,7 @@ def main():
         fails = charness(cfg, run)
     elif a.mode == 'run':
         fails += archives(cfg, run)
-        fails += pdfs(cfg, run) + pdfs_default_threads(cfg, run)
+        fails += pdfs(cfg, run) + pdfs_default_threads(cfg, run) + pdfs_default_effort(cfg, run)
         if cfg['fuzz']['seconds'] > 0:
             fails += fuzz(cfg, run, fresh=a.fresh)
         fails += supply(cfg, run)

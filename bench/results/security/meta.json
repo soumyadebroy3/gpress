@@ -419,6 +419,103 @@
     "hang": 60.0,
     "time_metric": "cpu"
    }
+  },
+  {
+   "mode": "pdfs",
+   "date": "2026-12-28 05:35:29 UTC",
+   "build": "main-2cb3017",
+   "engine": "/home/user/m/sec2/gpress",
+   "engine_sha256": "8b21a39a0f33fd4ec3283144733e574ebbdb8408204390597e5311a2ddd81931",
+   "corpus": "/home/user/gp-sec/bench/corpus",
+   "cpus": 4,
+   "cores": 4,
+   "load_at_start": 0.2578125,
+   "kernel": "6.18.44-fc-v5796",
+   "python": "3.13.18",
+   "measured_by": "bench/measure.c (parent under 1 MB); address-space limit by prlimit",
+   "tools": {
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "cargo-audit": null,
+    "cc": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0"
+   },
+   "bounds": {
+    "archive": {
+     "packs": 20,
+     "max_seed_bytes": 3000000,
+     "time": 5.0,
+     "mem_mib": 512,
+     "flips": 12,
+     "flip_bits": [
+      0,
+      3,
+      7
+     ],
+     "cuts": 16,
+     "garbage": 3000,
+     "rng_seed": 12345
+    },
+    "pdf": {
+     "time": 30.0,
+     "time_per_mib": 5.0,
+     "mem_mib": 512,
+     "mem_per_byte": 16,
+     "nesting": 100000,
+     "dict_keys": 200000,
+     "bomb_mib": 1024,
+     "nested_bomb_mib": 256,
+     "image_side": 100000,
+     "multi_bomb_streams": 8,
+     "multi_bomb_mib": 60,
+     "a85_streams": 4,
+     "a85_mib": 60,
+     "mem_per_thread_mib": 128,
+     "as_per_thread_mib": 256,
+     "default_time_per_mib": 320.0,
+     "images_streams": 16,
+     "images_mib": 60,
+     "nested_multi_streams": 20,
+     "nested_multi_mib": 60,
+     "objects": 1000000,
+     "runlength_mib": 2,
+     "objstm_big_streams": 8,
+     "objstm_big_mib": 200,
+     "objstm_held_streams": 12,
+     "objstm_held_mib": 60,
+     "objstm_held_pad_mib": 6,
+     "objstm_many_streams": 160,
+     "objstm_many_mib": 60,
+     "objstm_alias_entries": 100,
+     "objstm_alias_mib": 8,
+     "objstm_nested_streams": 128000,
+     "items_mib": 60,
+     "nested_streams": 8000,
+     "xref_sections": 1000,
+     "xref_mib": 26,
+     "unlinked_saves": 62,
+     "unlinked_sections": 15,
+     "sharing_images": 3000,
+     "shared_names": 300000,
+     "sharing_faxes": 2000,
+     "shared_keys": 200000
+    },
+    "fuzz": {
+     "seconds": 600,
+     "mem_mib": 512,
+     "seeds": 40,
+     "max_seed_bytes": 1500000,
+     "archive_seeds": 12,
+     "seed_mem_fraction": 0.5,
+     "edits": 8,
+     "rng_seed": 12648430,
+     "pick_seed": 7
+    },
+    "hang": 60.0,
+    "time_metric": "cpu",
+    "max_decoded_mib": 64,
+    "pdf_default_threads": true,
+    "pdf_default_effort": true,
+    "engine_default_threads_max": 8
+   }
   }
  ]
 }
