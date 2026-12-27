@@ -317,7 +317,7 @@ impl<'a> Out<'a> {
             let cap = self.buf.capacity();
             if cap < need {
                 // Twice the memory, as a Vec grows by itself, but no more than is ever needed: what a sink's pieces
-                // hold, else the limit (a stream that decodes to more ends there, `TooLarge`).
+                // hold, else the limit and `SLACK` (a stream that decodes to more ends there, `TooLarge`).
                 let most = if self.sink.is_some() { MOST_HELD } else { self.limit.saturating_add(SLACK) };
                 self.buf.reserve_exact((2 * cap).min(most).max(need) - self.buf.len());
             }
@@ -794,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_sink_the_buffer_grows_to_the_limit_at_most() {
+    fn without_a_sink_the_buffer_grows_to_the_limit_and_slack_at_most() {
         // 1 MiB of zeros in a few KiB of Deflate, decoded with a limit just past a doubling of the buffer's start and
         // with one that holds it all: the doubling past the limit is cut to it (a bomb's took twice the limit).
         let zeros = vec![0u8; 1 << 20];
