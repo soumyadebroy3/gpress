@@ -126,8 +126,8 @@ impl Options {
 
 /// The reason `rewrite` gives up when its deadline passes (see `Outcome::TimedOut`).
 const TIMED_OUT: &str = "out of time";
-/// The reason `rewrite` gives up when a stream job had no room for its decoded bytes (see `Outcome::NoMemory`).
-const NO_MEMORY: &str = "no memory for a stream's decoded bytes";
+/// The reason `rewrite` gives up when the plan or a stream job had no room (see `Outcome::NoMemory`).
+const NO_MEMORY: &str = "no memory for a stream's work";
 /// What `rewrite` gives when only the lossy step made the file too short for its object numbers (qpdf 12's
 /// bound, below): `optimize` then tries the lossy levels below the one asked for, strongest first, and then the
 /// lossless output, each longer than the one before. Never a reason a caller sees.
@@ -171,8 +171,9 @@ pub enum Outcome {
     Untouched(String),
     /// The deadline passed before the work was done; the input is returned unchanged.
     TimedOut,
-    /// Memory had no room for the decoded bytes of a stream or a copy its job makes of them (`filters::room`); no
-    /// output (`data` is empty). Never a file with that stream kept as it is: the output does not depend on the
+    /// Memory had no room for the work on a stream: its decoded bytes, a copy its job makes of them
+    /// (`filters::room`) or its encoder's working sets and output (`flate::try_deflate_zlib`); no output (`data` is
+    /// empty). Never a file with that stream kept as it is: the output does not depend on the
     /// memory there is.
     NoMemory,
 }
@@ -727,7 +728,7 @@ fn dict_len(d: &Dict) -> usize {
 }
 
 /// The best encoding of one stream: (new dict, new data, what changed), or None to keep it exactly as it is.
-/// With a new encoding, `content` gets the stream's content (see `content_of`) when it can be had from the
+/// With a new encoding, `content` gets the stream's content (see `content_in`) when it can be had from the
 /// decoding done here, so the stream is not decoded again to check the new data or its size.
 #[cfg(test)]
 fn reencode(s: &Stream, opt: &Options, resolve: Lookup, content: &mut Option<Content>) -> Option<Reencoded> {
@@ -784,8 +785,14 @@ fn reencode_sized(
     // The stored bytes are read where they are, not copied: with no general filter they are the data.
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for (i, st) in stages[..k].iter().enumerate() {
-        let expected = decoded.filter(|_| i + 1 == k);
-        data = Cow::Owned(or_short(filters::decode_stage_to(st, &data, opt.max_stream, expected), short)?);
+        // The plan counted the last stage; an earlier one is counted here.
+        data = Cow::Owned(or_short(
+            match decoded.filter(|_| i + 1 == k) {
+                Some(n) => filters::decode_stage_to(st, &data, opt.max_stream, Some(n)),
+                None => filters::decode_counted(st, &data, opt.max_stream),
+            },
+            short,
+        )?);
     }
     // PDFium can show a predictor we don't undo one way behind LZW and another behind Flate. And at any place in the
     // chain it can read the stored bytes themselves where a parameter is no whole number or out of range (/Columns 0),
@@ -837,7 +844,7 @@ fn reencode_sized(
         && data.len() >= s.data.len() + bare
     {
         let fast = opt.sharing(flate::Options::effort_with(0, &opt.flate.rules));
-        if !opt.flate.same_output(&fast) && flate::deflate_zlib(&data, &fast).len() >= s.data.len() {
+        if !opt.flate.same_output(&fast) && deflated(&data, &fast, short)?.len() >= s.data.len() {
             return None;
         }
     }
@@ -937,15 +944,15 @@ fn reencode_sized(
         let z = match winner {
             Some(Some((d, bytes))) => {
                 let two = par::map(opt.flate.pool.as_deref(), 2, None, |i| {
-                    flate::deflate_zlib(if i == 0 { input } else { &bytes }, &opt.flate)
+                    deflated(if i == 0 { input } else { &bytes }, &opt.flate, short)
                 });
-                let [z, w]: [Vec<u8>; 2] = two.try_into().ok()?;
+                let [Some(z), Some(w)]: [Option<Vec<u8>>; 2] = two.try_into().ok()? else { return None };
                 made_beside = Some(Some((d, w)));
                 z
             }
             other => {
                 made_beside = other.map(|_| None);
-                flate::deflate_zlib(input, &opt.flate)
+                deflated(input, &opt.flate, short)?
             }
         };
         flate_len = jpeg.is_none().then_some(z.len());
@@ -953,9 +960,8 @@ fn reencode_sized(
             && jpeg.as_ref().is_some_and(|j| second_pass(z.len(), j.len(), data.len(), &opt.rewrite_rules));
         // The first candidate is Flate over the JPEG with its new tables (when there is one), the second
         // over the original bytes.
-        for (z, retabled) in
-            std::iter::once((z, jpeg.is_some())).chain(again.then(|| (flate::deflate_zlib(&data, &opt.flate), false)))
-        {
+        let second = if again { Some((deflated(&data, &opt.flate, short)?, false)) } else { None };
+        for (z, retabled) in std::iter::once((z, jpeg.is_some())).chain(second) {
             let margin = (bare_len as u64 * opt.rewrite_rules.at(R::flate_over_image_min_saving) / 100) as usize;
             let limit = if adds_layer { best_len.min(bare_len - margin) } else { best_len };
             if z.len() < limit {
@@ -1014,7 +1020,7 @@ fn reencode_sized(
             None => (s.data.len() + dict_len(&s.dict)).saturating_sub(cut),
         };
         let (d, bytes) = or_short(table_form(s, &data, w), short)?;
-        let z = flate::deflate_zlib(&bytes, &opt.flate);
+        let z = deflated(&bytes, &opt.flate, short)?;
         if z.len() + dict_len(&d) < plain {
             best = Some((d, z));
             best_retabled = false;
@@ -1035,9 +1041,9 @@ fn reencode_sized(
             || opt.palette && indexed::plain_image(&s.dict).is_some())
         && plain_encoding(&s.dict)
         && !opt.deadline.passed();
-    // The content as `content_of` decodes it: the general filters gave these same bytes (it decodes with a
-    // limit no lower), and only the last of them can have a predictor (checked above). Kept when decoding
-    // it again would cost something: when the filters decompress (Flate, LZW).
+    // The content as `content_in` decodes it (with `CHECK_LIMIT`): the general filters gave these same bytes (it
+    // decodes with a limit no lower), and only the last of them can have a predictor (checked above). Kept when
+    // decoding it again would cost something: when the filters decompress (Flate, LZW).
     let decompress = stages[..k].iter().any(|st| matches!(st.name.as_slice(), b"FlateDecode" | b"LZWDecode"));
     let keep = decompress && opt.max_stream <= CHECK_LIMIT;
     let samples = if form || (best.is_some() && keep) {
@@ -1068,6 +1074,13 @@ fn reencode_sized(
 /// is given up whatever the job gives (see `Outcome::NoMemory`).
 fn or_short<T>(r: Result<T, filters::FilterError>, short: &AtomicBool) -> Option<T> {
     r.map_err(|e| short.fetch_or(e == filters::FilterError::NoMemory, Relaxed)).ok()
+}
+
+/// Our Flate over `data` in a stream's job: None when its encoder had no room, and then `short` is set as well.
+fn deflated(data: &[u8], opt: &flate::Options, short: &AtomicBool) -> Option<Vec<u8>> {
+    let z = flate::try_deflate_zlib(data, opt).ok();
+    short.fetch_or(z.is_none(), Relaxed);
+    z
 }
 
 /// `parts` in one buffer, taken with `filters::room`.
@@ -1132,7 +1145,7 @@ fn exact_form(
     {
         (d, z, Change { bilevel_to_jbig2: true, ..Change::default() })
     } else {
-        let (dict, data) = opt.palette.then(|| indexed::convert(&s.dict, px)).flatten()?;
+        let (dict, data) = opt.palette.then(|| or_short(indexed::convert(&s.dict, px), short)).flatten().flatten()?;
         let raw = Stream { dict, data };
         // Neither form is tried again on the Indexed image.
         let plain = Options { jbig2: false, palette: false, ..opt.clone() };
@@ -1160,19 +1173,19 @@ fn reencode_xmp(s: &Stream, opt: &Options, decoded: Option<usize>, short: &Atomi
     if s.dict.has(b"F") || stages.iter().any(|st| !is_general(&st.name) || st.parms.is_some()) {
         return None;
     }
-    // The last stage into one buffer of the size the plan counted, as in `reencode_sized`.
-    let mut data = s.data.clone();
+    // The last stage into one buffer of the size the plan counted, as in `reencode_sized`; an earlier one is
+    // counted here.
+    let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for (i, st) in stages.iter().enumerate() {
-        let expected = decoded.filter(|_| i + 1 == stages.len());
-        data = match filters::decode_stage_to(st, &data, opt.max_stream, expected) {
-            Ok(d) => d,
-            Err(e) => {
-                short.fetch_or(e == filters::FilterError::NoMemory, Relaxed);
-                return None;
-            }
-        };
+        data = Cow::Owned(or_short(
+            match decoded.filter(|_| i + 1 == stages.len()) {
+                Some(n) => filters::decode_stage_to(st, &data, opt.max_stream, Some(n)),
+                None => filters::decode_counted(st, &data, opt.max_stream),
+            },
+            short,
+        )?);
     }
-    let z = flate::deflate_zlib(&data, &opt.flate);
+    let z = deflated(&data, &opt.flate, short)?;
     if z.len() as u64 + opt.rewrite_rules.at(R::min_stream_saving) > s.data.len() as u64 {
         return None;
     }
@@ -1246,15 +1259,16 @@ fn repredict_fast(
     let nrows = px.len() / row;
     let bands =
         sample_bands(nrows, row, rules.size(R::fast_predictor_sample), rules).unwrap_or_else(|| vec![(0, nrows)]);
-    let (parms, bytes) = if let Some(how) = images::estimate_choice(&px, row, bpp, g.bpc, &bands, rules) {
-        (Some(png_parms(&g)), Cow::Owned(or_short(images::filter_rows(&px, row, bpp, how, &[(0, nrows)]), short)?))
-    } else if carried.is_some() {
-        (None, px)
-    } else {
-        return None;
-    };
+    let (parms, bytes) =
+        if let Some(how) = or_short(images::estimate_choice(&px, row, bpp, g.bpc, &bands, rules), short)? {
+            (Some(png_parms(&g)), Cow::Owned(or_short(images::filter_rows(&px, row, bpp, how, &[(0, nrows)]), short)?))
+        } else if carried.is_some() {
+            (None, px)
+        } else {
+            return None;
+        };
     let d = flate_dict(&s.dict, parms);
-    let z = flate::deflate_zlib(&bytes, &opt.flate);
+    let z = deflated(&bytes, &opt.flate, short)?;
     (z.len() + dict_len(&d) < plain).then_some((d, z))
 }
 
@@ -1322,8 +1336,8 @@ fn table_rank(s: &Stream, data: &[u8], opt: &Options, short: &AtomicBool) -> Opt
         return None;
     }
     let (d, bytes) = or_short(table_form(s, data, w), short)?;
-    let form = (flate::deflate_zlib(&bytes, &quick).len() + dict_len(&d)) as u64;
-    let plain = (flate::deflate_zlib(data, &quick).len() + dict_len(&flate_dict(&s.dict, None))) as u64;
+    let form = (deflated(&bytes, &quick, short)?.len() + dict_len(&d)) as u64;
+    let plain = (deflated(data, &quick, short)?.len() + dict_len(&flate_dict(&s.dict, None))) as u64;
     let margin = rules.at(R::stored_rank_margin);
     (form < plain).then_some((w, margin <= 100 && plain * 100 > form * (100 + margin)))
 }
@@ -1420,7 +1434,8 @@ fn rank(
             (r, Some(how)) => images::filter_rows(&px, row, bpp, how, r.as_deref().unwrap_or(&whole)).map(Cow::Owned),
         };
         let Some(input) = or_short(input, short) else { return u64::MAX };
-        let data_len = flate::deflate_zlib(&input, &quick).len() as u64;
+        let Some(z) = deflated(&input, &quick, short) else { return u64::MAX };
+        let data_len = z.len() as u64;
         let dict = if candidates[k].is_none() { dict_plain } else { dict_png };
         data_len * nrows as u64 + dict * sampled as u64
     };
@@ -1457,9 +1472,9 @@ fn rank(
                     let (z, of) = match &rows {
                         Some(r) if stride * nrows == data.len() => {
                             let part = or_short(copied(r.iter().map(|&(a, b)| &data[a * stride..b * stride])), short)?;
-                            (flate::deflate_zlib(&part, &quick).len() as u64, nrows as u64)
+                            (deflated(&part, &quick, short)?.len() as u64, nrows as u64)
                         }
-                        _ => (flate::deflate_zlib(data, &quick).len() as u64, sampled as u64),
+                        _ => (deflated(data, &quick, short)?.len() as u64, sampled as u64),
                     };
                     z * of + with(carried) * sampled as u64
                 }
@@ -1483,7 +1498,7 @@ fn repredict(
     short: &AtomicBool,
 ) -> Option<(Dict, Vec<u8>)> {
     let (d, bytes) = winner_bytes(s, data, winner, carried, resolve, &opt.rewrite_rules, short)?;
-    let z = flate::deflate_zlib(&bytes, &opt.flate);
+    let z = deflated(&bytes, &opt.flate, short)?;
     kept(s, winner, flate_len, carried, &d, &z).then_some((d, z))
 }
 
@@ -1594,15 +1609,16 @@ pub(super) fn sample_bands(
 /// An image with fewer samples (general filters decoded, predictors undone) than its width, height and
 /// colours need. Readers differ on such images (one pads them, another leaves them out), and other filters
 /// can change what a reader does, so they are kept exactly as they are. Unknown: not known to be short.
-/// `content`: the stream's content (see `content_of`) when it is known already.
-fn short_image(s: &Stream, resolve: Lookup, content: Option<&Content>) -> bool {
+/// `content`: the stream's content (see `content_in`) when it is known already; else it is decoded as in a stream's
+/// job (`content_with`, `short`).
+fn short_image(s: &Stream, resolve: Lookup, content: Option<&Content>, short: &AtomicBool) -> bool {
     let Some(g) = images::geometry(&s.dict, resolve) else { return false };
     let Some(h) = s.dict.get(b"Height").and_then(|x| x.as_int()) else { return false };
     let decoded;
     let content = match content {
         Some(c) => Some(c),
         None => {
-            decoded = content_of(s);
+            decoded = content_with(&s.dict, &s.data, CHECK_LIMIT, Some(short));
             decoded.as_ref()
         }
     };
@@ -1634,13 +1650,14 @@ fn identical_streams(streams: &[(u32, &Stream)]) -> (Vec<usize>, Vec<usize>) {
 
 /// Bytes the general filters of a stream decode to; None when they don't decode within `limit`, or the last of
 /// them not within `last` (where a caller can stop early: an earlier stage, hex text say, can be the larger).
-/// The last stage's output is only counted, not held (`filters::decoded_size`).
-fn decoded_size(s: &Stream, limit: usize, last: usize) -> Option<usize> {
+/// The last stage's output is only counted, not held (`filters::decoded_size`); an earlier one's is counted before
+/// it is decoded (`filters::decode_counted`), and no room for it sets `short`.
+fn decoded_size(s: &Stream, limit: usize, last: usize, short: &AtomicBool) -> Option<usize> {
     let Some(stages) = chain(&s.dict) else { return Some(s.data.len()) };
     let general = stages.iter().take_while(|st| is_general(&st.name)).count();
     let mut data: Cow<[u8]> = Cow::Borrowed(&s.data);
     for st in &stages[..general.saturating_sub(1)] {
-        data = Cow::Owned(decode_stage(st, &data, limit).ok()?);
+        data = Cow::Owned(or_short(filters::decode_counted(st, &data, limit), short)?);
     }
     match stages[..general].last() {
         Some(st) => filters::decoded_size(st, &data, limit.min(last)).ok(),
@@ -1722,8 +1739,8 @@ fn held(s: &Stream, limit: usize) -> usize {
 
 /// Bytes the general filters of a stream decode to, and whether they decode within `limit` (the stored size
 /// when they don't). Only counted, as in `decoded_size`.
-fn decoded_len(s: &Stream, limit: usize) -> (usize, bool) {
-    decoded_size(s, limit, usize::MAX).map_or((s.data.len(), false), |n| (n, true))
+fn decoded_len(s: &Stream, limit: usize, short: &AtomicBool) -> (usize, bool) {
+    decoded_size(s, limit, usize::MAX, short).map_or((s.data.len(), false), |n| (n, true))
 }
 
 /// The extra work allowed below effort 100, per byte of input, in units of quick-encoding one decoded byte:
@@ -1769,6 +1786,7 @@ fn effort_plan(
     opt: &Options,
     input_len: usize,
     pool: Option<&par::Pool>,
+    short: &AtomicBool,
 ) -> (Vec<Option<Options>>, Vec<Option<usize>>) {
     // From 20 on, what each stream decodes to is counted (`decoded_len`). A stream whose general filters don't
     // decode within `max_stream` is kept as it is (`reencode` would find the same), so it is not decoded again
@@ -1787,10 +1805,11 @@ fn effort_plan(
             #[cfg(test)]
             let _running = running.enter_slowly();
             let s = streams[unique[u]].1;
-            if opt.deadline.passed() {
+            // Out of time or of memory (a count before this one had no room): nothing more is decoded.
+            if opt.deadline.passed() || short.load(Relaxed) {
                 return (s.data.len(), false);
             }
-            decoded_len(s, opt.max_stream)
+            decoded_len(s, opt.max_stream, short)
         })
     };
     let rules = &*opt.rewrite_rules;
@@ -1825,18 +1844,18 @@ fn effort_plan(
     // smoothly to 20. A stream whose filters don't decode within `max_stream` is kept as it is (`reencode` would
     // find the same).
     if opt.effort < FAST_BELOW {
-        // Out of time: nothing more is decoded (the whole rewrite is given up after the plan). A stream that
-        // decodes to more than the whole budget is kept whatever comes before it, so its decoding stops there
-        // (a 450 KB image of 243 MB in a 1.1 MB file took 0.2 s to decode as far as `max_stream`, only to be
+        // Out of time or of memory: nothing more is decoded (the whole rewrite is given up after the plan). A
+        // stream that decodes to more than the whole budget is kept whatever comes before it, so its decoding stops
+        // there (a 450 KB image of 243 MB in a 1.1 MB file took 0.2 s to decode as far as `max_stream`, only to be
         // kept).
         let whole = floor as usize;
         let sizes = par::map_within(pool, None, &held, budget, |u| {
             #[cfg(test)]
             let _running = running.enter_slowly();
-            if opt.deadline.passed() {
+            if opt.deadline.passed() || short.load(Relaxed) {
                 return None;
             }
-            decoded_size(streams[unique[u]].1, opt.max_stream, whole)
+            decoded_size(streams[unique[u]].1, opt.max_stream, whole, short)
         });
         let strong = Options { flate: opt.sharing(flate::Options::quick_with(&opt.flate.rules)), ..opt.clone() };
         let mut budget = bridge_budget(opt.effort, input_len, rules);
@@ -2025,7 +2044,8 @@ fn may_index(streams: &[(u32, &Stream)], same: &[usize], objs: &BTreeMap<u32, (u
 
 /// One stream job: the stream's new encoding (None: it is kept as it is) and the job's check of it (see
 /// `prove`). It is given its `Job` only, so it can't reach the object table, the encryption or another job.
-/// With `dbg` it prints a line. A job with no memory for its stream's decoded bytes, or a copy of them, sets `short`.
+/// With `dbg` it prints a line. A job with no room for one of the buffers SECURITY.md lists as asked for without an
+/// abort (its out-of-memory row) sets `short`.
 fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<Reencoded>, Option<Proof>) {
     // Out of time or of memory: nothing more is encoded (the whole rewrite is given up below).
     if opt.deadline.passed() || short.load(Relaxed) {
@@ -2051,12 +2071,12 @@ fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<R
     let r = r.filter(|_| !short.load(Relaxed));
     #[cfg(test)]
     let r = check_tests::encoder_fault(n, r);
-    let short = r.is_some() && short_image(s, &resolve, content.as_ref());
-    let r = if short { None } else { r };
+    let cut = r.is_some() && short_image(s, &resolve, content.as_ref(), short);
+    let r = if cut || short.load(Relaxed) { None } else { r };
     // The new data checked against the stream's content here, in parallel and without decoding the
     // stream again, so the self-check only has to find the same data in the output.
     let proof = match (&r, content) {
-        (Some(r), Some(c)) => prove(n, s, &c, r, opt.rewrite_rules.size(R::job_check_ratio)),
+        (Some(r), Some(c)) => prove(n, s, &c, r, opt.rewrite_rules.size(R::job_check_ratio), short),
         _ => None,
     };
     if dbg {
@@ -2069,7 +2089,7 @@ fn run_job(job: &Job, opt: &Options, dbg: bool, short: &AtomicBool) -> (Option<R
             "stream {n}: {} -> {new} bytes, {how}, {:?}{}",
             s.data.len(),
             clock::since(t),
-            if short { " (short image, kept)" } else { "" }
+            if cut { " (short image, kept)" } else { "" }
         );
     }
     (r, proof)
@@ -2165,7 +2185,9 @@ fn rewrite(input: &[u8], opt: &Options, fewer: &Cell<Option<usize>>) -> Result<(
     let streams: Vec<(u32, &Stream)> =
         objs.iter().filter_map(|(&n, (_, o))| if let Obj::Stream(s) = o { Some((n, &**s)) } else { None }).collect();
     let (same, unique) = identical_streams(&streams);
-    let (settings, sizes) = effort_plan(&streams, &unique, opt, input.len(), pool);
+    // No room in the plan or in a job: no job does more, and the rewrite is given up (see `Outcome::NoMemory`).
+    let short = AtomicBool::new(false);
+    let (settings, sizes) = effort_plan(&streams, &unique, opt, input.len(), pool, &short);
     // What only the whole table can say about an image that may become an Indexed one. Not in an encrypted
     // file: its colour table is sealed after the sizes are compared (under AES that adds an IV and padding).
     let palette =
@@ -2208,7 +2230,6 @@ fn rewrite(input: &[u8], opt: &Options, fewer: &Cell<Option<usize>>) -> Result<(
     }
     #[cfg(test)]
     let running = job_tests::Running::default();
-    let short = AtomicBool::new(false);
     let done = par::map_within(pool, Some(&order), &weights, budget, |u| {
         #[cfg(test)]
         let _running = running.enter_slowly();
@@ -2216,6 +2237,8 @@ fn rewrite(input: &[u8], opt: &Options, fewer: &Cell<Option<usize>>) -> Result<(
     });
     #[cfg(test)]
     job_tests::MOST_JOBS.set(running.most());
+    #[cfg(test)]
+    check_tests::JOB_ROOMS.set(flate::fault::ROOMS.get().0);
     drop(jobs);
     let (mut encoded, proofs): (Vec<_>, Vec<_>) = done.into_iter().unzip();
     if short.load(Relaxed) {
@@ -2617,23 +2640,28 @@ type Content = (Vec<u8>, Vec<Stage>);
 /// Most bytes the self-check decodes a stream to.
 const CHECK_LIMIT: usize = 1 << 30;
 
-/// The content of a stream (see `Content`).
-fn content_of(s: &Stream) -> Option<Content> {
-    content_in(&s.dict, &s.data, CHECK_LIMIT)
-}
-
 /// The content of stream data under a dictionary's filters, each stage decoding to at most `limit` bytes (None
 /// beyond it, as for damaged data).
 fn content_in(dict: &Dict, data: &[u8], limit: usize) -> Option<Content> {
+    content_with(dict, data, limit, None)
+}
+
+/// `content_in`, and in a stream's job (`short` given) with every buffer counted and taken with `filters::room`:
+/// None when there is no room, and `short` is set.
+fn content_with(dict: &Dict, data: &[u8], limit: usize, short: Option<&AtomicBool>) -> Option<Content> {
     let stages = chain(dict)?;
     let mut data = std::borrow::Cow::Borrowed(data);
     let mut rest = Vec::new();
     for st in stages {
         if is_general(&st.name) && rest.is_empty() {
-            data = std::borrow::Cow::Owned(decode_stage(&st, &data, limit).ok()?);
+            data = std::borrow::Cow::Owned(match short {
+                Some(short) => or_short(filters::decode_counted(&st, &data, limit), short)?,
+                None => decode_stage(&st, &data, limit).ok()?,
+            });
             if predicted(&st) {
-                match super::filters::unpredict(&st, &data) {
+                match filters::unpredict_in(&st, &data, |n| room_for(n, short).ok_or(filters::FilterError::NoMemory)) {
                     Ok(d) => data = std::borrow::Cow::Owned(d),
+                    Err(filters::FilterError::NoMemory) => return None,
                     // One we don't undo (TIFF's on other than 8-bit samples, a row type that is none of PNG's): the
                     // bytes before it are compared, under the same parameters.
                     Err(_) => {
@@ -2647,7 +2675,24 @@ fn content_in(dict: &Dict, data: &[u8], limit: usize) -> Option<Content> {
             rest.push(st);
         }
     }
-    Some((data.into_owned(), rest))
+    let data = match data {
+        std::borrow::Cow::Owned(d) => d,
+        std::borrow::Cow::Borrowed(d) => {
+            let mut v = room_for(d.len(), short)?;
+            v.extend_from_slice(d);
+            v
+        }
+    };
+    Some((data, rest))
+}
+
+/// Room for `n` bytes: in a stream's job (`short` given) taken with `filters::room`, where no room is None and sets
+/// `short`; in the self-check as a Vec takes it.
+fn room_for(n: usize, short: Option<&AtomicBool>) -> Option<Vec<u8>> {
+    match short {
+        Some(short) => or_short(filters::room(n), short),
+        None => Some(Vec::with_capacity(n)),
+    }
 }
 
 /// Whether the content is read with this general stage's predictor undone.
@@ -2692,9 +2737,17 @@ impl Proof {
 /// The streams it leaves, and JPEGs and images whose bytes change by design (fax and other 1-bit images written
 /// as JBIG2, images written as Indexed ones), are compared in full by the self-check.
 /// `ratio`: the rule `job_check_ratio`, 2.
-fn prove(n: u32, s: &Stream, content: &Content, (d, z, change): &Reencoded, ratio: usize) -> Option<Proof> {
+/// No room for its buffers sets `short` (see `content_with`).
+fn prove(
+    n: u32,
+    s: &Stream,
+    content: &Content,
+    (d, z, change): &Reencoded,
+    ratio: usize,
+    short: &AtomicBool,
+) -> Option<Proof> {
     let pays = content.0.len() / ratio >= s.data.len();
-    if !pays || *change != Change::default() || !decodes_to(d, z, content) {
+    if !pays || *change != Change::default() || !decodes_to(d, z, content, short) {
         return None;
     }
     Some(Proof {
@@ -2708,12 +2761,14 @@ fn prove(n: u32, s: &Stream, content: &Content, (d, z, change): &Reencoded, rati
 /// Whether `content_in(d, z, CHECK_LIMIT)` is `content`. Data behind one Flate stage (with no predictor or a
 /// PNG one) is compared as it is inflated, so it is never held whole: about 160 KiB (`zlib::unwrap_pieces`) and
 /// two rows. Anything else is decoded in full as before.
-fn decodes_to(d: &Dict, z: &[u8], content: &Content) -> bool {
-    flate_decodes_to(d, z, content).unwrap_or_else(|| content_in(d, z, CHECK_LIMIT).as_ref() == Some(content))
+fn decodes_to(d: &Dict, z: &[u8], content: &Content, short: &AtomicBool) -> bool {
+    flate_decodes_to(d, z, content, Some(short))
+        .unwrap_or_else(|| content_with(d, z, CHECK_LIMIT, Some(short)).as_ref() == Some(content))
 }
 
-/// `decodes_to` for the chains it compares piece by piece; None for the others.
-fn flate_decodes_to(d: &Dict, z: &[u8], (want, rest): &Content) -> Option<bool> {
+/// `decodes_to` for the chains it compares piece by piece; None for the others. Its rows are taken with
+/// `room_for`: in a stream's job no room for them is false, and `short` is set.
+fn flate_decodes_to(d: &Dict, z: &[u8], (want, rest): &Content, short: Option<&AtomicBool>) -> Option<bool> {
     let stages = chain(d)?;
     let (st, after) = stages.split_first()?;
     if st.name != b"FlateDecode" || after.first().is_some_and(|s| is_general(&s.name)) {
@@ -2754,7 +2809,9 @@ fn flate_decodes_to(d: &Dict, z: &[u8], (want, rest): &Content) -> Option<bool> 
         None => flate::zlib::unwrap_pieces(z, CHECK_LIMIT, &mut take),
         Some((row, bpp)) => {
             // The row being filled (its type first) and the samples of the row above.
-            let (mut cur, mut above) = (Vec::with_capacity(row + 1), vec![0u8; row]);
+            let Some(mut cur) = room_for(row + 1, short) else { return Some(false) };
+            let Some(mut above) = room_for(row, short) else { return Some(false) };
+            above.resize(row, 0);
             let mut unfilter = |cur: &mut Vec<u8>, above: &mut Vec<u8>| {
                 if cur.len() < 2 {
                     return true;
@@ -2900,7 +2957,7 @@ fn self_check(
                 // The output's data compared as it is inflated, where that can be (`flate_decodes_to`): then its
                 // content is never held beside the input's. Not a recoloured image, whose samples are compared
                 // by colour below.
-                if !recoloured && flate_decodes_to(&s2.dict, &s2.data, &c1) == Some(true) {
+                if !recoloured && flate_decodes_to(&s2.dict, &s2.data, &c1, None) == Some(true) {
                     return Some(Ok(false));
                 }
                 let Some(c2) = content_in(&s2.dict, &s2.data, limit) else {
@@ -3012,10 +3069,10 @@ mod effort_tests {
             }
             for c in &cases {
                 let whole = &content == c;
-                let pieces = flate_decodes_to(&d, &z, c);
+                let pieces = flate_decodes_to(&d, &z, c, None);
                 piecewise += pieces.is_some() as usize;
                 assert_eq!(pieces.unwrap_or(whole), whole, "case {case}");
-                assert_eq!(decodes_to(&d, &z, c), whole);
+                assert_eq!(decodes_to(&d, &z, c, &AtomicBool::new(false)), whole);
             }
         }
         assert!(piecewise > 600, "{piecewise}");
@@ -3099,13 +3156,13 @@ mod effort_tests {
         ));
         for (what, d, z, c, same) in &cases {
             assert_eq!(content_in(d, z, CHECK_LIMIT).as_ref() == Some(c), *same, "{what}");
-            assert_eq!(flate_decodes_to(d, z, c).unwrap_or(*same), *same, "{what}");
-            assert_eq!(decodes_to(d, z, c), *same, "{what}");
+            assert_eq!(flate_decodes_to(d, z, c, None).unwrap_or(*same), *same, "{what}");
+            assert_eq!(decodes_to(d, z, c, &AtomicBool::new(false)), *same, "{what}");
         }
         // Parameters that are no whole numbers are left to the whole decode, even where the stored rows would be
         // the content.
         let (raw, _) = png_rows(0, 1, 6, false);
-        assert_eq!(flate_decodes_to(&png("/Predictor 15/Colors 1.0"), &zl(&raw), &(raw.clone(), none())), None);
+        assert_eq!(flate_decodes_to(&png("/Predictor 15/Colors 1.0"), &zl(&raw), &(raw.clone(), none()), None), None);
     }
 
     #[test]
@@ -3116,7 +3173,7 @@ mod effort_tests {
             let c: Content = (vec![0u8; 48], Vec::new());
             let (tx, rx) = std::sync::mpsc::channel();
             let (d2, z2, c2) = (d.clone(), z.clone(), c.clone());
-            std::thread::spawn(move || tx.send(flate_decodes_to(&d2, &z2, &c2)).unwrap());
+            std::thread::spawn(move || tx.send(flate_decodes_to(&d2, &z2, &c2, None)).unwrap());
             assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(None), "{p}");
         }
     }
@@ -3130,8 +3187,8 @@ mod effort_tests {
         let z = flate::deflate_zlib(&raw, &flate::Options::quick());
         let c = content_in(&d, &z, CHECK_LIMIT).unwrap();
         assert_eq!((c.0.len(), c.1.len()), (99, 0));
-        assert_eq!(flate_decodes_to(&d, &z, &c), None);
-        assert!(decodes_to(&d, &z, &c));
+        assert_eq!(flate_decodes_to(&d, &z, &c, None), None);
+        assert!(decodes_to(&d, &z, &c, &AtomicBool::new(false)));
     }
 
     #[test]
@@ -3206,7 +3263,7 @@ mod effort_tests {
         let unique = vec![0, 1];
         let input_len = 50_000;
         let plan = |e: u8| -> Vec<Option<u8>> {
-            effort_plan(&streams, &unique, &Options::effort(e), input_len, None)
+            effort_plan(&streams, &unique, &Options::effort(e), input_len, None, &AtomicBool::new(false))
                 .0
                 .iter()
                 .map(|o| o.as_ref().map(|o| o.effort))
@@ -3222,7 +3279,7 @@ mod effort_tests {
         // At 99 the budget (about 900 x 50 KB) takes both at full strength.
         assert_eq!(plan(99), vec![Some(99), Some(99)]);
         // Settings follow the effort given to each stream.
-        let o = effort_plan(&streams, &unique, &Options::effort(50), input_len, None).0;
+        let o = effort_plan(&streams, &unique, &Options::effort(50), input_len, None, &AtomicBool::new(false)).0;
         assert!(o[1].as_ref().unwrap().flate.same_output(&flate::Options::effort(20)));
         assert!(o[0].as_ref().unwrap().flate.same_output(&flate::Options::effort(50)));
     }
@@ -3238,7 +3295,8 @@ mod effort_tests {
         let bad = Stream { dict: one.dict.clone(), data: one.data[..one.data.len() / 2].to_vec() };
         let streams: Vec<(u32, &Stream)> = vec![(1, &one), (2, &two), (3, &bad)];
         for e in [0, 10, 20, 40, 100] {
-            let sizes = effort_plan(&streams, &[0, 1, 2], &Options::effort(e), 1_000_000, None).1;
+            let sizes =
+                effort_plan(&streams, &[0, 1, 2], &Options::effort(e), 1_000_000, None, &AtomicBool::new(false)).1;
             assert_eq!(sizes, vec![Some(x.len()), Some(x.len()), None], "effort {e}");
         }
     }
@@ -3254,7 +3312,7 @@ mod effort_tests {
             let mut rules = RewriteRules::default();
             assert!(rules.set("full_decoded_factor", factor));
             let opt = Options { rewrite_rules: Arc::new(rules), ..Options::effort(100) };
-            let (settings, sizes) = effort_plan(&streams, &[0, 1, 2], &opt, 200, None);
+            let (settings, sizes) = effort_plan(&streams, &[0, 1, 2], &opt, 200, None, &AtomicBool::new(false));
             assert!(settings.iter().zip(&sizes).all(|(o, n)| o.is_some() == n.is_some()));
             sizes
         };
@@ -3271,7 +3329,7 @@ mod effort_tests {
             let mut rules = RewriteRules::default();
             assert!(rules.set("full_decoded_factor", factor));
             let opt = Options { rewrite_rules: Arc::new(rules), ..Options::effort(100) };
-            effort_plan(&streams, &[0, 1, 2], &opt, input_len, None).1
+            effort_plan(&streams, &[0, 1, 2], &opt, input_len, None, &AtomicBool::new(false)).1
         };
         assert_eq!(plan(1400, 250), [Some(100_000), None, Some(100_000)]);
         assert_eq!(plan(1 << 40, 1 << 30), [Some(100_000), n, Some(100_000)]);
@@ -3285,13 +3343,16 @@ mod effort_tests {
         let s = flate_stream(&data, &[]);
         let streams: Vec<(u32, &Stream)> = vec![(1, &s)];
         let step = |input_len: usize| {
-            effort_plan(&streams, &[0], &Options::effort(60), input_len, None).0[0].as_ref().unwrap().effort
+            effort_plan(&streams, &[0], &Options::effort(60), input_len, None, &AtomicBool::new(false)).0[0]
+                .as_ref()
+                .unwrap()
+                .effort
         };
         assert_eq!(step(40_000), 60);
         assert_eq!(step(20_000), 40);
         assert_eq!(step(15_000), 20);
         assert_eq!(step(5_000), 0);
-        let o = effort_plan(&streams, &[0], &Options::effort(60), 15_000, None).0;
+        let o = effort_plan(&streams, &[0], &Options::effort(60), 15_000, None, &AtomicBool::new(false)).0;
         assert!(o[0].as_ref().unwrap().flate.same_output(&flate::Options::effort(20)));
     }
 
@@ -3305,7 +3366,7 @@ mod effort_tests {
         let image = flate_stream(&px, &[(b"Subtype", Obj::Name(b"Image".to_vec()))]);
         let streams: Vec<(u32, &Stream)> = vec![(1, &page), (2, &image)];
         let levels = |e: u8, input_len: usize| -> Vec<u8> {
-            effort_plan(&streams, &[0, 1], &Options::effort(e), input_len, None)
+            effort_plan(&streams, &[0, 1], &Options::effort(e), input_len, None, &AtomicBool::new(false))
                 .0
                 .iter()
                 .map(|o| o.as_ref().unwrap().flate.fast)
@@ -3340,7 +3401,11 @@ mod effort_tests {
         let streams: Vec<(u32, &Stream)> = vec![(1, &big)];
         let big_levels: Vec<u8> = (0..FAST_BELOW)
             .map(|e| {
-                effort_plan(&streams, &[0], &Options::effort(e), 1_000_000, None).0[0].as_ref().unwrap().flate.fast
+                effort_plan(&streams, &[0], &Options::effort(e), 1_000_000, None, &AtomicBool::new(false)).0[0]
+                    .as_ref()
+                    .unwrap()
+                    .flate
+                    .fast
             })
             .collect();
         assert_eq!(big_levels[0], 9);
@@ -3370,9 +3435,9 @@ mod effort_tests {
     fn the_size_pass_stops_at_the_budget_but_not_inside_a_chain() {
         let text: Vec<u8> = (0..50_000u32).map(|i| b"0 0 m 10 10 l S\n"[(i % 16) as usize]).collect();
         let plain = flate_stream(&text, &[]);
-        assert_eq!(decoded_size(&plain, 64 << 20, 50_000), Some(50_000));
-        assert_eq!(decoded_size(&plain, 64 << 20, 49_999), None);
-        assert_eq!(decoded_size(&plain, 49_999, usize::MAX), None);
+        assert_eq!(decoded_size(&plain, 64 << 20, 50_000, &AtomicBool::new(false)), Some(50_000));
+        assert_eq!(decoded_size(&plain, 64 << 20, 49_999, &AtomicBool::new(false)), None);
+        assert_eq!(decoded_size(&plain, 49_999, usize::MAX, &AtomicBool::new(false)), None);
         // Flate, then hex: the hex text is twice what the last stage gives, and only the last stage stops at
         // `last`, so the size is the same as with no stop at all.
         let mut hex: Vec<u8> = text.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
@@ -3380,11 +3445,14 @@ mod effort_tests {
         let mut d = Dict::default();
         d.set(b"Filter", Obj::Array(vec![Obj::Name(b"FlateDecode".to_vec()), Obj::Name(b"ASCIIHexDecode".to_vec())]));
         let chained = Stream { dict: d, data: flate::deflate_zlib(&hex, &flate::Options::quick()) };
-        assert_eq!(decoded_size(&chained, 64 << 20, 50_000), Some(50_000));
-        assert_eq!(decoded_size(&chained, 64 << 20, 50_000), decoded_size(&chained, 64 << 20, usize::MAX));
+        assert_eq!(decoded_size(&chained, 64 << 20, 50_000, &AtomicBool::new(false)), Some(50_000));
+        assert_eq!(
+            decoded_size(&chained, 64 << 20, 50_000, &AtomicBool::new(false)),
+            decoded_size(&chained, 64 << 20, usize::MAX, &AtomicBool::new(false))
+        );
         // No general filter: the stored bytes.
         let raw = Stream { dict: Dict::default(), data: text };
-        assert_eq!(decoded_size(&raw, 10, 10), Some(50_000));
+        assert_eq!(decoded_size(&raw, 10, 10, &AtomicBool::new(false)), Some(50_000));
     }
 
     #[test]
@@ -3485,7 +3553,7 @@ mod effort_tests {
         assert!(other.data.len() > blank.data.len());
         let streams: Vec<(u32, &Stream)> = vec![(1, &blank), (2, &other)];
         let plan = |e: u8, input_len: usize| -> Vec<Option<u8>> {
-            effort_plan(&streams, &[0, 1], &Options::effort(e), input_len, None)
+            effort_plan(&streams, &[0, 1], &Options::effort(e), input_len, None, &AtomicBool::new(false))
                 .0
                 .iter()
                 .map(|o| o.as_ref().map(|o| o.effort))
@@ -3574,7 +3642,7 @@ mod effort_tests {
             for e in [0u8, 50, 100] {
                 let opt = Options { max_stream: 2 << 20, ..Options::effort(e) };
                 assert!(reencode(&big, &opt, &resolve, &mut None).is_none());
-                let plan = effort_plan(&streams, &[0, 1], &opt, 1000, None).0;
+                let plan = effort_plan(&streams, &[0, 1], &opt, 1000, None, &AtomicBool::new(false)).0;
                 assert!(plan[0].is_none(), "effort {e}");
                 assert_eq!(plan[1].is_some(), fits || e != 50, "effort {e}, {n} bytes");
             }
@@ -3598,10 +3666,16 @@ mod effort_tests {
         let s = flate_stream(&text, &[]);
         let streams: Vec<(u32, &Stream)> = vec![(1, &s)];
         for e in [0u8, 50, 100] {
-            assert!(effort_plan(&streams, &[0], &Options::effort(e), 1000, None).0[0].is_some(), "effort {e}");
+            assert!(
+                effort_plan(&streams, &[0], &Options::effort(e), 1000, None, &AtomicBool::new(false)).0[0].is_some(),
+                "effort {e}"
+            );
             let gone = Options { deadline: Deadline::after(std::time::Duration::ZERO), ..Options::effort(e) };
             assert!(gone.deadline.passed());
-            assert!(effort_plan(&streams, &[0], &gone, 1000, None).0[0].is_none(), "effort {e}");
+            assert!(
+                effort_plan(&streams, &[0], &gone, 1000, None, &AtomicBool::new(false)).0[0].is_none(),
+                "effort {e}"
+            );
         }
     }
 
@@ -4369,6 +4443,8 @@ pub(super) mod check_tests {
         static FAULT: Cell<Option<(Fault, u32)>> = const { Cell::new(None) };
         /// Streams the last self-check on this thread took on their jobs' checks.
         pub(super) static TAKEN: Cell<usize> = const { Cell::new(usize::MAX) };
+        /// Our Flate's reservations (`flate::room`) on this thread up to the end of the last rewrite's stream jobs.
+        pub(super) static JOB_ROOMS: Cell<usize> = const { Cell::new(0) };
     }
 
     fn flip(z: &mut [u8]) {
@@ -4567,17 +4643,26 @@ pub(super) mod check_tests {
             b"<< /Type /Page /Parent 2 0 R /PieceInfo << /T << /K 4 0 R >> >> >>".to_vec(),
             job_tests::stream_of("/Filter /FlateDecode", &stored(&records)),
         ]);
+        let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>().into_bytes();
         let rules = |set: &[(&str, u64)]| {
             let mut r = RewriteRules::default();
             assert!(set.iter().all(|&(k, v)| r.set(k, v)));
             r
         };
+        // A PNG predictor undone takes the samples and the row of zeros above the first; rows filtered with a
+        // type chosen for each row take the rows and two rows of scratch (`images::filter_rows`), with one type for
+        // every row the rows and one row of scratch; the estimate two rows of scratch.
+        let (undo, rows, fixed, estimate) = (2, 3, 2, 2);
         // The filtered candidates: all but none.
-        let n = candidates(&RewriteRules::default()).iter().flatten().count();
+        let ranked: usize = candidates(&RewriteRules::default())
+            .iter()
+            .flatten()
+            .map(|c| if matches!(c, images::Choice::Fixed(_)) { fixed } else { rows })
+            .sum();
         // (what, file, effort, rules, threads, palette, buffers)
         let cases = [
             // The samples, the candidates, the stored check, the samples and the winner for its encode, the content.
-            ("png e100", flate_png.clone(), 100, rules(&[]), 1, false, 1 + n + 1 + 2 + 1),
+            ("png e100", flate_png.clone(), 100, rules(&[]), 1, false, undo + ranked + rows + undo + rows + undo),
             // On a sample: the plain rows sampled, and the stored rows for their quick encode.
             (
                 "png e100 sampled",
@@ -4586,10 +4671,10 @@ pub(super) mod check_tests {
                 rules(&[("full_rank_sample", 1024)]),
                 1,
                 false,
-                1 + 1 + n + 1 + 1 + 2 + 1,
+                undo + 1 + ranked + rows + 1 + undo + rows + undo,
             ),
-            // The samples, the estimate's pick, the content.
-            ("png e0", flate_png, 0, rules(&[]), 1, false, 3),
+            // The samples, the estimate, its pick, the content.
+            ("png e0", flate_png, 0, rules(&[]), 1, false, undo + estimate + rows + undo),
             // The winner made before both full encodes run side by side (with `rank_together` the image's size,
             // the candidates are ranked one by one, on this thread); without a predictor the samples are the data.
             (
@@ -4599,10 +4684,10 @@ pub(super) mod check_tests {
                 rules(&[("rank_together", (w * h) as u64)]),
                 2,
                 false,
-                n + 1,
+                ranked + rows,
             ),
-            // The decoded bytes, smaller than any encoding of them, kept as the new data.
-            ("noise e0", image("/Filter /FlateDecode", stored(&noise)), 0, rules(&[]), 1, false, 1),
+            // The decoded bytes, smaller than any encoding of them, kept as the new data; the estimate.
+            ("noise e0", image("/Filter /FlateDecode", stored(&noise)), 0, rules(&[]), 1, false, 1 + estimate),
             // LZW's decode (counted), its predictor undone once to be checked, then as behind Flate.
             (
                 "lzw png e0",
@@ -4611,16 +4696,63 @@ pub(super) mod check_tests {
                 rules(&[]),
                 1,
                 false,
-                1 + 1 + 3,
+                1 + undo + undo + estimate + rows + undo,
             ),
-            // The TIFF predictor undone for the samples and again for the content, the estimate's pick between.
-            ("tiff e0", image(&format!("/Filter /FlateDecode {tiff}"), stored(&tiff_rows)), 0, rules(&[]), 1, false, 3),
+            // The TIFF predictor undone for the samples (no row above to take) and again for the content, the
+            // estimate and its pick between.
+            (
+                "tiff e0",
+                image(&format!("/Filter /FlateDecode {tiff}"), stored(&tiff_rows)),
+                0,
+                rules(&[]),
+                1,
+                false,
+                1 + estimate + rows + 1,
+            ),
+            // Hex text in front of Flate: the hex stage counted and decoded in the plan and in the job (the plan
+            // counted the Flate stage), then as behind Flate alone.
+            (
+                "hex png e0",
+                image(
+                    &format!(
+                        "/Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null << /Predictor 15 /Columns {w} >>]"
+                    ),
+                    hex(&stored(&typed)),
+                ),
+                0,
+                rules(&[]),
+                1,
+                false,
+                1 + 1 + undo + estimate + rows + undo,
+            ),
+            // Hex text alone: its decode, the estimate, its pick; the content decoded again for `short_image`
+            // (nothing decompresses, so the job did not keep it).
+            (
+                "hex e0",
+                image("/Filter /ASCIIHexDecode", hex(&gradient)),
+                0,
+                rules(&[]),
+                1,
+                false,
+                1 + estimate + rows + 1,
+            ),
+            // No filter: the estimate, its pick, and the content a copy of the data for `short_image`.
+            ("raw e0", image("", gradient.clone()), 0, rules(&[]), 1, false, estimate + rows + 1),
             // Sixteen grays tried as an Indexed image: the candidates, the samples kept as they are (smaller than
-            // the stored blocks), the winner; then the indexes' own search, on the job's `short`.
-            ("indexed e100", image("/Filter /FlateDecode", stored(&grays)), 100, rules(&[]), 1, true, n + 2 + n + 1),
-            // Its differences as records of 2 bytes, ranked; the decoded bytes (smaller than the stored blocks);
-            // the differences again for their full encode.
-            ("table e100", table, 100, rules(&[("table_predictor_widths", 2)]), 1, false, 3),
+            // the stored blocks), the winner (one type for every row), the indexes; then the indexes' own search,
+            // on the job's `short`.
+            (
+                "indexed e100",
+                image("/Filter /FlateDecode", stored(&grays)),
+                100,
+                rules(&[]),
+                1,
+                true,
+                ranked + 1 + fixed + 1 + ranked + rows,
+            ),
+            // Its differences as records of 2 bytes (one type), ranked; the decoded bytes (smaller than the stored
+            // blocks); the differences again for their full encode.
+            ("table e100", table, 100, rules(&[("table_predictor_widths", 2)]), 1, false, fixed + 1 + fixed),
         ];
         for (what, pdf, effort, rules, threads, palette, buffers) in cases {
             let opt = Options { threads, palette, rewrite_rules: Arc::new(rules), ..Options::effort(effort) };
@@ -4645,9 +4777,9 @@ pub(super) mod check_tests {
 
     #[test]
     fn a_job_without_room_for_its_content_gives_nothing_to_check() {
-        // The content kept for the job's check is its last copy (after the samples and the estimate's pick at effort
-        // 0): without room for it the job gives no encoding, so the stream is not decoded again to check one that
-        // the rewrite gives up anyway.
+        // The content kept for the job's check is its last copy (after the samples, the estimate and its pick at
+        // effort 0): without room for it, or for the row of zeros above its first row, the job gives no encoding,
+        // so the stream is not decoded again to check one that the rewrite gives up anyway.
         use crate::pdf::filters::ROOMS;
         let (w, h) = (96usize, 64usize);
         let gradient: Vec<u8> = (0..w * h).map(|i| ((i % w) * 3 + (i / w) * 2) as u8).collect();
@@ -4673,13 +4805,118 @@ pub(super) mod check_tests {
             refs: Vec::new(),
             decoded: None,
         };
-        for (fail, given) in [(None, true), (Some(3), false)] {
+        // The samples and their row of zeros, the estimate's two rows of scratch, its pick and two rows of scratch.
+        let before = 2 + 2 + 3;
+        for (fail, given, all) in
+            [(None, true, before + 2), (Some(before + 1), false, before + 1), (Some(before + 2), false, before + 2)]
+        {
             let short = AtomicBool::new(false);
             ROOMS.set((0, fail));
             let r = run_job(&job, &opt, false, &short).0;
             let asked = ROOMS.replace((0, None)).0;
-            assert_eq!((r.is_some(), short.load(Relaxed), asked), (given, !given, 3), "{fail:?}");
+            assert_eq!((r.is_some(), short.load(Relaxed), asked), (given, !given, all), "{fail:?}");
         }
+    }
+
+    #[test]
+    fn no_room_in_a_job_s_encoder_gives_no_output() {
+        // The reservations our Flate makes in the stream jobs (`flate::room`), failed one at a time (the first 60,
+        // every seventh after them and the last), each end optimize with no output (never the stream kept as it is
+        // or written another way); one made where an encode aborts instead (`flate::deflate_zlib`) ends the test.
+        // Efforts 0, 15, 40 and 100 reach the plain encode, the estimate's pick, the ranking's scores and the
+        // winner's encode. (The fault is planted on this thread, so one thread.)
+        use crate::flate::fault::ROOMS;
+        let (w, h) = (96usize, 64usize);
+        let gradient: Vec<u8> = (0..w * h).map(|i| ((i % w) * 3 + (i / w) * 2) as u8).collect();
+        let text: Vec<u8> = (0..400)
+            .flat_map(|i| format!("BT /F1 12 Tf {} {} Td (line {i}) Tj ET\n", i % 7, i % 11).into_bytes())
+            .collect();
+        let d = format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 \
+             /Filter /FlateDecode"
+        );
+        let pdf = job_tests::file_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /XObject << /A 4 0 R >> >> >>".to_vec(),
+            job_tests::stream_of(&d, &stored(&gradient)),
+            job_tests::stream_of("/Filter /FlateDecode", &stored(&text)),
+        ]);
+        for effort in [0, 15, 40, 100] {
+            let opt = Options { threads: 1, ..Options::effort(effort) };
+            ROOMS.set((0, None));
+            let r = optimize(&pdf, &opt);
+            let jobs = JOB_ROOMS.get();
+            assert!(matches!(r.outcome, Outcome::Smaller(_)) && jobs > 0, "effort {effort}: {:?}", r.outcome);
+            for k in (1..=jobs).filter(|&k| k <= 60 || k % 7 == 0 || k == jobs) {
+                ROOMS.set((0, Some(k)));
+                let r = optimize(&pdf, &opt);
+                let none = matches!(r.outcome, Outcome::NoMemory) && r.data.is_empty();
+                assert!(none, "effort {effort}, reservation {k} of {jobs}: {:?}", r.outcome);
+            }
+            ROOMS.set((0, None));
+        }
+    }
+
+    #[test]
+    fn a_job_s_content_proof_and_metadata_take_their_buffers_with_room() {
+        // In a stream's job, the content decoded again (`content_with`), the rows its proof compares
+        // (`flate_decodes_to`) and the decoded metadata (`reencode_xmp`) take their buffers with `filters::room`: each
+        // one failed in turn gives nothing and sets `short`; with room they give what the self-check's own gives.
+        use crate::pdf::filters::ROOMS;
+        let (w, h) = (40usize, 30usize);
+        let px: Vec<u8> = (0..w * h).map(|i| ((i % w) * 5 + (i / w) * 3) as u8).collect();
+        let typed = images::png_filter(&px, w, 1, images::Choice::Fixed(4));
+        let mut d = Dict::default();
+        d.set(b"Filter", Obj::Name(b"FlateDecode".to_vec()));
+        let mut p = Dict::default();
+        p.set(b"Predictor", Obj::Int(15));
+        p.set(b"Columns", Obj::Int(w as i64));
+        d.set(b"DecodeParms", Obj::Dict(p));
+        let z = flate::deflate_zlib(&typed, &flate::Options::quick());
+        let content = content_in(&d, &z, CHECK_LIMIT).unwrap();
+        assert_eq!(content.0, px);
+        let raw = Dict::default();
+        let mut xmp = Dict::default();
+        xmp.set(b"Type", Obj::Name(b"Metadata".to_vec()));
+        xmp.set(b"Filter", Obj::Name(b"ASCIIHexDecode".to_vec()));
+        let text = b"<x:xmpmeta>".repeat(200);
+        let hex: Vec<u8> = text.iter().flat_map(|b| format!("{b:02x}").into_bytes()).collect();
+        let meta = Stream { dict: xmp, data: hex };
+        // (what, buffers, the call with `short`: whether it gave what it gives with room)
+        type Call<'a> = Box<dyn Fn(&AtomicBool) -> bool + 'a>;
+        let calls: [(&str, usize, Call); 4] = [
+            // The predictor undone: its samples and the row of zeros above the first. (Flate's own room is
+            // `inflate_to`'s.)
+            ("content", 2, Box::new(|short| content_with(&d, &z, CHECK_LIMIT, Some(short)).as_ref() == Some(&content))),
+            // The data stored as it is: its copy.
+            (
+                "raw content",
+                1,
+                Box::new(|short| content_with(&raw, &px, CHECK_LIMIT, Some(short)) == Some((px.clone(), vec![]))),
+            ),
+            // The row being filled and the row above.
+            ("proof", 2, Box::new(|short| flate_decodes_to(&d, &z, &content, Some(short)) == Some(true))),
+            // The hex stage counted, then decoded into room for it.
+            ("metadata", 1, Box::new(|short| reencode_xmp(&meta, &Options::effort(0), None, short).is_some())),
+        ];
+        for (what, buffers, call) in calls {
+            ROOMS.set((0, None));
+            let short = AtomicBool::new(false);
+            assert!(call(&short) && !short.load(Relaxed), "{what}");
+            assert_eq!(ROOMS.get().0, buffers, "{what}");
+            for k in 1..=buffers {
+                ROOMS.set((0, Some(k)));
+                let short = AtomicBool::new(false);
+                assert!(!call(&short) && short.load(Relaxed), "{what}, buffer {k}");
+                assert_eq!(ROOMS.replace((0, None)).0, k, "{what}, buffer {k}");
+            }
+        }
+        // No room in the metadata's encoder: nothing, and `short`.
+        crate::flate::fault::ROOMS.set((0, Some(1)));
+        let short = AtomicBool::new(false);
+        assert!(reencode_xmp(&meta, &Options::effort(0), None, &short).is_none() && short.load(Relaxed));
+        crate::flate::fault::ROOMS.set((0, None));
     }
 
     /// The rewrite of `pdf` at effort 0 with `fault` planted, and the streams its self-check took on their
@@ -4824,7 +5061,12 @@ pub(super) mod check_tests {
                 let mut content = None;
                 let r = reencode(&s, &Options { max_stream, ..Options::effort(0) }, &resolve, &mut content);
                 assert!(r.is_some(), "{:?}", s.dict);
-                assert_eq!(content, if known { content_of(&s) } else { None }, "{:?}", s.dict);
+                assert_eq!(
+                    content,
+                    if known { content_in(&s.dict, &s.data, CHECK_LIMIT) } else { None },
+                    "{:?}",
+                    s.dict
+                );
                 decoded += content.is_some() as usize;
             }
         }
@@ -5225,8 +5467,8 @@ pub(super) mod job_tests {
                 for opt in [quick(0), quick(15), quick(50), quick(100), Options::effort(0), Options::effort(15)] {
                     let mut content = None;
                     reencode(s, &opt, &recording, &mut content);
-                    short_image(s, &recording, content.as_ref());
-                    short_image(s, &recording, None);
+                    short_image(s, &recording, content.as_ref(), &AtomicBool::new(false));
+                    short_image(s, &recording, None, &AtomicBool::new(false));
                 }
                 let asked = asked.into_inner();
                 let left: Vec<&u32> = asked.iter().filter(|r| objs.contains_key(*r) && !refs.contains(*r)).collect();

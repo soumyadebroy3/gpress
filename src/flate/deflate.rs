@@ -14,9 +14,10 @@ use super::matcher::{find_matches, Matches};
 use super::parse::{greedy, optimal_nice, Costs, ParseScratch};
 use super::rules::{rule, FlateRules};
 use super::tables::*;
+use super::{copied, filled, room};
 use crate::clock::{self, Deadline};
 use crate::par::{self, Pool};
-use std::collections::HashSet;
+use std::collections::{HashSet, TryReserveError};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -129,7 +130,13 @@ thread_local! {
 
 /// Raw Deflate data for `data`.
 pub fn deflate(data: &[u8], opt: &Options) -> Vec<u8> {
-    deflate_with(data, opt, true)
+    deflate_with(data, opt, true).unwrap_or_else(|e| abort(e))
+}
+
+/// No memory where the caller has no error for it: an abort, as when an allocation fails.
+fn abort(e: TryReserveError) -> ! {
+    eprintln!("{e}");
+    std::process::abort()
 }
 
 /// Whether two segments get the same plans: the same length, the same history length (`min(a, WINDOW)`) and
@@ -148,17 +155,21 @@ fn same_segment(data: &[u8], (a, b): (usize, usize), (c, d): (usize, usize)) -> 
 /// `deflate`. With `reuse`, a segment like an earlier one in its group (`same_segment`) is not planned again
 /// but written from that one's plans (a blank band of an image, say); the output is the same either way. With
 /// `fast` set, the fast encoder, without reuse.
-fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
+fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Result<Vec<u8>, TryReserveError> {
     if opt.fast > 0 {
         return super::fast::deflate(data, opt.fast, opt.pool.as_deref(), opt.deadline, &opt.rules);
     }
     let mut w = BitWriter::with_capacity(data.len() / 2 + 64);
     if data.is_empty() {
+        w.room(10)?;
         write_fixed(&mut w, &[], true);
-        return w.finish();
+        w.align_room()?;
+        return Ok(w.finish());
     }
     let seg = opt.segment.max(1);
-    let bounds: Vec<(usize, usize)> = (0..data.len()).step_by(seg).map(|a| (a, (a + seg).min(data.len()))).collect();
+    let mut bounds: Vec<(usize, usize)> = Vec::new();
+    room(&mut bounds, data.len().div_ceil(seg), true)?;
+    bounds.extend((0..data.len()).step_by(seg).map(|a| (a, (a + seg).min(data.len()))));
     let dbg = std::env::var_os("PDFE_DEBUG").is_some();
     let pool = opt.pool.as_deref();
     // Segments are optimised independently (in parallel when threads are free) and written in order, so the
@@ -188,16 +199,16 @@ fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
                 eprintln!("segments {a}..{b}: {reused} like an earlier one, planned once");
             }
         }
-        let plan = |k: usize| -> Option<Vec<Plan>> {
+        let plan = |k: usize| -> Result<Option<Vec<Plan>>, TryReserveError> {
             let (a, b) = group[k];
             // Out of time: this segment goes out stored, and the caller drops the whole output.
             if opt.deadline.passed() {
-                return None;
+                return Ok(None);
             }
             let t0 = clock::now();
-            let m = find_matches(data, a, b, opt.max_chain, opt.alternatives, &opt.rules);
+            let m = find_matches(data, a, b, opt.max_chain, opt.alternatives, &opt.rules)?;
             let t1 = clock::since(t0);
-            let plans = optimize_segment(data, a, b, &m, opt);
+            let plans = optimize_segment(data, a, b, &m, opt)?;
             if dbg {
                 eprintln!(
                     "segment {}..{}: matches {:?} ({} steps), optimise {:?}, {} blocks",
@@ -209,27 +220,30 @@ fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
                     plans.len()
                 );
             }
-            Some(plans)
+            Ok(Some(plans))
         };
         // Segment `k` written from the plans of `first[k]`. Their stored blocks read that segment's bytes,
         // which are this one's.
-        let mut write = |k: usize, plans: &Option<Vec<Plan>>| {
+        let mut write = |k: usize, plans: &Option<Vec<Plan>>| -> Result<(), TryReserveError> {
             let (a, b) = group[k];
             let last_segment = b == data.len();
             match plans {
                 Some(plans) => {
                     let n = plans.len();
                     for (i, p) in plans.iter().enumerate() {
-                        write_best(&mut w, data, p, last_segment && i + 1 == n, &opt.rules);
+                        write_best(&mut w, data, p, last_segment && i + 1 == n, &opt.rules)?;
                     }
                 }
-                None => write_stored(&mut w, &data[a..b], last_segment),
+                None => write_stored(&mut w, &data[a..b], last_segment)?,
             }
+            Ok(())
         };
         if side_by_side {
-            let plans = par::map(pool, todo.len(), None, |t| plan(todo[t]));
+            // A segment that had no room ends the encode before the group is written.
+            let plans =
+                par::map(pool, todo.len(), None, |t| plan(todo[t])).into_iter().collect::<Result<Vec<_>, _>>()?;
             for k in 0..group.len() {
-                write(k, &plans[todo.partition_point(|&t| t < first[k])]);
+                write(k, &plans[todo.partition_point(|&t| t < first[k])])?;
             }
         } else {
             // The last segment of the group written from each planned segment's plans.
@@ -240,22 +254,32 @@ fn deflate_with(data: &[u8], opt: &Options, reuse: bool) -> Vec<u8> {
             let mut kept: Vec<Option<Option<Vec<Plan>>>> = (0..group.len()).map(|_| None).collect();
             for k in 0..group.len() {
                 let j = first[k];
-                let plans = kept[j].take().unwrap_or_else(|| plan(j));
-                write(k, &plans);
+                let plans = match kept[j].take() {
+                    Some(plans) => plans,
+                    None => plan(j)?,
+                };
+                write(k, &plans)?;
                 if last[j] > k {
                     kept[j] = Some(plans);
                 }
             }
         }
     }
-    w.finish()
+    w.align_room()?;
+    Ok(w.finish())
 }
 
 /// Zlib-wrapped data, as PDF's FlateDecode expects.
 pub fn deflate_zlib(data: &[u8], opt: &Options) -> Vec<u8> {
+    try_deflate_zlib(data, opt).unwrap_or_else(|e| abort(e))
+}
+
+/// `deflate_zlib`, with no memory for the encoder's working set or output an error (a stream's job gives it as
+/// code 11), not an abort. The output never depends on the memory there is.
+pub fn try_deflate_zlib(data: &[u8], opt: &Options) -> Result<Vec<u8>, TryReserveError> {
     #[cfg(test)]
     ENCODES.set(ENCODES.get() + 1);
-    super::zlib::wrap(&deflate(data, opt), data)
+    super::zlib::wrap(&deflate_with(data, opt, true)?, data)
 }
 
 struct Plan {
@@ -276,20 +300,36 @@ fn price(h: &Hist, nbytes: usize, r: &FlateRules) -> u64 {
     }
 }
 
-fn write_best(w: &mut BitWriter, data: &[u8], p: &Plan, last: bool, r: &FlateRules) {
+fn write_best(w: &mut BitWriter, data: &[u8], p: &Plan, last: bool, r: &FlateRules) -> Result<(), TryReserveError> {
     let h = Hist::of(&p.syms);
     let dyncode = best_dynamic(&h, r);
     let dyn_bits = 3 + dyncode.bits;
     let fix_bits = 3 + fixed_bits(&h);
     let st_bits = stored_bits(p.b - p.a, w.bit_len());
+    // Room for the block's exact bits first (a stored block takes its own): writing it never grows the output.
     match smallest(st_bits, fix_bits, dyn_bits, rule!(r, "block_tie")) {
-        BlockType::Stored => write_stored(w, &data[p.a..p.b], last),
-        BlockType::Fixed => write_fixed(w, &p.syms, last),
-        BlockType::Dynamic => write_dynamic(w, &p.syms, &dyncode, last),
+        BlockType::Stored => write_stored(w, &data[p.a..p.b], last)?,
+        BlockType::Fixed => {
+            w.room(fix_bits)?;
+            #[cfg(test)]
+            let cap = w.out.capacity();
+            write_fixed(w, &p.syms, last);
+            #[cfg(test)]
+            assert_eq!(w.out.capacity(), cap, "a fixed block grew the output");
+        }
+        BlockType::Dynamic => {
+            w.room(dyn_bits)?;
+            #[cfg(test)]
+            let cap = w.out.capacity();
+            write_dynamic(w, &p.syms, &dyncode, last);
+            #[cfg(test)]
+            assert_eq!(w.out.capacity(), cap, "a dynamic block grew the output");
+        }
     }
+    Ok(())
 }
 
-fn optimize_segment(data: &[u8], a: usize, b: usize, m: &Matches, opt: &Options) -> Vec<Plan> {
+fn optimize_segment(data: &[u8], a: usize, b: usize, m: &Matches, opt: &Options) -> Result<Vec<Plan>, TryReserveError> {
     let dbg = std::env::var_os("PDFE_DEBUG").is_some();
     let t = clock::now();
     let mut sc = ParseScratch::default();
@@ -297,41 +337,47 @@ fn optimize_segment(data: &[u8], a: usize, b: usize, m: &Matches, opt: &Options)
     // 1. The whole segment, from neutral prices and (for smaller segments) also from a greedy parse's
     //    statistics; the better result goes on.
     let mut first = Vec::new();
-    optimal_nice(data, a, b, m, &Costs::first(r), false, opt.nice, &mut sc, &mut first);
-    let (mut syms, bits) = refine(data, a, b, m, opt, first, &mut sc);
+    optimal_nice(data, a, b, m, &Costs::first(r), false, opt.nice, &mut sc, &mut first)?;
+    let (mut syms, bits) = refine(data, a, b, m, opt, first, &mut sc)?;
     if b - a <= opt.multi_start_limit {
         let mut g = Vec::new();
-        greedy(data, a, b, m, &mut g);
+        greedy(data, a, b, m, &mut g)?;
         let mut second = Vec::new();
-        optimal_nice(data, a, b, m, &Costs::entropy(&Hist::of(&g), r), false, opt.nice, &mut sc, &mut second);
+        optimal_nice(data, a, b, m, &Costs::entropy(&Hist::of(&g), r), false, opt.nice, &mut sc, &mut second)?;
         // (Each start's price is that of the symbols its rounds return.)
-        let (other, other_bits) = refine(data, a, b, m, opt, second, &mut sc);
+        let (other, other_bits) = refine(data, a, b, m, opt, second, &mut sc)?;
         if other_bits < bits {
             syms = other;
         }
     }
     let t1 = clock::since(t);
     // 2. Split into blocks. Their `bits` are 0 until step 3 gives each block its rounds and their price.
-    let mut plans = if opt.split { split(a, b, syms, r) } else { vec![Plan { a, b, syms, bits: 0 }] };
+    let mut plans = if opt.split { split(a, b, syms, r)? } else { vec![Plan { a, b, syms, bits: 0 }] };
     let t2 = clock::since(t);
     // 3. Each block under its own codes.
     for p in plans.iter_mut() {
         let s = std::mem::take(&mut p.syms);
-        let (s, bits) = refine(data, p.a, p.b, m, opt, s, &mut sc);
-        (p.syms, p.bits) = exact(data, p.a, p.b, m, opt, s, bits, &mut sc);
+        let (s, bits) = refine(data, p.a, p.b, m, opt, s, &mut sc)?;
+        (p.syms, p.bits) = exact(data, p.a, p.b, m, opt, s, bits, &mut sc)?;
     }
     let t3 = clock::since(t);
     // 4. Polish: merge neighbours that are cheaper together, split blocks that are cheaper apart.
     if opt.split && opt.polish {
-        polish(data, m, opt, &mut plans, &mut sc);
+        polish(data, m, opt, &mut plans, &mut sc)?;
     }
     if dbg {
         eprintln!("  global {:?}, split {:?}, blocks {:?}, polish {:?}", t1, t2 - t1, t3 - t2, clock::since(t) - t3);
     }
-    plans
+    Ok(plans)
 }
 
-fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &mut ParseScratch) {
+fn polish(
+    data: &[u8],
+    m: &Matches,
+    opt: &Options,
+    plans: &mut Vec<Plan>,
+    sc: &mut ParseScratch,
+) -> Result<(), TryReserveError> {
     // A merge or split that was turned down is turned down again while its blocks are the same, so the
     // second pass skips those (blocks get a new id whenever they change); the result is unchanged.
     let mut ids: Vec<usize> = (0..plans.len()).collect();
@@ -353,14 +399,15 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
             }
             let (pa, pb) = (&plans[k], &plans[k + 1]);
             let apart = pa.bits + pb.bits;
-            let mut joined: Vec<Sym> = Vec::with_capacity(pa.syms.len() + pb.syms.len());
+            let mut joined: Vec<Sym> = Vec::new();
+            room(&mut joined, pa.syms.len() + pb.syms.len(), true)?;
             joined.extend_from_slice(&pa.syms);
             joined.extend_from_slice(&pb.syms);
             let (a, b) = (pa.a, pb.b);
             let together = price(&Hist::of(&joined), b - a, r);
             // Merging lets one parse span both, so re-parse before judging when it is close.
             if together <= apart + (apart * merge_percent / 100).min(merge_bits) {
-                let (better, bits) = exact(data, a, b, m, opt, joined, together, sc);
+                let (better, bits) = exact(data, a, b, m, opt, joined, together, sc)?;
                 if bits < apart {
                     plans[k] = Plan { a, b, syms: better, bits };
                     plans.remove(k + 1);
@@ -409,10 +456,11 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
             let cut = best.1;
             let mid = p.a + p.syms[..cut].iter().map(|x| x.span()).sum::<usize>();
             let (a, b) = (p.a, p.b);
-            let part = |syms: &[Sym], len: usize| (syms.to_vec(), price(&Hist::of(syms), len, r));
-            let ((l, l_bits), (right, r_bits)) = (part(&p.syms[..cut], mid - a), part(&p.syms[cut..], b - mid));
-            let (l, l_bits) = exact(data, a, mid, m, opt, l, l_bits, sc);
-            let (right, r_bits) = exact(data, mid, b, m, opt, right, r_bits, sc);
+            let part =
+                |syms: &[Sym], len: usize| Ok::<_, TryReserveError>((copied(syms)?, price(&Hist::of(syms), len, r)));
+            let ((l, l_bits), (right, r_bits)) = (part(&p.syms[..cut], mid - a)?, part(&p.syms[cut..], b - mid)?);
+            let (l, l_bits) = exact(data, a, mid, m, opt, l, l_bits, sc)?;
+            let (right, r_bits) = exact(data, mid, b, m, opt, right, r_bits, sc)?;
             if l_bits + r_bits < whole {
                 plans[k] = Plan { a, b: mid, syms: l, bits: l_bits };
                 plans.insert(k + 1, Plan { a: mid, b, syms: right, bits: r_bits });
@@ -430,6 +478,7 @@ fn polish(data: &[u8], m: &Matches, opt: &Options, plans: &mut Vec<Plan>, sc: &m
             break;
         }
     }
+    Ok(())
 }
 
 /// Entropy-priced rounds: price symbols by how often the current parse uses them, re-parse, repeat.
@@ -441,23 +490,25 @@ fn refine(
     opt: &Options,
     start: Vec<Sym>,
     sc: &mut ParseScratch,
-) -> (Vec<Sym>, u64) {
+) -> Result<(Vec<Sym>, u64), TryReserveError> {
     let r = &opt.rules;
     let mut stats = Hist::of(&start);
     let mut best_bits = price(&stats, b - a, r);
     let mut best = start;
     let mut last_bits = best_bits;
-    let mut cur = Vec::with_capacity(best.len());
+    let mut cur = Vec::new();
+    room(&mut cur, best.len(), true)?;
     let mut stuck = 0;
     let stuck_rounds = rule!(r, "stuck_rounds") as u64;
     for it in 0..opt.iterations {
         cur.clear();
-        optimal_nice(data, a, b, m, &Costs::entropy(&stats, r), false, opt.nice, sc, &mut cur);
+        optimal_nice(data, a, b, m, &Costs::entropy(&stats, r), false, opt.nice, sc, &mut cur)?;
         let h = Hist::of(&cur);
         let bits = price(&h, b - a, r);
         if bits < best_bits {
             best_bits = bits;
-            best.clone_from(&cur);
+            // (`cur` is cleared before it is parsed into again.)
+            std::mem::swap(&mut best, &mut cur);
         }
         if bits >= last_bits {
             stuck += 1;
@@ -472,7 +523,7 @@ fn refine(
         }
         last_bits = bits;
     }
-    (best, best_bits)
+    Ok((best, best_bits))
 }
 
 fn blend(new: &Hist, old: &Hist, salt: u64, r: &FlateRules) -> Hist {
@@ -503,11 +554,12 @@ fn exact(
     start: Vec<Sym>,
     start_bits: u64,
     sc: &mut ParseScratch,
-) -> (Vec<Sym>, u64) {
+) -> Result<(Vec<Sym>, u64), TryReserveError> {
     let r = &opt.rules;
     let mut best_bits = start_bits;
     let mut best = start;
-    let mut cur = Vec::with_capacity(best.len());
+    let mut cur = Vec::new();
+    room(&mut cur, best.len(), true)?;
     // Which tries a round makes (a set of bits), and what each charges over the longest code for a symbol
     // without a code.
     let tries = rule!(r, "exact_tries");
@@ -538,7 +590,7 @@ fn exact(
                 continue;
             }
             cur.clear();
-            optimal_nice(data, a, b, m, costs, alt, opt.nice, sc, &mut cur);
+            optimal_nice(data, a, b, m, costs, alt, opt.nice, sc, &mut cur)?;
             let h = Hist::of(&cur);
             if !alt && all_coded(&h, &code) {
                 coded_at = missing;
@@ -546,7 +598,8 @@ fn exact(
             let bits = price(&h, b - a, r);
             if bits < best_bits {
                 best_bits = bits;
-                best.clone_from(&cur);
+                // (`cur` is cleared before it is parsed into again.)
+                std::mem::swap(&mut best, &mut cur);
                 improved = true;
             }
         }
@@ -554,7 +607,7 @@ fn exact(
             break;
         }
     }
-    (best, best_bits)
+    Ok((best, best_bits))
 }
 
 /// Whether every symbol of `h` has a code.
@@ -572,10 +625,10 @@ fn same_costs(x: &Costs, y: &Costs) -> bool {
 }
 
 /// Chooses block boundaries by dynamic programming over candidate split points.
-fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
+fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Result<Vec<Plan>, TryReserveError> {
     let n = syms.len();
     if n < rule!(rules, "split_min_symbols") {
-        return vec![Plan { a, b, syms, bits: 0 }];
+        return Ok(vec![Plan { a, b, syms, bits: 0 }]);
     }
     let g = (n / rule!(rules, "split_step_div")).max(rule!(rules, "split_step_min"));
     let mut cand: Vec<usize> = (0..n).step_by(g).collect();
@@ -585,7 +638,8 @@ fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
     let k = cand.len();
     // Byte position of every candidate and prefix histograms.
     let mut pos = Vec::with_capacity(k);
-    let mut pref: Vec<Hist> = Vec::with_capacity(k);
+    let mut pref: Vec<Hist> = Vec::new();
+    room(&mut pref, k, true)?;
     let mut h = Hist { ll: [0; LITLEN_SYMS], d: [0; DIST_SYMS] };
     let mut bytes = a;
     let mut si = 0;
@@ -614,7 +668,7 @@ fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
     // block from candidate i to j: `data[i * k + j]` its data bits, or fewer; `low[i]`, for the current j, its
     // bits, or fewer when it was not priced (`priced[i]` is the last j it was priced for).
     let margin = rule!(rules, "split_skip_margin") as u64;
-    let (mut data, mut low, mut priced) = (vec![0u32; k * k], vec![0u64; k], vec![0usize; k]);
+    let (mut data, mut low, mut priced) = (filled(k * k, 0u32)?, vec![0u64; k], vec![0usize; k]);
     let mut best = vec![u64::MAX; k];
     let mut from = vec![0usize; k];
     best[0] = 0;
@@ -687,13 +741,13 @@ fn split(a: usize, b: usize, syms: Vec<Sym>, rules: &FlateRules) -> Vec<Plan> {
     let mut plans = Vec::with_capacity(idx.len() - 1);
     let mut byte = a;
     for w in idx.windows(2) {
-        let s: Vec<Sym> = syms[w[0]..w[1]].to_vec();
+        let s: Vec<Sym> = copied(&syms[w[0]..w[1]])?;
         let len: usize = s.iter().map(|x| x.span()).sum();
         plans.push(Plan { a: byte, b: byte + len, syms: s, bits: 0 });
         byte += len;
     }
     debug_assert_eq!(byte, b);
-    plans
+    Ok(plans)
 }
 
 #[cfg(test)]
@@ -733,8 +787,8 @@ mod tests {
                 let opt = Options { segment: seg, ..opt };
                 let plans = |k: usize| {
                     let (a, b) = at(k);
-                    let m = find_matches(&data, a, b, opt.max_chain, opt.alternatives, &opt.rules);
-                    optimize_segment(&data, a, b, &m, &opt)
+                    let m = find_matches(&data, a, b, opt.max_chain, opt.alternatives, &opt.rules).unwrap();
+                    optimize_segment(&data, a, b, &m, &opt).unwrap()
                 };
                 let (p2, p3) = (plans(2), plans(3));
                 assert_eq!(p2.len(), p3.len());
@@ -790,13 +844,13 @@ mod tests {
         cases.push(([&head[..seg], &u[..seg].repeat(10)].concat(), seg, 2 + 2));
         for (n, (data, seg, like)) in cases.iter().enumerate() {
             let opt = Options { segment: *seg, ..Options::quick() };
-            let want = deflate_with(data, &opt, false);
+            let want = deflate_with(data, &opt, false).unwrap();
             assert_eq!(crate::flate::inflate(&want, data.len() + 1).unwrap().data, *data, "case {n}");
             // Threads and jitter seeds (0: no jitter).
             for (t, seed) in [(1, 0), (2, 1), (2, 2), (4, 3), (4, 4)] {
                 let o = Options { pool: Some(Pool::new(t)), ..opt.clone() };
                 REUSED.set(0);
-                let got = par::jitter::with(seed, || deflate_with(data, &o, true));
+                let got = par::jitter::with(seed, || deflate_with(data, &o, true)).unwrap();
                 assert!(got == want, "case {n}, {t} threads, seed {seed}");
                 assert_eq!(REUSED.get(), *like, "case {n}");
             }
@@ -825,7 +879,7 @@ mod tests {
             for (missing, alt) in [(maxlen + 1.0, false), (maxlen + 4.0, false), (maxlen + 1.0, opt.alternatives)] {
                 let costs = Costs::lengths(&code.ll, &code.d, missing);
                 let mut cur = Vec::new();
-                optimal_nice(data, a, b, m, &costs, alt, opt.nice, &mut sc, &mut cur);
+                optimal_nice(data, a, b, m, &costs, alt, opt.nice, &mut sc, &mut cur).unwrap();
                 if let Some(e) = made.iter().find(|e| e.0 == alt && same_costs(&e.1, &costs)) {
                     assert!(e.2 == cur, "the same prices gave another parse");
                     repeats += 1;
@@ -879,6 +933,49 @@ mod tests {
     }
 
     #[test]
+    fn no_room_at_any_reservation_is_an_error_and_the_rest_is_the_same_bytes() {
+        use crate::flate::fault::ROOMS;
+        // The samples; a Fibonacci word, where each position repeats text at ever farther distances and at ever
+        // greater lengths, so that the match finder's steps outgrow the room they start with; then noise that only
+        // a stored block keeps.
+        let mut s = 5u64;
+        let mut data: Vec<u8> = samples()[1..4].concat();
+        data.truncate(24_000);
+        let (mut fib, mut before) = (b"ab".to_vec(), b"a".to_vec());
+        while fib.len() < 12_000 {
+            let next = [&fib[..], &before[..]].concat();
+            before = std::mem::replace(&mut fib, next);
+        }
+        data.extend_from_slice(&fib[..12_000]);
+        data.extend((0..6_000).map(|_| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s as u8
+        }));
+        let mut opts: Vec<Options> = [0u8, 20, 40, 100].iter().map(|&e| Options::effort(e)).collect();
+        opts.extend((1..=crate::flate::fast::LEVELS).map(|l| Options { fast: l, ..Options::quick() }));
+        // The reservations each setting makes on this data: one taken with an abort instead leaves its count short.
+        // (A change to an encoder's buffers changes them: each new buffer asks with `room`.)
+        let reservations = [42, 101, 127, 241, 9, 7, 9, 9, 9, 7, 9, 26, 26, 42, 42, 42];
+        for (o, opt) in opts.iter().enumerate() {
+            ROOMS.set((0, None));
+            let z = try_deflate_zlib(&data, opt).unwrap();
+            let calls = ROOMS.get().0;
+            assert_eq!(crate::flate::inflate(&z[2..z.len() - 4], usize::MAX).unwrap().data, data);
+            assert_eq!(calls, reservations[o], "options {o}");
+            // Every reservation up to 40, then a spread of the rest.
+            for k in (1..=calls).filter(|&k| k <= 40 || k % 17 == 0 || k == calls) {
+                ROOMS.set((0, Some(k)));
+                assert!(try_deflate_zlib(&data, opt).is_err(), "options {o}: reservation {k} of {calls}");
+            }
+            ROOMS.set((0, None));
+            assert_eq!(try_deflate_zlib(&data, opt).unwrap(), z);
+            eprintln!("options {o}: {calls} reservations");
+        }
+    }
+
+    #[test]
     fn the_split_search_passes_over_only_blocks_that_can_not_win() {
         // With the largest margin nothing is passed over but what another block already beats without any bits.
         let mut every = FlateRules::default();
@@ -888,12 +985,13 @@ mod tests {
         let mut data = samples();
         data.push(data.concat());
         for data in data {
-            let m = find_matches(&data, 0, data.len(), 64, false, &r);
+            let m = find_matches(&data, 0, data.len(), 64, false, &r).unwrap();
             for a in [0, data.len() / 3] {
                 let mut syms = Vec::new();
-                greedy(&data, a, data.len(), &m, &mut syms);
-                let plans =
-                    |r| -> Vec<_> { split(a, data.len(), syms.clone(), r).iter().map(|p| (p.a, p.b)).collect() };
+                greedy(&data, a, data.len(), &m, &mut syms).unwrap();
+                let plans = |r| -> Vec<_> {
+                    split(a, data.len(), syms.clone(), r).unwrap().iter().map(|p| (p.a, p.b)).collect()
+                };
                 assert_eq!(plans(&r), plans(&every));
                 split_up += plans(&r).len() - 1;
             }
@@ -916,7 +1014,7 @@ mod tests {
         assert_eq!(syms.len(), 160 * 2048);
         let mut every = FlateRules::default();
         assert!(every.set("split_skip_margin", 1 << 30));
-        let cuts = |r| -> Vec<_> { split(0, syms.len(), syms.clone(), r).iter().map(|p| p.b).collect() };
+        let cuts = |r| -> Vec<_> { split(0, syms.len(), syms.clone(), r).unwrap().iter().map(|p| p.b).collect() };
         assert_eq!(cuts(&FlateRules::default()), cuts(&every));
     }
 
@@ -933,15 +1031,15 @@ mod tests {
         for opt in &opts {
             for data in samples() {
                 let n = data.len();
-                let m = find_matches(&data, 0, n, opt.max_chain, opt.alternatives, &opt.rules);
+                let m = find_matches(&data, 0, n, opt.max_chain, opt.alternatives, &opt.rules).unwrap();
                 for (a, b) in [(0, n), (0, n / 2), (n / 3, n)] {
                     let mut sc = ParseScratch::default();
                     let mut first = Vec::new();
-                    optimal_nice(&data, a, b, &m, &Costs::fixed(), false, opt.nice, &mut sc, &mut first);
-                    let (start, bits) = refine(&data, a, b, &m, opt, first, &mut sc);
+                    optimal_nice(&data, a, b, &m, &Costs::fixed(), false, opt.nice, &mut sc, &mut first).unwrap();
+                    let (start, bits) = refine(&data, a, b, &m, opt, first, &mut sc).unwrap();
                     // The price the rounds give is the price of the symbols they give.
                     assert_eq!(bits, price(&Hist::of(&start), b - a, &opt.rules));
-                    let (got, bits) = exact(&data, a, b, &m, opt, start.clone(), bits, &mut sc);
+                    let (got, bits) = exact(&data, a, b, &m, opt, start.clone(), bits, &mut sc).unwrap();
                     assert_eq!(bits, price(&Hist::of(&got), b - a, &opt.rules));
                     let (want, r) = exact_every_parse(&data, a, b, &m, opt, start);
                     assert!(got == want, "{opt:?} on {a}..{b} of {n} bytes");

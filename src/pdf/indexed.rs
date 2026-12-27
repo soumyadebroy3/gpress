@@ -19,6 +19,7 @@
 //! /DefaultRGB), which gives DeviceGray and DeviceRGB the meaning of another colour space, is written this way.
 //! What only the object table can say (masks, default colour spaces) is `allowed`'s to answer, from a `Table`.
 
+use super::filters::{zeros, FilterError};
 use super::object::{Dict, Obj};
 use std::collections::{BTreeMap, HashSet};
 
@@ -85,11 +86,12 @@ pub fn allowed(n: u32, d: &Dict, objs: &BTreeMap<u32, (u16, Obj)>, table: &Table
 
 /// The image of dictionary `d` and samples `px` (its general filters decoded, a predictor undone) as an Indexed
 /// image: its dictionary, without filters, and its indexes. None when it is not one to write this way (see the
-/// module notes; `allowed` is the caller's to ask).
-pub fn convert(d: &Dict, px: &[u8]) -> Option<(Dict, Vec<u8>)> {
-    let (m, w, h) = plain_image(d)?;
-    if (w as u64).checked_mul(h as u64)?.checked_mul(m as u64)? != px.len() as u64 {
-        return None;
+/// module notes; `allowed` is the caller's to ask). The indexes are taken with `filters::zeros` (`NoMemory` without
+/// room).
+pub fn convert(d: &Dict, px: &[u8]) -> Result<Option<(Dict, Vec<u8>)>, FilterError> {
+    let Some((m, w, h)) = plain_image(d) else { return Ok(None) };
+    if (w as u64).checked_mul(h as u64).and_then(|n| n.checked_mul(m as u64)) != Some(px.len() as u64) {
+        return Ok(None);
     }
     let most = if m == 1 { 16 } else { 256 };
     // A colour as a number, which sorts as its bytes do.
@@ -104,20 +106,21 @@ pub fn convert(d: &Dict, px: &[u8]) -> Option<(Dict, Vec<u8>)> {
         last = c;
         if let Err(at) = colours.binary_search(&c) {
             if colours.len() == most {
-                return None;
+                return Ok(None);
             }
             colours.insert(at, c);
         }
     }
     let bits = index_bits(colours.len());
     let row = (w * bits).div_ceil(8);
-    let mut out = vec![0u8; row * h];
+    let mut out = zeros(row * h)?;
     let (mut last, mut index) = (u32::MAX, 0u8);
     for (line, packed) in px.chunks_exact(w * m).zip(out.chunks_exact_mut(row)) {
         for (x, c) in line.chunks_exact(m).map(key).enumerate() {
             if c != last {
                 last = c;
-                index = colours.binary_search(&c).ok()? as u8;
+                let Ok(i) = colours.binary_search(&c) else { return Ok(None) };
+                index = i as u8;
             }
             packed[x * bits / 8] |= index << (8 - bits - x * bits % 8);
         }
@@ -126,11 +129,11 @@ pub fn convert(d: &Dict, px: &[u8]) -> Option<(Dict, Vec<u8>)> {
     let mut d2 = d.clone();
     d2.remove(b"Filter");
     d2.remove(b"DecodeParms");
-    let base = d.get(b"ColorSpace")?.clone();
+    let Some(base) = d.get(b"ColorSpace").cloned() else { return Ok(None) };
     let space = vec![Obj::Name(b"Indexed".to_vec()), base, Obj::Int(colours.len() as i64 - 1), Obj::Str(table)];
     d2.set(b"ColorSpace", Obj::Array(space));
     d2.set(b"BitsPerComponent", Obj::Int(bits as i64));
-    Some((d2, out))
+    Ok(Some((d2, out)))
 }
 
 /// For the self-check: the stream of dictionary `b` and content `indexes` is the image of dictionary `a` and
@@ -201,7 +204,7 @@ mod tests {
                 let a = image(&format!("/ColorSpace {cs} /Filter /FlateDecode /Intent /Perceptual"), w, 40);
                 let px = samples(n, m, w, 40);
                 let used = px.chunks(m).collect::<std::collections::BTreeSet<_>>();
-                let (b, idx) = convert(&a, &px).unwrap_or_else(|| panic!("{n} colours of {m}, width {w}"));
+                let (b, idx) = convert(&a, &px).unwrap().unwrap_or_else(|| panic!("{n} colours of {m}, width {w}"));
                 assert_eq!(b.get(b"BitsPerComponent"), Some(&Obj::Int(index_bits(used.len()) as i64)));
                 assert_eq!(idx.len(), (w * index_bits(used.len())).div_ceil(8) * 40);
                 if w * 40 >= n {
@@ -231,17 +234,17 @@ mod tests {
     #[test]
     fn more_colours_than_an_index_pays_for_are_left() {
         let rgb = image("/ColorSpace /DeviceRGB", 20, 20);
-        assert!(convert(&rgb, &samples(256, 3, 20, 20)).is_some());
+        assert!(convert(&rgb, &samples(256, 3, 20, 20)).unwrap().is_some());
         let mut px = samples(256, 3, 20, 20);
         px[1] = 255; // a 257th colour
-        assert!(convert(&rgb, &px).is_none());
+        assert!(convert(&rgb, &px).unwrap().is_none());
         // One component: an index of 8 bits is no smaller than the sample.
         let grey = image("/ColorSpace /DeviceGray", 20, 20);
-        assert!(convert(&grey, &samples(16, 1, 20, 20)).is_some());
-        assert!(convert(&grey, &samples(17, 1, 20, 20)).is_none());
+        assert!(convert(&grey, &samples(16, 1, 20, 20)).unwrap().is_some());
+        assert!(convert(&grey, &samples(17, 1, 20, 20)).unwrap().is_none());
         // Samples that are not exactly the image's.
-        assert!(convert(&rgb, &samples(4, 3, 20, 19)).is_none());
-        assert!(convert(&rgb, &samples(4, 3, 20, 21)).is_none());
+        assert!(convert(&rgb, &samples(4, 3, 20, 19)).unwrap().is_none());
+        assert!(convert(&rgb, &samples(4, 3, 20, 21)).unwrap().is_none());
     }
 
     #[test]
@@ -267,12 +270,12 @@ mod tests {
             ("/ColorSpace /RGB", false),
             ("", false),
         ] {
-            assert_eq!(convert(&image(extra, 10, 10), &px).is_some(), ok, "{extra}");
+            assert_eq!(convert(&image(extra, 10, 10), &px).unwrap().is_some(), ok, "{extra}");
         }
         let sixteen = dict("<< /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 16 /ColorSpace /DeviceRGB >>");
-        assert!(convert(&sixteen, &px).is_none());
+        assert!(convert(&sixteen, &px).unwrap().is_none());
         let form = dict("<< /Subtype /Form /Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /DeviceRGB >>");
-        assert!(convert(&form, &px).is_none());
+        assert!(convert(&form, &px).unwrap().is_none());
         // A size that is none, and a width whose row can't be counted in bits.
         for (w, h, ok) in [(10, 10, true), (0, 10, false), (10, -1, false), (i64::MAX / 2, 1, false)] {
             let d = format!("<< /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 8 /ColorSpace /DeviceGray >>");
@@ -312,7 +315,7 @@ mod tests {
     fn another_dictionary_or_colour_space_is_not_the_same_image() {
         let a = image("/ColorSpace /DeviceRGB /Name /Im1", 9, 9);
         let px = samples(5, 3, 9, 9);
-        let (b, idx) = convert(&a, &px).unwrap();
+        let (b, idx) = convert(&a, &px).unwrap().unwrap();
         assert!(same_image(&a, &px, &b, &idx));
         let with = |f: &dyn Fn(&mut Dict)| {
             let mut d = b.clone();

@@ -600,6 +600,33 @@ fn lzw_zeros(n: usize) -> Vec<u8> {
     out
 }
 
+/// No memory for the work of a stream's encoder is the same error, exit 11 with nothing written, never an abort: a
+/// page drawn by 1 MiB of lines at effort 40 under address-space limits that hold its decoded bytes but not all of
+/// the strong encoder's working sets (without fallible reservations in the encoder, each of these aborted inside it).
+#[cfg(target_os = "linux")]
+#[test]
+fn no_memory_for_an_encoder_is_an_error() {
+    let (dir, _) = folder("no-memory-encoder");
+    let z = flate::deflate_zlib(&input(1 << 20), &Options::effort(0));
+    std::fs::write(dir.join("page.pdf"), page_pdf(&[stream(" /Filter /FlateDecode", &z)])).unwrap();
+    let run = |limit_kib: &str| {
+        let _ = std::fs::remove_file(dir.join("out.pdf"));
+        Command::new("bash")
+            .current_dir(&dir)
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
+            .args(["optimize", "page.pdf", "out.pdf", "--threads", "1", "--effort", "40"])
+            .output()
+            .unwrap()
+    };
+    for limit in ["16000", "28000", "40000"] {
+        let r = run(limit);
+        assert_eq!(r.status.code(), Some(11), "{limit} KiB: {}", String::from_utf8_lossy(&r.stderr));
+        assert!(!dir.join("out.pdf").exists(), "{limit} KiB");
+    }
+    assert!(run("unlimited").status.success() && dir.join("out.pdf").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Eight streams of 20 MiB each at eight threads under an address-space limit of 500,000 KiB: fewer threads run, the
 /// CLI says so, and the output is the same as at one thread without a limit (at eight threads the decoded copies and
 /// glibc's heaps took more than the limit, and the process aborted). With glibc on a 64-bit machine each thread counts

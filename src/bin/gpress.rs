@@ -49,7 +49,7 @@
 //! 3 archive version, 4 internal error (a caught panic: a bug), 5 invalid options, 6 time budget, 7 declared
 //! length over the limit or memory, 8 needs the existing library, 9 decoded bytes over the limit, 10 needs a
 //! feature this build leaves out, such as pack and unpack without `archive`, 11 out of memory for a stream's
-//! decoded bytes or a copy of them); 2 for a usage or file error.
+//! work); 2 for a usage or file error.
 #![deny(unsafe_code)]
 
 use gpress::{flate, par};

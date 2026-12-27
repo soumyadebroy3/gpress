@@ -24,8 +24,8 @@
 //! guards here and in the library catch nothing. A bug in the engine therefore traps the module
 //! (`WebAssembly.RuntimeError` in the host, like a failed memory growth) instead of returning code 4; the
 //! wrapper in `js/gpress.ts` turns the trap into a `GpressError` with that code and the instance must then
-//! be loaded again. One failed growth is no trap: no room for the decoded bytes of a stream, or a copy of them,
-//! in optimize returns 11, and the instance goes on. The guards stay for the native build of this crate (the tests) and for a host that
+//! be loaded again. One failed growth is no trap: no room for most of the work on a stream in optimize
+//! returns 11 (SECURITY.md's out-of-memory row lists the work that still traps), and the instance goes on. The guards stay for the native build of this crate (the tests) and for a host that
 //! builds it with unwinding.
 //!
 //! Sizes are 32-bit here: the host refuses inputs of 2 GiB and more before they reach the module, and the

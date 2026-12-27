@@ -25,6 +25,30 @@ impl BitWriter {
         BitWriter { out, acc: 0, n: 0, reach: 0 }
     }
 
+    /// Room for `bits` more bits written with `put`, asked for without an abort before them: the capacity their
+    /// words would grow the output to one by one (each asks for 4 bytes, which doubles a full output, to 8 bytes
+    /// at least), so no `put` among them grows it and the capacity after them is the one it always was.
+    pub fn room(&mut self, bits: u64) -> Result<(), std::collections::TryReserveError> {
+        let words = (self.n as u64 + bits) / 32;
+        let Some(need) = usize::try_from(words * 4).ok().and_then(|b| b.checked_add(self.out.len())) else {
+            return super::room(&mut self.out, usize::MAX, true);
+        };
+        let mut cap = self.out.capacity();
+        if need <= cap {
+            return Ok(());
+        }
+        while cap < need {
+            cap = cap.saturating_mul(2).max(8);
+        }
+        let more = cap - self.out.len();
+        super::room(&mut self.out, more, true)
+    }
+
+    /// Room for the bytes `align` adds, asked for as `align` asks for them.
+    pub fn align_room(&mut self) -> Result<(), std::collections::TryReserveError> {
+        super::room(&mut self.out, self.n.div_ceil(8) as usize, false)
+    }
+
     /// Writes the low `count` bits of `value` (count <= 32).
     #[inline]
     pub fn put(&mut self, value: u32, count: u32) {
@@ -60,6 +84,50 @@ impl BitWriter {
     pub fn finish(mut self) -> Vec<u8> {
         self.align();
         self.out
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::BitWriter;
+
+    #[test]
+    fn room_takes_the_capacities_the_writes_take_and_no_write_grows_the_output() {
+        let mut s = 7u64;
+        let mut rnd = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for hint in [0usize, 1, 3, 5, 64, 1000, 4097] {
+            // `a` only writes; `b` takes its room before each run of writes, then aligns and adds bytes as a
+            // stored block does.
+            let (mut a, mut b) = (BitWriter::with_capacity(hint), BitWriter::with_capacity(hint));
+            for _ in 0..400 {
+                let counts: Vec<u32> = (0..rnd() % 3000).map(|_| (rnd() % 33) as u32).collect();
+                b.room(counts.iter().map(|&c| c as u64).sum()).unwrap();
+                let cap = b.out.capacity();
+                for &c in &counts {
+                    let v = if c == 32 { rnd() as u32 } else { rnd() as u32 & ((1u32 << c) - 1) };
+                    a.put(v, c);
+                    b.put(v, c);
+                }
+                assert_eq!(b.out.capacity(), cap, "a write grew the output");
+                assert_eq!(a.out.capacity(), b.out.capacity(), "another capacity than the writes take");
+                if rnd() % 4 == 0 {
+                    let bytes: Vec<u8> = (0..rnd() % 70_000).map(|_| rnd() as u8).collect();
+                    a.align();
+                    a.put_bytes(&bytes);
+                    b.align_room().unwrap();
+                    b.align();
+                    super::super::room(&mut b.out, bytes.len(), false).unwrap();
+                    b.put_bytes(&bytes);
+                    assert_eq!(a.out.capacity(), b.out.capacity());
+                }
+            }
+            assert_eq!(a.out, b.out);
+        }
     }
 }
 

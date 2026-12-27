@@ -6,13 +6,15 @@ pub fn adler32(data: &[u8]) -> u32 {
     adler32_more(1, data)
 }
 
-/// Wraps raw Deflate data: header 78 DA (32K window, "maximum compression") and the Adler-32 of `original`.
-pub fn wrap(raw: &[u8], original: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len() + 6);
+/// Wraps raw Deflate data: header 78 DA (32K window, "maximum compression") and the Adler-32 of `original`. Its
+/// room is asked for without an abort.
+pub fn wrap(raw: &[u8], original: &[u8]) -> Result<Vec<u8>, std::collections::TryReserveError> {
+    let mut out = Vec::new();
+    super::room(&mut out, raw.len() + 6, true)?;
     out.extend_from_slice(&[0x78, 0xDA]);
     out.extend_from_slice(raw);
     out.extend_from_slice(&adler32(original).to_be_bytes());
-    out
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

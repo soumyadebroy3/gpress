@@ -331,7 +331,7 @@ Errors are a plain `Error` enum with a stable numeric code and a message without
 | 3 | unsupported archive version | 8 | needs the existing library |
 | 4 | internal | 9 | declared decoded total over the limit |
 | 5 | invalid options | 10 | needs a part this build leaves out ([building only what a product needs](docs/reference.md#building-only-what-a-product-needs)) |
-| | | 11 | out of memory for the decoded bytes of a stream or a copy its job makes of them (optimize; no output) |
+| | | 11 | out of memory for the work on a stream (optimize; no output) |
 
 `Optimized.outcome` says what happened: `Smaller` with a `Report` (objects, streams re-encoded and kept, object
 streams, JPEGs given new tables, fax and other 1-bit images written as JBIG2, images written as Indexed, how the
@@ -419,8 +419,9 @@ single-threaded and has no clock (so no time budget: run it in a Web Worker to k
 end it when it has taken too long). It is built with `panic = "abort"` (`wasm32-unknown-unknown` aborts on a
 panic anyway), so the panic guard that turns a bug into `Error::Internal` natively catches nothing there: a bug,
 or most other failed memory growth in the engine, traps the module, and the wrapper turns the trap into a
-`GpressError` with code 4 and marks the instance dead (load a fresh one); no room for the decoded bytes of one of
-the file's streams is code 11 instead, after which the instance can be used again. Sizes are 32-bit inside it: the
+`GpressError` with code 4 and marks the instance dead (load a fresh one); no room for most of the work on one of
+the file's streams is code 11 instead, after which the instance can be used again (SECURITY.md's out-of-memory row
+lists the work that still traps: a JPEG's new tables and JBIG2 among it). Sizes are 32-bit inside it: the
 wrapper refuses inputs of 2 GiB and more. Pages with a Content Security Policy need `'wasm-unsafe-eval'` in its
 `script-src`.
 
