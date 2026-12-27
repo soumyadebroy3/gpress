@@ -630,7 +630,7 @@ fn no_memory_for_an_encoder_is_an_error() {
 /// Eight streams of 20 MiB each at eight threads under an address-space limit of 500,000 KiB: fewer threads run, the
 /// CLI says so, and the output is the same as at one thread without a limit (at eight threads the decoded copies and
 /// glibc's heaps took more than the limit, and the process aborted). With glibc on a 64-bit machine each thread counts
-/// 64 MiB and, but the calling one, a heap of 64 MiB, on top of three copies of the jobs' budget: at its default,
+/// 64 MiB and a heap of 64 MiB, on top of three copies of the jobs' budget: at its default,
 /// 128 MiB, 2 threads would need more than 500 MiB, so 1 runs; with the budget at 64 MiB, 2 run, and 3 would need more.
 #[cfg(target_os = "linux")]
 #[test]

@@ -41,9 +41,9 @@ impl Pool {
 
     /// A pool for as many of `threads` as fit the address-space limit ([`with_room`]). Under a limit a helper waiting
     /// in its own map keeps its slot, so no more helper threads are alive than the pool has threads, each with the
-    /// heap `with_room` counts (but for a moment: a helper gives its slot back before its thread exits, and glibc
-    /// takes its heap back at the exit); without one it lends its slot as the calling thread does ([`map`]), so more
-    /// can be alive, though never more computing.
+    /// heap `with_room` counts (but for a moment: a helper gives its slot back before its thread exits and glibc
+    /// takes its heap back, and a heap a helper started then maps stays mapped, `SECURITY.md`); without one it lends
+    /// its slot as the calling thread does ([`map`]), so more can be alive, though never more computing.
     pub fn fitted(threads: usize, each: usize, held: usize) -> Arc<Pool> {
         Pool::build(with_room(threads, each, held), address_space_limit().is_some())
     }
@@ -178,7 +178,7 @@ const THREAD_HEAP: usize =
 /// counted for `each` bytes and a heap ([`THREAD_HEAP`]), with `held` bytes of the work on top and what the process
 /// maps already. A heap for each thread: the calling thread lends its slot while its helpers finish, so as many
 /// helpers as threads can be alive, and no more in a pool fitted to the limit, where a helper keeps its slot
-/// ([`Pool::fitted`]). At least 1; `threads` without a limit or where it can't be read. Only a thread count: never
+/// ([`Pool::fitted`], but for the moment one ends). At least 1; `threads` without a limit or where it can't be read. Only a thread count: never
 /// the output.
 pub fn with_room(threads: usize, each: usize, held: usize) -> usize {
     let threads = threads.clamp(1, MAX_THREADS);
@@ -280,8 +280,9 @@ impl Pool {
 /// everything. Every free thread joins at the start; later, a pool slot released by another part of the job is
 /// picked up at the next piece. A thread with nothing left to start lends its slot to the rest of the job while its
 /// helpers finish and takes one back before it goes on, so the job never runs more threads than its pool has. In a
-/// pool fitted to an address-space limit only the job's calling thread lends: a helper waiting here keeps its slot,
-/// so no more helper threads are alive than the pool has threads either ([`Pool::fitted`]).
+/// pool fitted to an address-space limit only a thread that is no pool's helper (the job's calling thread) lends: a
+/// helper waiting here keeps its slot, so no more helper threads are alive than the pool has threads either
+/// ([`Pool::fitted`], but for the moment one ends).
 pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
     debug_assert!(order.is_none_or(|o| o.len() == n));
     let at = |k: usize| order.map_or(k, |o| o[k]);
@@ -1130,17 +1131,20 @@ pub(crate) mod tests {
 
     #[test]
     fn more_helpers_than_threads_are_alive_only_without_a_limit() {
-        // The calling thread lends its slot and two helpers each run a map of their own. The first one's other piece
-        // goes to a third helper, and the first, its own piece done, waits for it. Without a limit it lends its
-        // slot, the second one's map starts a fourth helper on it, and four are alive in a pool of three threads. In
-        // a pool fitted to a limit it keeps its slot, so no more helpers are alive than threads (a heap for each).
+        // The calling thread lends its slot and two helpers each run a map of their own (the first one through
+        // `map` or `map_within`). The first one's other piece goes to a third helper, and the first, its own piece
+        // done, waits for it. Without a limit it lends its slot, the second one's map starts a fourth helper on it,
+        // and four are alive in a pool of three threads. In a pool fitted to a limit it keeps its slot, so no more
+        // helpers are alive than threads (a heap for each).
         let within = |ms: u128, done: &dyn Fn() -> bool| {
             let t0 = std::time::Instant::now();
             while !done() && t0.elapsed().as_millis() < ms {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         };
-        for keep in [false, true] {
+        for (keep, budgeted) in [(false, false), (true, false), (false, true), (true, true)] {
+            // Without a limit the fourth helper must come: wait for it as long as `until` does.
+            let wait = if keep { 200 } else { 10_000 };
             let pool = Pool::build(3, keep);
             let (lent, third, fourth) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
             let most = AtomicUsize::new(0);
@@ -1149,23 +1153,29 @@ pub(crate) mod tests {
                 assert!(pool.helper(s, || {
                     assert!(until(|| lent.load(Ordering::SeqCst)));
                     let me = std::thread::current().id();
-                    map(Some(&pool), 2, None, |_| {
+                    let piece = |_| {
                         if std::thread::current().id() == me {
                             assert!(until(|| third.load(Ordering::SeqCst)));
                         } else {
                             third.store(true, Ordering::SeqCst);
                             count();
-                            within(200, &|| fourth.load(Ordering::SeqCst));
+                            within(wait, &|| fourth.load(Ordering::SeqCst));
                             count();
                         }
-                    });
+                    };
+                    if budgeted {
+                        // The first two pieces fit the budget together; the third runs alone after them.
+                        map_within(Some(&pool), None, &[1, 1, 5], 2, piece);
+                    } else {
+                        map(Some(&pool), 2, None, piece);
+                    }
                 }));
                 assert!(pool.helper(s, || {
-                    within(200, &|| third.load(Ordering::SeqCst) && pool.free.load(Ordering::SeqCst) > 0);
+                    within(wait, &|| third.load(Ordering::SeqCst) && pool.free.load(Ordering::SeqCst) > 0);
                     let me = std::thread::current().id();
                     map(Some(&pool), 2, None, |_| {
                         if std::thread::current().id() == me {
-                            within(200, &|| fourth.load(Ordering::SeqCst));
+                            within(wait, &|| fourth.load(Ordering::SeqCst));
                         } else {
                             fourth.store(true, Ordering::SeqCst);
                             count();
@@ -1176,8 +1186,37 @@ pub(crate) mod tests {
                 lent.store(true, Ordering::SeqCst);
             });
             pool.take_back();
-            assert_eq!(most.load(Ordering::SeqCst), if keep { 3 } else { 4 }, "keep {keep}");
+            assert_eq!(most.load(Ordering::SeqCst), if keep { 3 } else { 4 }, "keep {keep}, budgeted {budgeted}");
             all_back(&pool);
+            // The calling thread of a map lends its slot in both modes: its own piece waits for the helper's.
+            let pool = Pool::build(2, keep);
+            let (me, started) = (std::thread::current().id(), AtomicBool::new(false));
+            map(Some(&pool), 2, None, |_| {
+                if std::thread::current().id() == me {
+                    assert!(until(|| started.load(Ordering::SeqCst)));
+                } else {
+                    started.store(true, Ordering::SeqCst);
+                    assert!(until(|| pool.free.load(Ordering::SeqCst) > 0), "keep {keep}: the caller kept its slot");
+                }
+            });
+            all_back(&pool);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fitted_pool_keeps_helpers_slots_only_under_a_limit() {
+        let keep = Pool::fitted(3, 0, 0).keep;
+        assert_eq!(keep, address_space_limit().is_some());
+        if !keep {
+            // The same test again under a limit (bash's `ulimit -v`, in KiB).
+            let me = std::env::current_exe().unwrap();
+            let name = "par::tests::a_fitted_pool_keeps_helpers_slots_only_under_a_limit";
+            let st = std::process::Command::new("bash")
+                .args(["-c", "ulimit -v 64000000 && exec \"$0\" \"$1\" --exact", me.to_str().unwrap(), name])
+                .status()
+                .unwrap();
+            assert!(st.success());
         }
     }
 
