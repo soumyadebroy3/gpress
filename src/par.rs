@@ -26,6 +26,9 @@ pub struct Pool {
     /// Callers waiting for the slot they lent (see `map`), and slots handed to them.
     lent: Mutex<(usize, usize)>,
     back: Condvar,
+    /// Helper threads alive now (tests only).
+    #[cfg(test)]
+    live: AtomicUsize,
 }
 
 impl Pool {
@@ -39,6 +42,8 @@ impl Pool {
             waiting: AtomicUsize::new(0),
             lent: Mutex::new((0, 0)),
             back: Condvar::new(),
+            #[cfg(test)]
+            live: AtomicUsize::new(0),
         })
     }
 
@@ -119,6 +124,8 @@ impl Pool {
         // Refused: the closure, slot included, is dropped, so the slot goes back.
         let ok = spawn(s, move || {
             let _slot = slot;
+            #[cfg(test)]
+            let _live = tests::Live::new(&self.live);
             work();
         })
         .is_some();
@@ -322,10 +329,12 @@ pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: i
 }
 
 /// [`map`] with the pieces in flight held to `budget` between them by their `weights` (one piece each, in index
-/// order). The pieces are cut, in the order given, into runs that fit (a run starts with the next piece whatever
-/// it weighs, so one heavier than `budget` runs alone), and the runs are mapped one after another. The runs
-/// follow from the weights alone and every piece is the same call wherever it lands, so the results are the
-/// same; no thread waits for room. Weights that fit in all, or no pool to share: [`map`] as it is.
+/// order). Pieces start in the order given while those running leave room for the next (one heavier than `budget`
+/// starts when nothing else runs). A piece waiting for room holds no thread: a helper with no piece that has room
+/// ends, and the calling thread lends its slot while it waits, so the slots of the pieces waiting work for the
+/// pieces running (their own maps take them) and the job never runs more threads than its pool has. Every piece is
+/// the same call wherever it lands, so the results are the same. Weights that fit in all, or no pool to share:
+/// [`map`] as it is.
 pub fn map_within<R: Send>(
     pool: Option<&Pool>,
     order: Option<&[usize]>,
@@ -335,28 +344,102 @@ pub fn map_within<R: Send>(
 ) -> Vec<R> {
     let n = weights.len();
     let fits = weights.iter().try_fold(0usize, |sum, &w| sum.checked_add(w).filter(|&s| s <= budget)).is_some();
-    if fits || pool.is_none_or(|p| p.threads < 2) {
-        return map(pool, n, order, f);
-    }
+    let pool = match pool {
+        Some(p) if !fits && p.threads > 1 => p,
+        _ => return map(pool, n, order, f),
+    };
     let at = |k: usize| order.map_or(k, |o| o[k]);
-    let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
-    let mut k = 0;
-    while k < n {
-        let mut held = weights[at(k)];
-        let mut end = k + 1;
-        while end < n && held.checked_add(weights[at(end)]).is_some_and(|h| h <= budget) {
-            held += weights[at(end)];
-            end += 1;
+    // The next piece to start, and what the pieces running hold of the budget and how many they are.
+    let gate = Mutex::new(Gate { next: 0, held: 0, running: 0 });
+    let room = Condvar::new();
+    // Room for piece `k` beside `running` pieces that hold `held`.
+    let room_for = |k: usize, held: usize, running: usize| {
+        k < n && (running == 0 || held.checked_add(weights[at(k)]).is_some_and(|h| h <= budget))
+    };
+    // The next piece, if it has room: it holds its weight from here until it ends.
+    let start = |g: &mut Gate| {
+        room_for(g.next, g.held, g.running).then(|| {
+            let i = at(g.next);
+            g.next += 1;
+            g.held += weights[i];
+            g.running += 1;
+            i
+        })
+    };
+    let results: Vec<Mutex<Option<R>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let run = |i: usize| {
+        let _held = Held(&gate, &room, weights[i]);
+        let r = f(i);
+        *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+    };
+    let help = || loop {
+        // (A statement of its own, so that the lock is let go before the piece runs.)
+        let next = start(&mut gate.lock().unwrap_or_else(|e| e.into_inner()));
+        let Some(i) = next else { break };
+        run(i);
+    };
+    let lend = Lend(pool, Cell::new(false));
+    std::thread::scope(|s| {
+        loop {
+            let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = start(&mut g) {
+                // A helper for each piece after it that has room now, while slots are free.
+                let (mut held, mut more) = (g.held, 0);
+                while more + 1 < pool.threads && room_for(g.next + more, held, g.running + more) {
+                    held += weights[at(g.next + more)];
+                    more += 1;
+                }
+                drop(g);
+                for _ in 0..more {
+                    if !pool.helper(s, help) {
+                        break;
+                    }
+                }
+                run(i);
+            } else if g.next < n {
+                // No room: the slot works for the pieces running until one ends and leaves room for the next.
+                #[cfg(test)]
+                tests::WAITS.set(tests::WAITS.get() + 1);
+                pool.release();
+                while g.next < n && !room_for(g.next, g.held, g.running) {
+                    g = room.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                drop(g);
+                pool.take_back();
+            } else {
+                // Nothing left to start: as `map`'s caller, lend the slot while the helpers finish.
+                if g.running > 0 {
+                    lend.1.set(true);
+                    pool.release();
+                }
+                break;
+            }
         }
-        let run: Vec<usize> = (k..end).map(at).collect();
-        #[cfg(test)]
-        tests::RUNS.set(tests::RUNS.get() + 1);
-        for (&i, r) in run.iter().zip(map(pool, run.len(), None, |j| f(run[j]))) {
-            out[i] = Some(r);
-        }
-        k = end;
+    });
+    drop(lend);
+    results
+        .into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every piece is done"))
+        .collect()
+}
+
+/// What `map_within`'s pieces have started: the next to start, what those running hold and how many they are.
+struct Gate {
+    next: usize,
+    held: usize,
+    running: usize,
+}
+
+/// Gives a piece's weight back to the budget when it ends, even if it panicked.
+struct Held<'a>(&'a Mutex<Gate>, &'a Condvar, usize);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.held -= self.2;
+        g.running -= 1;
+        self.1.notify_all();
     }
-    out.into_iter().map(|r| r.expect("every piece is done")).collect()
 }
 
 /// Random pauses in the pool, so that tests see many orders of events (tests only; nothing in a release
@@ -411,8 +494,24 @@ pub(crate) mod tests {
     thread_local! {
         /// Threads this thread may still start before `spawn` acts as if the system refused (tests only).
         static SPAWNS_LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
-        /// Runs `map_within` started on this thread (tests only).
-        pub(crate) static RUNS: Cell<usize> = const { Cell::new(0) };
+        /// The times a `map_within` called on this thread waited for room (tests only).
+        pub(crate) static WAITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts a helper thread alive while it lives (tests only).
+    pub(super) struct Live<'a>(&'a AtomicUsize);
+
+    impl<'a> Live<'a> {
+        pub(super) fn new(live: &'a AtomicUsize) -> Live<'a> {
+            live.fetch_add(1, Ordering::SeqCst);
+            Live(live)
+        }
+    }
+
+    impl Drop for Live<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     /// While it lives, `spawn` called from this thread succeeds `n` more times, then fails like a system at
@@ -786,26 +885,96 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn runs_follow_the_weights_alone() {
+    fn a_piece_waiting_for_room_holds_no_thread() {
+        // One piece at a time: no helper starts, so no thread waits and every slot stays free for the piece
+        // running.
+        for threads in [2, 4, 8] {
+            let pool = Pool::new(threads);
+            let most = AtomicUsize::new(0);
+            let got = map_within(Some(&pool), None, &[5; 6], 5, |i| {
+                most.fetch_max(pool.live.load(Ordering::SeqCst), Ordering::SeqCst);
+                i
+            });
+            assert_eq!(got, (0..6).collect::<Vec<_>>());
+            assert_eq!(most.into_inner(), 0, "{threads} threads");
+            all_back(&pool);
+        }
+    }
+
+    #[test]
+    fn the_slots_of_the_pieces_waiting_work_for_those_running() {
+        // A light piece, then two heavy ones that don't fit together. A helper starts the first heavy piece while
+        // the caller ends the light one; the caller then waits for room, and its slot goes to the heavy piece's
+        // own map, which so runs on every thread of the pool.
+        for threads in [2, 3, 4] {
+            for seed in [0, 5] {
+                let pool = Pool::new(threads);
+                let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                WAITS.set(0);
+                let got = jitter::with(seed, || {
+                    map_within(Some(&pool), None, &[2, 8, 8], 10, |i| {
+                        if i == 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                            return 0;
+                        }
+                        let leaves = map(Some(&pool), 60, None, |j| {
+                            counted(&now, &most, || {
+                                std::thread::sleep(std::time::Duration::from_millis(2));
+                                j
+                            })
+                        });
+                        leaves.iter().sum::<usize>() + i
+                    })
+                });
+                assert_eq!(got, vec![0, 1771, 1772], "{threads} threads, seed {seed}");
+                assert!(WAITS.get() > 0, "{threads} threads, seed {seed}");
+                assert_eq!(most.into_inner(), threads, "{threads} threads, seed {seed}");
+                all_back(&pool);
+            }
+        }
+    }
+
+    #[test]
+    fn a_piece_starts_when_room_frees_not_when_the_slowest_before_it_ends() {
+        // Three pieces, two of which fit: the third starts once the quick second one ends, while the slow first
+        // one still runs (in runs cut by the weights it would wait for the first). The first ends once it has seen
+        // the third start, or after 10 s.
+        for threads in [2, 3, 4] {
+            let pool = Pool::new(threads);
+            let third = AtomicBool::new(false);
+            let got = map_within(Some(&pool), None, &[5, 5, 5], 10, |i| match i {
+                0 => {
+                    let t0 = std::time::Instant::now();
+                    while !third.load(Ordering::SeqCst) && t0.elapsed().as_secs() < 10 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    third.load(Ordering::SeqCst)
+                }
+                2 => {
+                    third.store(true, Ordering::SeqCst);
+                    true
+                }
+                _ => true,
+            });
+            assert_eq!(got, vec![true; 3], "{threads} threads");
+            all_back(&pool);
+        }
+    }
+
+    #[test]
+    fn a_panic_under_the_budget_gives_the_room_and_the_slots_back() {
+        // The panicking piece's room comes back (else the pieces after it would wait for it for ever).
         let pool = Pool::new(4);
-        let runs = |weights: &[usize], budget: usize| {
-            RUNS.set(0);
-            assert_eq!(map_within(Some(&pool), None, weights, budget, |i| i), (0..weights.len()).collect::<Vec<_>>());
-            RUNS.get()
-        };
-        // Weights that fit in all: one map, as without a budget.
-        assert_eq!(runs(&[10, 20, 30], 60), 0);
-        assert_eq!(runs(&[], 0), 0);
-        // Runs of consecutive pieces while they fit; one heavier than the budget alone.
-        assert_eq!(runs(&[10, 20, 30, 40], 60), 2);
-        assert_eq!(runs(&[100, 0, 0, 10, 50], 60), 2);
-        assert_eq!(runs(&[5, 5, 5], 0), 3);
-        assert_eq!(runs(&[usize::MAX, usize::MAX], usize::MAX), 2);
-        // No pool, or a pool of one thread: one piece at a time already.
-        RUNS.set(0);
-        assert_eq!(map_within(None, None, &[10, 20], 0, |i| i), vec![0, 1]);
-        assert_eq!(map_within(Some(&Pool::new(1)), None, &[10, 20], 0, |i| i), vec![0, 1]);
-        assert_eq!(RUNS.get(), 0);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            map_within(Some(&pool), None, &[3; 12], 6, |i| {
+                if i == 5 {
+                    panic!("test panic");
+                }
+                i
+            })
+        }));
+        assert!(r.is_err());
+        all_back(&pool);
     }
 
     #[test]
