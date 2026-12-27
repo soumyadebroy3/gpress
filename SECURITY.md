@@ -94,9 +94,9 @@ No more stream jobs run at once than there are threads. When their weights fit i
 every free thread when it starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no
 stream job is left to start; when they don't, a job starts only while fewer than T run, whatever slot a job lends.
 Lending adds no job and no thread computing: a thread waiting in a map inside a job holds that job's J, counted
-with the job, or, ranking an image's predictor candidate beside the job's thread, that candidate's input, counted in
-2 x RANK_TOGETHER. Without an address-space limit a helper waiting in its own map lends its slot too (below), and while
-the pieces of an encode run on other threads, the thread that called it keeps the output written so far and the
+with the job, or, ranking an image's predictor candidate beside the job's thread, that candidate's input, counted
+in 2 x RANK_TOGETHER. Without an address-space limit a helper waiting in its own map lends its slot too (below), and
+while the pieces of an encode run on other threads, the thread that called it keeps the output written so far and the
 finished plans of the group's segments (`segments_at_once`), or the fast encoder's finished segments: E counts that
 once for each thread, but with helpers lending more encodes than T can wait so at once, and each thread alive has
 its stack and what its heap keeps after a free. Measured at the default effort and 8 threads, the lower peak of two
@@ -137,14 +137,14 @@ glibc takes its heap back, so a helper started then maps one more, one for each 
 threads under a limit of 2e9 bytes, 1 of 21 runs of three files had 9 helpers and 9 heaps, the others at most 8,
 sampled from /proc every 2 ms). glibc 2.39 (`malloc/arena.c`, `arena_get2`, `alloc_new_heap`) gives a new thread a
 free heap if there is one, else maps a new one while there are fewer than 8 per core (for a moment twice its size,
-to align it, or its own size when that lands aligned); when neither fits under the limit it maps none, and until a
+to align it, or its own size when that lands aligned); when it can do neither under the limit it maps none, and until a
 heap is free (the ended helper's, once its thread exits) that thread's allocations are each mapped on their own, at
 least a page each, after another try to map a heap. glibc never unmaps an arena's first heap, so a heap mapped in
 the moment stays for the rest of the process: the moment costs a heap's room where there is room, and slower small
-allocations for a while where there is not. Without a limit such a helper lends its slot too, so more than T threads can be alive, each with
-a heap, though never more than T computing (8 gray images of 47 MiB had up to 10 helpers alive at 8 threads in three
-runs without a limit). In the formula THREAD is the rule `rewrite_thread_memory`, 64 MiB, for E, 2 x RANK_TOGETHER
-and a stack; three copies of the jobs' bytes, and the output and its check. What is mapped is VmSize when the
+allocations for a while where there is not. Without a limit such a helper lends its slot too, so more than T
+threads can be alive, each with a heap, though never more than T computing (8 gray images of 47 MiB had up to 10
+helpers alive at 8 threads in three runs without a limit). In the formula THREAD is the rule
+`rewrite_thread_memory`, 64 MiB, for E, 2 x RANK_TOGETHER and a stack; three copies of the jobs' bytes, and the output and its check. What is mapped is VmSize when the
 threads start, after the file is read. The limit and VmSize come from /proc/self/limits and /proc/self/status, read
 with the standard library; without them, or without a limit, the count stays as asked. With the defaults and a small
 file that is 1 thread under 512 MB, 4 under 1 GB (10^9 bytes), 7 under 1.42 GB and 8 from about 1.5 GB; with the

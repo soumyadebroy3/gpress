@@ -178,8 +178,8 @@ const THREAD_HEAP: usize =
 /// counted for `each` bytes and a heap ([`THREAD_HEAP`]), with `held` bytes of the work on top and what the process
 /// maps already. A heap for each thread: the calling thread lends its slot while its helpers finish, so as many
 /// helpers as threads can be alive, and no more in a pool fitted to the limit, where a helper keeps its slot
-/// ([`Pool::fitted`], but for the moment one ends). At least 1; `threads` without a limit or where it can't be read. Only a thread count: never
-/// the output.
+/// ([`Pool::fitted`], but for the moment one ends). At least 1; `threads` without a limit or where it can't be read.
+/// Only a thread count: never the output.
 pub fn with_room(threads: usize, each: usize, held: usize) -> usize {
     let threads = threads.clamp(1, MAX_THREADS);
     match free_address_space() {
@@ -364,8 +364,9 @@ pub fn map<R: Send>(pool: Option<&Pool>, n: usize, order: Option<&[usize]>, f: i
 /// the next (one heavier than `budget` starts when nothing else runs): a thread that starts one also starts a helper,
 /// while slots are free, for each piece after it that has room, and a thread that ends one goes on to the next if it
 /// has room, else ends (the thread that ends the last one running always finds room). The calling thread, once no
-/// piece has room for it, lends its slot until the pieces are done, so the slots of the pieces waiting work for the
-/// pieces running (their own maps take them) and the job never runs more threads than its pool has. Every piece is
+/// piece has room for it, lends its slot until the pieces are done (as in [`map`], in a pool fitted to a limit a
+/// helper keeps it), so the slots of the pieces waiting work for the pieces running (their own maps take them) and
+/// the job never runs more threads than its pool has. Every piece is
 /// the same call wherever it lands, so the results are the same. Weights that fit, or no pool to share: [`map`].
 pub fn map_within<R: Send>(
     pool: Option<&Pool>,
@@ -1207,16 +1208,22 @@ pub(crate) mod tests {
     #[test]
     fn a_fitted_pool_keeps_helpers_slots_only_under_a_limit() {
         let keep = Pool::fitted(3, 0, 0).keep;
+        if std::env::var_os("GPRESS_TEST_UNDER_LIMIT").is_some() {
+            // The run below: it must see its limit, and never starts another.
+            assert!(keep, "no limit seen under ulimit -v");
+            return;
+        }
         assert_eq!(keep, address_space_limit().is_some());
         if !keep {
-            // The same test again under a limit (bash's `ulimit -v`, in KiB).
+            // The same test again under a limit (bash's `ulimit -v`, in KiB: under 4 GiB, which a 32-bit usize holds).
             let me = std::env::current_exe().unwrap();
             let name = "par::tests::a_fitted_pool_keeps_helpers_slots_only_under_a_limit";
-            let st = std::process::Command::new("bash")
-                .args(["-c", "ulimit -v 64000000 && exec \"$0\" \"$1\" --exact", me.to_str().unwrap(), name])
-                .status()
+            let out = std::process::Command::new("bash")
+                .env("GPRESS_TEST_UNDER_LIMIT", "1")
+                .args(["-c", "ulimit -v 4000000 && exec \"$0\" \"$1\" --exact", me.to_str().unwrap(), name])
+                .output()
                 .unwrap();
-            assert!(st.success());
+            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
         }
     }
 
