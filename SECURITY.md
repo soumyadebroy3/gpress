@@ -90,22 +90,28 @@ each (44.9 MB) at effort 40, took 193 MiB with 1 thread, 335 to 352 MiB with 2, 
 to about 10% over the formula with 2 threads, under it with 4 and 8. On the 120-file sample it holds by a wide
 margin.
 
-No more stream jobs run at once than there are threads. The stream map takes every free thread when it
-starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no stream job is left
-to start: lending adds no term. (`src/par.rs` `map`, `src/pdf/rewrite.rs`; the test
-`jobs_in_flight_never_exceed_threads` counts the jobs at once.)
+No more stream jobs run at once than there are threads. When their weights fit in BUDGET, the stream map takes
+every free thread when it starts, so a thread comes free, or is lent by a job waiting for its helpers, only once no
+stream job is left to start; when they don't, a job starts only while fewer than T run, whatever slot a job lends.
+Lending adds no term. (`src/par.rs` `map` and `map_within`, `src/pdf/rewrite.rs`; the tests
+`jobs_in_flight_never_exceed_threads` and `a_slot_lent_inside_a_piece_starts_no_piece_beyond_the_pool` count the
+jobs at once.)
 
 The stream jobs running at once decode at most BUDGET between them. A job weighs what its last general filter
 decodes to, as the plan counted it, and what its earlier filters hold (two of their outputs at a time, each at
 most what its input can decode to, `filters::most`, and `max_stream`); a stream kept as it is weighs nothing.
 The jobs start in the order given while those running leave room in BUDGET for the next, one heavier than BUDGET
-when no other runs; a job without room waits for one to end. A job waiting holds no thread: a helper with no job
-that has room ends, and the calling thread lends its slot while it waits, so the slots of the jobs waiting go to
-the jobs running (to their segments' encodes and the side-by-side work of their images, which take a free slot),
-and no more threads run than asked. Every job is the same call wherever it runs, so the output is the same. The
+when no other runs: a thread that starts a job also starts a helper, while slots are free, for each job after it
+that has room, and a thread that ends a job goes on to the next if it has room. A job waiting holds no thread: a
+helper with no job that has room ends (the thread that ends the last job running always finds room for the next),
+and the calling thread, once no
+job has room for it, lends its slot until the jobs are done, so the slots of the jobs waiting go to the jobs running
+(to their segments' encodes and the side-by-side work of their images, which take a free slot), and no more threads
+run than asked. Every job is the same call wherever it runs, so the output is the same. The
 plan's counts run the same way, weighed by what their earlier filters hold (a lone filter is counted without
 holding its output). (`src/par.rs` `map_within`; the tests `pieces_in_flight_weigh_at_most_the_budget`,
-`a_piece_waiting_for_room_holds_no_thread` and `jobs_in_flight_decode_at_most_the_budget`.)
+`a_helper_with_no_piece_that_has_room_ends`, `the_slots_of_the_pieces_waiting_work_for_those_running` and
+`jobs_in_flight_decode_at_most_the_budget`.)
 
 Under an address-space limit (`ulimit -v`, RLIMIT_AS) on Linux, `optimize` runs only as many threads as fit in
 it: the most T, up to the count asked for or the default's, with
@@ -130,18 +136,19 @@ to the new threads, so it can run on fewer threads than fit: slower, with the sa
 (`src/par.rs` `with_room`; the test `the_threads_that_fit_an_address_space_limit`.)
 
 Measured at the default effort (40) and budget, with glibc's mmap threshold held at 640 KiB and its trim threshold
-at 1 MiB, one run each, the peak RSS at 1, 4 and 8 threads in MiB: 16 RGB images of 60 MiB 79, 181, 183; 16 1-bit
-images of 55 MiB 74, 171, 170; 16 page contents of 60 MiB 81, 183, 184; 8 gray images of 47 MiB 65, 143, 155; 16
-streams of ASCIIHex text in Flate, up to 60 MiB of text each, 96, 125, 125; 40 Flate streams of up to 20 MiB of
-zeros 39, 140, 224, and 150 of up to 33 MiB 60, 195, 227; of the corpus, GeoTopo.pdf 64, 165, 279, 2400dpi.pdf 39,
-104, 156 and multipage.pdf 32, 99, 133. The 150 streams decode to 23.7 to 33 MiB each, so three to five fit in 128
-MiB: in three runs each they took 188 to 192 MiB at 4 threads and 232 to 252 at 8, against 199 and 363 to 372
-without the budget; with glibc's own settings, as a program using the library runs, 264 to 277 and 355 to 375,
-against 267 to 281 and 488 to 493. With the budget at 64 MiB they run one or two at a time and take 130 to 133 MiB
-at 4 and 8 threads with the settings above (179 to 207 with glibc's own), in about twice the time (28 to 31 s,
-against 16 to 17 s without the budget). Under an address-space limit of 512 MB with 8 threads asked, with either
-allocator setting, each file of images or contents and each of the three of the corpus ran on 1 thread and was
-written (on 2 with the budget at 64 MiB); without the budget and the fitting each aborted.
+at 1 MiB, one run each, the peak RSS at 1, 4 and 8 threads in MiB: 16 RGB images of 60 MiB 79, 181, 182; 16 1-bit
+images of 55 MiB 74, 170, 171; 16 page contents of 60 MiB 81, 183, 184; 8 gray images of 47 MiB 65, 151, 156; 16
+streams of ASCIIHex text in Flate, up to 60 MiB of text each, 96, 125, 126; 40 Flate streams of up to 20 MiB of
+zeros 39, 140, 231, and 150 of up to 33 MiB 60, 197, 236; of the corpus, GeoTopo.pdf 64, 169, 282, 2400dpi.pdf 39,
+101, 160 and multipage.pdf 32, 99, 133. The 150 streams decode to 23.7 to 33 MiB each, so three to five fit in 128
+MiB: in that run and three more they took 192 to 197 MiB at 4 threads and 236 to 246 at 8, against 199 and 372 to
+381 without the budget in three runs; with glibc's own settings, as a program using the library runs, 272 to 279 and
+372 to 392, against 268 to 269 and 482 to 502 (three runs each). With the budget at 64 MiB they run one or two at a
+time and take 132 to 134 MiB at 4 and 8 threads with the settings above (175 to 198 with glibc's own), in 1.6 to 1.7
+times the time (the best of three runs: 28.2 s against 16.3 s without the budget at 4 threads, 27.2 against 17.0 at
+8). Under an address-space limit of 512 MB with 8 threads asked, with either allocator setting, each file of images
+or contents and each of the three of the corpus ran on 1 thread and was written (on 2 with the budget at 64 MiB);
+without the budget and the fitting each aborted.
 
 The self-check runs on the same threads once the stream jobs are done, and their data and the
 rankings are gone by then. On the pool each decoded copy is at most 16 MiB (`CHECK_ON_POOL`); a stream that
