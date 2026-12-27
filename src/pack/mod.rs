@@ -239,6 +239,9 @@ pub struct PackStats {
     /// Encoder only: the decoded bytes the parts claim in all, what the header declares and what
     /// `UnpackOptions::max_decoded` must cover on restore (at most `PackOptions::max_decoded`).
     pub claimed: u64,
+    /// Encoder only: the threads the pack ran on when an address-space limit (Linux) had room for fewer than asked
+    /// (see `thread_room`); the archive is the same.
+    pub fewer_threads: Option<usize>,
     /// Restore only: the file has parts that need a part of the engine this build leaves out (fax or
     /// encryption; see `left_out`), so the file can't be restored here.
     pub needs: Option<Feature>,
@@ -632,14 +635,17 @@ pub struct PackOptions {
     /// opened (see `type1`) it is text and charstrings the model codes to a third or less.
     pub effort: u8,
     /// Threads for looking at the streams (0: every core the machine offers, at most 8, but one for a file under
-    /// the rule `one_thread_below`; at most 64). Never changes the output.
+    /// the rule `one_thread_below`; at most 64); from two the restore check runs beside the encoder. Under an
+    /// address-space limit (Linux) only as many as fit in it (`thread_room`, `PackStats::fewer_threads`). Never
+    /// changes the output.
     pub threads: usize,
     /// Store the encrypted streams of a file the empty password opens decrypted, so the usual plan applies
     /// to them (see `sealed`); they are encrypted again exactly on restore. When the pack isn't clearly
     /// smaller than the encrypted bytes, the pack without decryption is made too and the smaller kept.
     pub decrypt: bool,
     /// Largest decoded stream stored in its decoded form; a Flate stream that decodes to more is stored as
-    /// it is. (The decoder takes up to `MAX_PART` per part, whatever this was.)
+    /// it is, its decode stopped there, in a buffer of at most this much (`thread_room`). (The decoder takes up to
+    /// `MAX_PART` per part, whatever this was.)
     pub max_stream: usize,
     /// The most decoded bytes the parts of one archive may claim in all (decoded streams, and Lepton data
     /// for a JPEG inside one or stored as it is). In file order, a stream whose claim doesn't fit in what is
@@ -745,6 +751,21 @@ fn table_bits(n: usize, r: &ArchiveRules) -> u32 {
         b += 1;
     }
     b
+}
+
+/// What the threads of a pack of `n` bytes are fitted to under an address-space limit (`par::with_room`, as in
+/// optimize): what each thread holds, the larger of a stream the plan decodes (into a buffer of at most `max_stream`,
+/// `rebuild_params`) and a model with its history of the file and the decoded parts (`run`: the encoder's and, from
+/// two threads, the restore check's beside it); and what is held besides, four copies of the file (the restore
+/// check's, the plans' own bytes, and the archive while it grows) and the restore check's copy of one decoded part
+/// while it makes the part's stream again (at most `max_stream` and `max_decoded`).
+fn thread_room(n: usize, opt: &PackOptions) -> (usize, usize) {
+    // A model's tables (`Model::new`): ten of 16-byte buckets and the match table's 4-byte positions. Its maps, mixer
+    // and APMs are not counted.
+    let model = (160usize << table_bits(n, &opt.rules)) + (4usize << opt.rules.match_bits());
+    let decoded = usize::try_from(opt.max_decoded).unwrap_or(usize::MAX);
+    let each = opt.max_stream.max(model.saturating_add(n).saturating_add(decoded));
+    (each, n.saturating_mul(4).saturating_add(opt.max_stream.min(decoded)))
 }
 
 /// Where a stream's bytes come from: a range of the file, or bytes made on the way (a decrypted payload).
@@ -1994,10 +2015,19 @@ pub fn pack(input: &[u8]) -> (Vec<u8>, PackStats) {
 
 /// `pack` with the encoder's choices set by `opt`; any file it makes restores with `unpack`.
 pub fn pack_with(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
-    // A small file at the default thread count gets the calling thread alone (rule `one_thread_below`).
-    let small = opt.threads == 0 && (input.len() as u64) < opt.rules.one_thread_below();
-    let opt = &PackOptions { threads: if small { 1 } else { opt.threads }, ..opt.clone() };
-    let (out, stats) = pack_pass(input, opt);
+    // A small file at the default thread count gets the calling thread alone (rule `one_thread_below`). Under an
+    // address-space limit, only as many threads as fit in it (`thread_room`): the planning pool's, and from two the
+    // restore check beside the encoder (`plan`, `pack_pass`).
+    let asked = match opt.threads {
+        0 if (input.len() as u64) < opt.rules.one_thread_below() => 1,
+        0 => par::default_threads(),
+        n => n,
+    }
+    .clamp(1, par::MAX_THREADS);
+    let (each, held) = thread_room(input.len(), opt);
+    let threads = par::with_room(asked, each, held);
+    let opt = &PackOptions { threads, ..opt.clone() };
+    let (mut out, mut stats) = pack_pass(input, opt);
     // Storing encrypted streams decrypted costs the file key and each stream's settings. The encrypted bytes
     // can't be compressed, so a pack well below their size can only win; otherwise (above 98% of it, the rule
     // `decrypt_recheck`) the pack without decryption is made too, and the smaller kept (both are restored and
@@ -2005,9 +2035,10 @@ pub fn pack_with(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
     if stats.decrypted > 0 && out.len() as u64 * 100 > stats.decrypted_bytes as u64 * opt.rules.decrypt_recheck() {
         let (plain, plain_stats) = pack_pass(input, &PackOptions { decrypt: false, ..opt.clone() });
         if plain.len() < out.len() || (plain.len() == out.len() && opt.rules.decrypt_tie() == 0) {
-            return (plain, plain_stats);
+            (out, stats) = (plain, plain_stats);
         }
     }
+    stats.fewer_threads = (threads < asked).then_some(threads);
     (out, stats)
 }
 
@@ -2238,6 +2269,20 @@ mod tests {
     use super::*;
     use crate::flate::zlibexact::{zlib_stream, Params};
     use crate::par::tests::RefuseSpawns;
+
+    #[test]
+    fn a_thread_is_counted_for_a_stream_it_decodes_or_a_model_and_its_history() {
+        // A model's tables, 2^14 buckets (2.5 MiB) for a small file and 2^20 (160 MiB) above 4 MiB, and the match
+        // table (4 MiB); its history the file and the decoded parts. Besides: four copies of the file and the restore
+        // check's copy of a part, at most `max_stream` and `max_decoded`.
+        let (small, large) = ((2560 << 10) + (4 << 20), (160 << 20) + (4 << 20));
+        let with = |max_stream, max_decoded| PackOptions { max_stream, max_decoded, ..PackOptions::default() };
+        assert_eq!(thread_room(1000, &PackOptions::default()), (small + 1000 + (256 << 20), 4000 + (256 << 20)));
+        // The stream: 256 MiB against 164 + 5 + 64 MiB.
+        assert_eq!(thread_room(5 << 20, &with(256 << 20, 64 << 20)), (256 << 20, (20 << 20) + (64 << 20)));
+        // The model, though the stream is short.
+        assert_eq!(thread_room(5 << 20, &with(1 << 20, 0)), (large + (5 << 20), 20 << 20));
+    }
 
     #[test]
     #[cfg(any(feature = "fax", feature = "encryption"))]

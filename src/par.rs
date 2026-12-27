@@ -175,7 +175,7 @@ const THREAD_HEAP: usize =
     if cfg!(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64")) { 64 << 20 } else { 0 };
 
 /// How many of `threads` (1 to [`MAX_THREADS`]) fit the address-space limit (`ulimit -v`; Linux only), each
-/// counted for `each` bytes and a heap ([`THREAD_HEAP`]), with `held` bytes of the work on top and what the process
+/// counted for `each` bytes and a heap (`THREAD_HEAP`), with `held` bytes of the work on top and what the process
 /// maps already. A heap for each thread: the calling thread lends its slot while its helpers finish, so as many
 /// helpers as threads can be alive, and no more in a pool fitted to the limit, where a helper keeps its slot
 /// ([`Pool::fitted`], but for the moment one ends). At least 1; `threads` without a limit or where it can't be read.

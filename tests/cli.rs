@@ -627,6 +627,19 @@ fn no_memory_for_an_encoder_is_an_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A page of eight Flate streams that decode to 20 MiB each, of zeros but their first byte (163 KB).
+#[cfg(target_os = "linux")]
+fn twenty_mib_streams() -> Vec<u8> {
+    let streams: Vec<Vec<u8>> = (0..8u8)
+        .map(|k| {
+            let mut d = vec![0; 20 << 20];
+            d[0] = k + 1;
+            stream(" /Filter /FlateDecode", &flate::deflate_zlib(&d, &Options::effort(0)))
+        })
+        .collect();
+    page_pdf(&streams)
+}
+
 /// Eight streams of 20 MiB each at eight threads under an address-space limit of 500,000 KiB: fewer threads run, the
 /// CLI says so, and the output is the same as at one thread without a limit (at eight threads the decoded copies and
 /// glibc's heaps took more than the limit, and the process aborted). With glibc on a 64-bit machine each thread counts
@@ -636,14 +649,7 @@ fn no_memory_for_an_encoder_is_an_error() {
 #[test]
 fn threads_that_do_not_fit_an_address_space_limit_do_not_run() {
     let (dir, _) = folder("thread-room");
-    let streams: Vec<Vec<u8>> = (0..8u8)
-        .map(|k| {
-            let mut d = vec![0; 20 << 20];
-            d[0] = k + 1;
-            stream(" /Filter /FlateDecode", &flate::deflate_zlib(&d, &Options::effort(0)))
-        })
-        .collect();
-    std::fs::write(dir.join("big.pdf"), page_pdf(&streams)).unwrap();
+    std::fs::write(dir.join("big.pdf"), twenty_mib_streams()).unwrap();
     let run = |limit_kib: &str, threads: &str, out: &str, rules: &[&str]| {
         Command::new("bash")
             .current_dir(&dir)
@@ -669,6 +675,49 @@ fn threads_that_do_not_fit_an_address_space_limit_do_not_run() {
     let one = std::fs::read(dir.join("one.pdf")).unwrap();
     assert!(std::fs::read(dir.join("limited.pdf")).unwrap() == one);
     assert!(std::fs::read(dir.join("limited64.pdf")).unwrap() == one);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Packing such a file at eight threads: under an address-space limit fewer threads run, the planning pool's and the
+/// coding's (the restore check beside the encoder from two), the CLI says so in optimize's line, and the archive is
+/// the one of one thread without a limit, which unpack restores. With glibc on a 64-bit machine each thread counts a
+/// heap of 64 MiB and the larger of a stream the plan decodes (`max_stream_archive`, 256 MiB) and a model with its
+/// history (the file's tables, 9 MiB, the file and the decoded parts, `max_decoded`, 256 MiB), on top of four copies
+/// of the file and the restore check's copy of a part (256 MiB): 2 threads need about 915 MiB and what is mapped, more
+/// than 500,000 KiB and less than 1,000,000, and 3 more than 1,000,000.
+#[cfg(all(target_os = "linux", feature = "archive"))]
+#[test]
+fn pack_threads_that_do_not_fit_an_address_space_limit_do_not_run() {
+    let (dir, _) = folder("pack-thread-room");
+    let pdf = twenty_mib_streams();
+    std::fs::write(dir.join("big.pdf"), &pdf).unwrap();
+    let run = |limit_kib: &str, threads: &str, out: &str| {
+        Command::new("bash")
+            .current_dir(&dir)
+            .env("PDFE_DEBUG", "1")
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
+            .args(["pack", "big.pdf", out, "--threads", threads])
+            .output()
+            .unwrap()
+    };
+    for (limit, out, ran) in [("500000", "one.gpz", "1 thread,"), ("1000000", "two.gpz", "2 threads")] {
+        let r = run(limit, "8", out);
+        let said = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success() && said.contains("fewer than asked"), "{:?} {said}", r.status);
+        if cfg!(all(target_env = "gnu", target_pointer_width = "64")) {
+            let n = &ran[..1];
+            assert!(said.contains(&format!("ran on {ran}")) && said.contains(&format!("({n} threads)")), "{said}");
+        }
+    }
+    let r = run("unlimited", "1", "ref.gpz");
+    assert!(r.status.success() && !String::from_utf8_lossy(&r.stderr).contains("fewer than asked"));
+    let reference = std::fs::read(dir.join("ref.gpz")).unwrap();
+    for out in ["one.gpz", "two.gpz"] {
+        assert!(std::fs::read(dir.join(out)).unwrap() == reference, "{out}");
+    }
+    let r =
+        Command::new(env!("CARGO_BIN_EXE_gpress")).current_dir(&dir).args(["unpack", "two.gpz", "back.pdf"]).output();
+    assert!(r.unwrap().status.success() && std::fs::read(dir.join("back.pdf")).unwrap() == pdf);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

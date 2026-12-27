@@ -13,8 +13,9 @@
 //! output line then ends with effort=E target=reached|missed, missed meaning the smallest of the six),
 //! --engine-effort N (for measuring: the engine's own lossless level, 0 to 100, in place of what the effort
 //! means, and nothing lossy unless a flag below asks), --threads N (0: every core the machine offers, at most 8,
-//! one for a small file; at most 64; optimize runs fewer, with a line on stderr, when an address-space limit
-//! (`ulimit -v`, Linux) has no room for more, the rule `rewrite_thread_memory` counted for each), --max-input BYTES,
+//! one for a small file; at most 64; optimize and pack run fewer, with a line on stderr, when an address-space limit
+//! (`ulimit -v`, Linux) has no room for more, optimize counting the rule `rewrite_thread_memory` for each),
+//! --max-input BYTES,
 //! --max-stream BYTES (normal PDF), --max-stream-archive BYTES, --max-decoded BYTES (the archive's decoded-bytes
 //! budget, for pack and unpack), --max-len BYTES (unpack: a file declaring more is refused),
 //! --objects-per-stream N, --time-budget MS (give up after that long), --ignore-conformance,
@@ -95,7 +96,7 @@ usage: gpress optimize IN OUT [options]   a smaller PDF that any reader opens (o
 options: --effort N (0, 20, 40 lossless: fast .. smallest, default 40; 60, 80, 100 lossy: images only; --quick = 0)
          --target-size V (optimize: the lowest effort that gives at most V: bytes, k, m or N% of the input)
          --engine-effort N (measuring: the engine's lossless level, 0 .. 100)
-         --threads N (0: up to 8 cores; max 64; optimize runs fewer when ulimit -v has no room for more)
+         --threads N (0: up to 8 cores; max 64; optimize and pack run fewer when ulimit -v has no room for more)
          --max-input BYTES   --max-stream BYTES (normal PDF)   --max-stream-archive BYTES   --max-decoded BYTES (archive,
          pack and unpack)   --max-len BYTES (unpack)   --objects-per-stream N   --time-budget MS   --ignore-conformance
          --no-flate-over-jpeg   --no-jpeg-tables   --no-jbig2   --palette   --keep-encrypted
@@ -414,13 +415,7 @@ fn main() {
                 }
                 None => (gpress::optimize(&data, &lib).unwrap_or_else(|e| fail(&e)), String::new()),
             };
-            if let Some(n) = r.fewer_threads {
-                eprintln!(
-                    "gpress: ran on {n} thread{}, fewer than asked: the address-space limit (ulimit -v) has no room \
-                     for more; the output is the same",
-                    if n == 1 { "" } else { "s" }
-                );
-            }
+            fewer_threads(r.fewer_threads);
             save(file[2], &r.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
             say(o, &format!("{}{picked}", describe(i, data.len(), &r, t.elapsed().as_secs_f64())));
             list_dropped(i, &r);
@@ -430,6 +425,7 @@ fn main() {
             let data = read_input(file[1], lib.max_input);
             let t = Instant::now();
             let c = gpress::compress(&data, &lib).unwrap_or_else(|e| fail(&e));
+            fewer_threads(c.fewer_threads);
             save(file[2], &c.data).unwrap_or_else(|e| die(&format!("{o}: {e}")));
             say(o, &describe_archive(i, data.len(), &c, t.elapsed().as_secs_f64()));
         }
@@ -787,6 +783,17 @@ fn describe(name: &str, in_len: usize, r: &gpress::Optimized, secs: f64) -> Stri
             }
         ),
         gpress::Outcome::Untouched(why) => format!("{name}\tUNTOUCHED\t{in_len}\t{}\t{secs:.2}\t{why}", r.data.len()),
+    }
+}
+
+/// The line on standard error when an address-space limit had room for fewer threads than asked (optimize, pack).
+fn fewer_threads(n: Option<usize>) {
+    if let Some(n) = n {
+        eprintln!(
+            "gpress: ran on {n} thread{}, fewer than asked: the address-space limit (ulimit -v) has no room for more; \
+             the output is the same",
+            if n == 1 { "" } else { "s" }
+        );
     }
 }
 
