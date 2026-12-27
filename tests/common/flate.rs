@@ -26,5 +26,5 @@ pub fn zlib(data: &[u8], _level: u8) -> Vec<u8> {
         raw.extend_from_slice(&(!n).to_le_bytes());
         raw.extend_from_slice(b);
     }
-    gpress::flate::zlib::wrap(&raw, data)
+    gpress::flate::zlib::wrap(&raw, data).expect("room for the zlib frame")
 }
