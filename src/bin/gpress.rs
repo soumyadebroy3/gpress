@@ -789,7 +789,9 @@ fn describe(name: &str, in_len: usize, r: &gpress::Optimized, secs: f64) -> Stri
 /// The line on standard error when an address-space limit had room for fewer threads than asked (optimize, pack).
 fn fewer_threads(n: Option<usize>) {
     if let Some(n) = n {
-        eprintln!(
+        // As in `say`: `eprintln` would panic on a closed pipe, before the output is saved.
+        let _ = writeln!(
+            std::io::stderr(),
             "gpress: ran on {n} thread{}, fewer than asked: the address-space limit (ulimit -v) has no room for more; \
              the output is the same",
             if n == 1 { "" } else { "s" }

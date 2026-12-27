@@ -644,8 +644,8 @@ pub struct PackOptions {
     /// smaller than the encrypted bytes, the pack without decryption is made too and the smaller kept.
     pub decrypt: bool,
     /// Largest decoded stream stored in its decoded form; a Flate stream that decodes to more is stored as
-    /// it is, its decode stopped there, in a buffer of at most this much (`thread_room`). (The decoder takes up to
-    /// `MAX_PART` per part, whatever this was.)
+    /// it is, its decode stopped there, in a buffer of at most this much and 292 bytes (`thread_room`). (The decoder
+    /// takes up to `MAX_PART` per part, whatever this was.)
     pub max_stream: usize,
     /// The most decoded bytes the parts of one archive may claim in all (decoded streams, and Lepton data
     /// for a JPEG inside one or stored as it is). In file order, a stream whose claim doesn't fit in what is
@@ -754,14 +754,14 @@ fn table_bits(n: usize, r: &ArchiveRules) -> u32 {
 }
 
 /// What the threads of a pack of `n` bytes are fitted to under an address-space limit (`par::with_room`, as in
-/// optimize): what each thread holds, the larger of a stream the plan decodes (into a buffer of at most `max_stream`,
-/// `rebuild_params`) and a model with its history of the file and the decoded parts (`run`: the encoder's and, from
+/// optimize): what each thread holds, the larger of a stream the plan decodes (into a buffer of at most `max_stream`
+/// and 292 bytes, `rebuild_params`) and a model with its history of the file and the decoded parts (`run`: the encoder's and, from
 /// two threads, the restore check's beside it); and what is held besides, four copies of the file (the restore
 /// check's, the plans' own bytes, and the archive while it grows) and the restore check's copy of one decoded part
 /// while it makes the part's stream again (at most `max_stream` and `max_decoded`).
 fn thread_room(n: usize, opt: &PackOptions) -> (usize, usize) {
-    // A model's tables (`Model::new`): ten of 16-byte buckets and the match table's 4-byte positions. Its maps, mixer
-    // and APMs are not counted.
+    // A model's tables (`Model::new`): ten of 16-byte buckets and the match table's 4-byte positions. Its maps, mixer,
+    // APMs, ring of residuals, operand positions and token are not counted (SECURITY.md, "Memory with threads").
     let model = (160usize << table_bits(n, &opt.rules)) + (4usize << opt.rules.match_bits());
     let decoded = usize::try_from(opt.max_decoded).unwrap_or(usize::MAX);
     let each = opt.max_stream.max(model.saturating_add(n).saturating_add(decoded));

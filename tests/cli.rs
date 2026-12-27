@@ -627,7 +627,7 @@ fn no_memory_for_an_encoder_is_an_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A page of eight Flate streams that decode to 20 MiB each, of zeros but their first byte (163 KB).
+/// A page of eight Flate streams that decode to 20 MiB each, of zeros but their first byte (172 KB).
 #[cfg(target_os = "linux")]
 fn twenty_mib_streams() -> Vec<u8> {
     let streams: Vec<Vec<u8>> = (0..8u8)
@@ -691,17 +691,17 @@ fn pack_threads_that_do_not_fit_an_address_space_limit_do_not_run() {
     let (dir, _) = folder("pack-thread-room");
     let pdf = twenty_mib_streams();
     std::fs::write(dir.join("big.pdf"), &pdf).unwrap();
-    let run = |limit_kib: &str, threads: &str, out: &str| {
+    let run = |limit_kib: &str, threads: &str, input: &str, out: &str| {
         Command::new("bash")
             .current_dir(&dir)
             .env("PDFE_DEBUG", "1")
             .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
-            .args(["pack", "big.pdf", out, "--threads", threads])
+            .args(["pack", input, out, "--threads", threads])
             .output()
             .unwrap()
     };
     for (limit, out, ran) in [("500000", "one.gpz", "1 thread,"), ("1000000", "two.gpz", "2 threads")] {
-        let r = run(limit, "8", out);
+        let r = run(limit, "8", "big.pdf", out);
         let said = String::from_utf8_lossy(&r.stderr);
         assert!(r.status.success() && said.contains("fewer than asked"), "{:?} {said}", r.status);
         if cfg!(all(target_env = "gnu", target_pointer_width = "64")) {
@@ -709,7 +709,7 @@ fn pack_threads_that_do_not_fit_an_address_space_limit_do_not_run() {
             assert!(said.contains(&format!("ran on {ran}")) && said.contains(&format!("({n} threads)")), "{said}");
         }
     }
-    let r = run("unlimited", "1", "ref.gpz");
+    let r = run("unlimited", "1", "big.pdf", "ref.gpz");
     assert!(r.status.success() && !String::from_utf8_lossy(&r.stderr).contains("fewer than asked"));
     let reference = std::fs::read(dir.join("ref.gpz")).unwrap();
     for out in ["one.gpz", "two.gpz"] {
@@ -718,6 +718,12 @@ fn pack_threads_that_do_not_fit_an_address_space_limit_do_not_run() {
     let r =
         Command::new(env!("CARGO_BIN_EXE_gpress")).current_dir(&dir).args(["unpack", "two.gpz", "back.pdf"]).output();
     assert!(r.unwrap().status.success() && std::fs::read(dir.join("back.pdf")).unwrap() == pdf);
+    // An encrypted file, which with the `encryption` feature is packed a second time without decryption, and that
+    // pack kept: the line comes all the same.
+    let enc = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/enc/aes_tiny_stream.pdf");
+    std::fs::copy(enc, dir.join("enc.pdf")).unwrap();
+    let r = run("500000", "8", "enc.pdf", "enc.gpz");
+    assert!(r.status.success() && String::from_utf8_lossy(&r.stderr).contains("fewer than asked"), "{r:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

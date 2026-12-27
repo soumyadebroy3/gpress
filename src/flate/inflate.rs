@@ -217,8 +217,8 @@ fn fixed_decoders() -> &'static Pair {
     })
 }
 
-/// Inflates a raw Deflate stream. `limit` caps the output size and the buffer it grows in (protection against
-/// decompression bombs).
+/// Inflates a raw Deflate stream. `limit` caps the output size, and with `SLACK` the buffer it grows in (protection
+/// against decompression bombs).
 pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
     whole(input, Out::new(input.len().saturating_mul(4).min(1 << 26), limit, None))
 }
