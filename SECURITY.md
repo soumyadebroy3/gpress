@@ -141,15 +141,15 @@ to align it, or its own size when that lands aligned); when it can do neither un
 heap is free (the ended helper's, once its thread exits) that thread's allocations are each mapped on their own, at
 least a page each, after another try to map a heap. glibc never unmaps an arena's first heap, so a heap mapped in
 the moment stays for the rest of the process: the moment costs a heap's room where there is room, and slower small
-allocations for a while where there is not. Without a limit such a helper lends its slot too, so more than T
-threads can be alive, each with a heap, though never more than T computing (8 gray images of 47 MiB had up to 10
-helpers alive at 8 threads in three runs without a limit). In the formula THREAD is the rule
-`rewrite_thread_memory`, 64 MiB, for E, 2 x RANK_TOGETHER and a stack; three copies of the jobs' bytes, and the output and its check. What is mapped is VmSize when the
-threads start, after the file is read. The limit and VmSize come from /proc/self/limits and /proc/self/status, read
-with the standard library; without them, or without a limit, the count stays as asked. With the defaults and a small
-file that is 1 thread under 512 MB, 4 under 1 GB (10^9 bytes), 7 under 1.42 GB and 8 from about 1.5 GB; with the
-budget at 64 MiB, 2, 5 and 8 from about 1.3 GB, so a host under a tight limit can set it to 64 MiB to fit more
-threads. Only the speed changes, never the output;
+allocations for a while where there is not. Without a limit such a helper lends its slot too, so more than T threads
+can be alive, each with a heap, though never more than T computing (8 gray images of 47 MiB had up to 10 helpers
+alive at 8 threads in three runs without a limit). In the formula THREAD is the rule `rewrite_thread_memory`, 64
+MiB, for E, 2 x RANK_TOGETHER and a stack; three copies of the jobs' bytes, and the output and its check. What is
+mapped is VmSize when the threads start, after the file is read. The limit and VmSize come from /proc/self/limits
+and /proc/self/status, read with the standard library; without them, or without a limit, the count stays as asked.
+With the defaults and a small file that is 1 thread under 512 MB, 4 under 1 GB (10^9 bytes), 7 under 1.42 GB and 8
+from about 1.5 GB; with the budget at 64 MiB, 2, 5 and 8 from about 1.3 GB, so a host under a tight limit can set it
+to 64 MiB to fit more threads. Only the speed changes, never the output;
 `Optimized::fewer_threads` says how many ran, and the CLI says it in a line on stderr. It counts three copies:
 images whose predictor is chosen again can hold up to six, a 1-bit image tried as JBIG2 holds its changing
 elements beside its weight, the buffers of earlier filters can have up to twice their length reserved while they
