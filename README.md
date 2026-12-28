@@ -21,14 +21,14 @@
 </p>
 
 <p align="center">
-  <a href="#benchmarks"><img src="docs/assets/hero.svg" width="880" alt="gpress archive: 60.9% of the original size on 907 public test PDFs, against 76.3% for the best of xz, Brotli and Zstandard. Normal PDF: 73.3% of the input on the 730 of those files gpress rewrites, against 77.7% for qpdf 12.4.2 with zopfli, the smallest of the other tools; on all 907 files, 81.4% against 79.6% for qpdf with zopfli. Web module: 352 KB of gzipped WebAssembly for normal PDFs, 483 KB with the archive, the same output as the native library."></a>
+  <a href="#benchmarks"><img src="docs/assets/hero.svg" width="880" alt="gpress archive: 60.9% of the original size on 907 public test PDFs, against 76.3% for the best of xz, Brotli and Zstandard. Normal PDF: 73.3% of the input on the 730 of those files gpress rewrites, against 77.7% for qpdf 12.4.2 with zopfli, the smallest of the other tools; on all 907 files, 81.4% against 79.6% for qpdf with zopfli. Web module: 364 KB of gzipped WebAssembly for normal PDFs, 495 KB with the archive, the same output as the native library."></a>
 </p>
 
 <p align="center">
   <strong>Archives about 20% smaller than the best of xz, Brotli and Zstandard</strong><br>
   <strong>Normal PDFs: the smallest total of six tools on the 730 files gpress rewrites, second on all 907</strong><br>
   <strong>Efforts 0 to 40 lossless &middot; 364 KB gzipped in the browser for normal PDFs, 495 KB with the archive</strong><br>
-  <sub>Archive: 907 public test PDFs, format 9, effort 100, built with Lepton. Normal PDF: the same 907 files, build 2d3bf64 at its default effort, one thread, against qpdf 12.4.2, mutool 1.28.6, cpdf 2.9.3, pdfsizeopt 2023-04-18 and Ghostscript 10.08.0, an output counting only when PDFium, Poppler and pdf.js draw it the same: 73.3% of the input against 77.7% for qpdf with zopfli on the 730 files (all but the 173 gpress declines and the 4 where it keeps a stream over 64 MiB as it is), 81.4% against 79.6% on all 907. Browser: the gzip sizes of the two WebAssembly modules, as recorded in bench/sizes.json on 2026-12-26. <a href="#benchmarks">Details</a>.</sub>
+  <sub>Archive: 907 public test PDFs, format 9, effort 100, built with Lepton. Normal PDF: the same 907 files, build 2d3bf64 at its default effort, one thread, against qpdf 12.4.2, mutool 1.28.6, cpdf 2.9.3, pdfsizeopt 2023-04-18 and Ghostscript 10.08.0, an output counting only when PDFium, Poppler and pdf.js draw it the same: 73.3% of the input against 77.7% for qpdf with zopfli on the 730 files (all but the 173 gpress declines and the 4 where it keeps a stream over 64 MiB as it is), 81.4% against 79.6% on all 907. Browser: the gzip sizes of the two WebAssembly modules, as recorded in bench/sizes.json on 2026-12-28. <a href="#benchmarks">Details</a>.</sub>
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ of output, and checks each one before it returns it, except an archive that stor
 | **Takes** | a PDF | any file, a PDF above all |
 | **Gives** | a smaller PDF that standard readers open, with every reachable object's value preserved (objects the trailer can't reach, directly or through other objects, are dropped); at efforts 60 and above images may change, within the floors of the [effort levels](#effort-levels) | an archive that restores the original byte for byte |
 | **How** | streams compressed again with gpress's Flate encoders, a better PNG predictor for images, optimal Huffman tables for JPEGs (the same coefficients), CCITT fax images as JBIG2 (the same pixels), objects in compressed object streams | a PDF-aware context-mixing model |
-| **Checked** | the output is read back and compared with the input before it is returned; anything uncertain is left as it was | the archive is restored and compared before it is returned; if that check ever fails, or nothing makes the file smaller, the archive stores the file as it is. `expand` checks every archive's restored length and a 128-bit SHA-256 prefix against its header |
+| **Checked** | the output is read back and compared with the input before it is returned; anything uncertain is left as it was | the archive is restored and compared before it is returned; if that check ever fails, or nothing makes the file smaller, the archive stores the file as it is, or, for an encrypted file, packs it without decryption when that is smaller. `expand` checks every archive's restored length and a 128-bit SHA-256 prefix against its header |
 | **On bad input** | a file it can't safely touch comes back unchanged, with the reason | a damaged archive is refused with an error, or restored exactly when the damage misses what it needs; it is never restored wrongly |
 
 ## Quick start
@@ -355,10 +355,12 @@ gpress_result_free(&r);
 Every function is thread-safe and never reads outside the buffers it is given. It never aborts the process on
 bad input if the calling thread has enough stack (part of the work, which parses objects nested up to 256 deep
 by recursion, runs on that thread; a 128 KiB thread stack, musl's default, may be too small), and a bug that
-panics never reaches the host: the panic guard above applies. No room for most of the work on one of the file's
-streams is `GPRESS_ERR_OUT_OF_MEMORY` (code 11) and no output; the rest, which SECURITY.md's out-of-memory row lists,
-still aborts the process when memory runs out, so set the size limits to what the host can afford. Every buffer it
-hands out is freed with `gpress_result_free` (or
+panics never reaches the host: the panic guard above applies. In `gpress_optimize`, no room for most of the work on
+one of the file's streams is `GPRESS_ERR_OUT_OF_MEMORY` (code 11) and no output. In a build with Lepton,
+`gpress_compress` and `gpress_expand` give the same code when Lepton's work on a JPEG has no room, and `gpress_expand`
+gives code 7 when the restored file has none. Other work still aborts the process when memory runs out (SECURITY.md
+lists it for `optimize` and `pack`), so set the size limits to what the host can afford. Every buffer it hands out is
+freed with `gpress_result_free` (or
 `gpress_free` / `gpress_free_message`, each given the field's address), which are safe on null and on a result
 already freed: a free clears what it freed, so freeing the same result twice, or a part before the whole
 result, is harmless by construction. An empty output is a null pointer with length 0. The options struct has the same
@@ -521,7 +523,7 @@ larger in all). #78 makes the outputs 20,310 bytes smaller at effort 0, 15,767 a
 files, 659 bytes larger in all). #94 makes the outputs 12,510 bytes smaller at effort 0, 12,285 at 20 and 12,204 at
 40 (3 files that were left untouched are now made smaller, and at 20 one file is 1 byte larger), #98 72,365, 138,525
 and 140,833 bytes smaller at those three, and #100 353,056 at 40 (the same bytes at 0 and 20); #90, #92, #93, #95 to
-#97, #101, #103 and #105 to #108 give the same bytes at those three. Effort 20's one wrong output was an image that
+#97, #101, #103, #105 to #108, #111, #113 to #116 and #118 give the same bytes at those three. Effort 20's one wrong output was an image that
 Poppler 24.02 misread; #61 fixed it, for 2 bytes more in that file, and Poppler draws it as it draws the original.
 Each tool ran one command at a time on a 4-core 2.1 GHz Xeon cloud machine in November 2026. The command lines, how
 many settings each tool ran and the details are in [bench/RESULTS.md](bench/RESULTS.md#head-to-head-november-2026).
