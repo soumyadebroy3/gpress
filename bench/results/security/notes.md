@@ -1,16 +1,18 @@
 Run on build main-2cb3017 (2026-12-28, 4 CPUs), every section measured again: 0 failures. New since the October
-runs: the hostile PDFs at the default thread count and at the default settings, twice (the last three hostile PDF
-tables), eighteen more hostile files, and five kinds of damaged archive (100 cases: a declared decoded total of
-zero, at the budget, over it and of 1 TiB, and a crafted archive whose one part claims the whole budget). Two of the
-new files are shaped like the gaps the default effort had. In `images_multi.pdf` (sixteen 60 MiB images, no two
-alike), optimize at the default settings took 75.2 s of CPU, the most of any run, against a bound of 349 s; under
-its limit it ran on one thread, in 58.9 s and 79 MiB. In `flate_nested_multi.pdf` (twenty two-stage Flate streams of
-60 MiB), the file's 12,680 bytes leave the full search no room for any of them, so optimize keeps them as they are
-in 0.6 s. Under the limits no run ended with an error or an abort, and every output was the same bytes as without
-them. The two corpus files left out of the fuzz seeds in October now pack clean under 256 MiB (236 and 235 MiB), so
-the fuzzing of optimize and pack uses all 40 seeds (and of unpack, the archives of 12 of them). The supply chain
-section finds three `unsafe` blocks, each with its reason: two in `src/bin/gpress.rs` (glibc's `mallopt`, its
-declaration and its call) and one in `src/flate/parse.rs`. The paragraphs below are about the earlier runs.
+runs: the hostile PDFs at the default thread count and at the default settings, twice (the second to fourth hostile
+PDF tables), eighteen more hostile files, and five kinds of damaged archive (100 cases: a declared decoded total of
+zero, at the budget, over it and of 1 TiB, and a crafted archive whose one part claims the whole budget), fuzzing
+for 600 s per entry point (120 s then), a check that every dependency comes from crates.io, and eight more
+self-checks. Two of the new files are shaped like the gaps the default effort had. In `images_multi.pdf` (sixteen 60
+MiB images, no two alike), optimize at the default settings took 75.2 s of CPU, the most of any run, against a bound
+of 349 s; under its limit it ran on one thread, in 58.9 s and 79 MiB. In `flate_nested_multi.pdf` (twenty two-stage
+Flate streams of 60 MiB), the file's 12,680 bytes leave the full search no room for any of them, so optimize keeps
+them as they are in 0.6 s. Under the limits no run ended with an error or an abort, and every output was the same
+bytes as without them. The two corpus files left out of the fuzz seeds in October now pack clean under 256 MiB (236
+and 235 MiB), so the fuzzing of optimize and pack uses all 40 seeds (and of unpack, the archives of 12 of them). The
+supply chain section finds three `unsafe` blocks, each with its reason: two in `src/bin/gpress.rs` (glibc's
+`mallopt`, its declaration and its call) and one in `src/flate/parse.rs`. The paragraphs below are about the earlier
+runs.
 
 Since this run (the review fixes on main, format version 8): the decoded-bytes budget the spec asked for is
 in after all, on both sides. The reviewers showed that `pack`'s memory followed the sum of what a file's

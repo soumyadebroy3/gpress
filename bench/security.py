@@ -1196,12 +1196,13 @@ def pdf_verdict(cfg, tool, run, r, op, path, outp, tb, mb, as_limit=None, fit=Fa
     return ('packed-exact', False) if same_bytes(back, open(path, 'rb').read()) else ('PACK-NOT-EXACT', True)
 
 
-def pdfs(cfg, run, tool=None, tag='', threads=1, same_as=None, per_mib=None, fit=False, cases=None):
+def pdfs(cfg, run, tool=None, tag='', threads=1, same_as=None, per_mib=None, fit=False, cases=None, proven=None):
     """The hostile PDFs through optimize and pack. `threads` is how many the engine will use (for the bounds);
     `same_as` maps (file, op) to the sha256 another pass wrote, which this pass's outputs must match; `per_mib` is
     the time bound's seconds per MiB of input (pdf_bounds); `fit`: each file under an address-space limit of its own
     memory bound at one thread, pack's unpack too, where the engine must fit its threads; `cases`: (name, path, what)
-    in place of the hostile PDFs (the self-check's)."""
+    in place of the hostile PDFs (the self-check's); `proven`: like `same_as`, for the outputs another pass restored
+    exactly (an unpack under `fit` may refuse only those)."""
     tool = tool or Tool(cfg['engine'], cfg)
     cases = cases or hostile_pdfs(cfg, os.path.join(run.work, 'hostile'))
     header = ['file', 'op', 'result', 'verdict', 'wall_s', 'cpu_s', 'maxrss_mib', 'bytes_in', 'bytes_out', 'time_bound_s', 'mem_bound_mib', 'saved', 'what', 'sha256']
@@ -1221,7 +1222,7 @@ def pdfs(cfg, run, tool=None, tag='', threads=1, same_as=None, per_mib=None, fit
             if not fail and sha and other and sha != other:
                 verdict, fail = 'THREADS-DIFFER', True
             # A refused unpack passes only for an archive with the bytes the pass before restored exactly.
-            if verdict == 'unpack-refused' and not (sha and sha == other):
+            if verdict == 'unpack-refused' and not (sha and sha == (proven or {}).get((name, op))):
                 verdict, fail = 'UNPACK-REFUSED-UNPROVEN', True
             saved = ''
             if fail:
@@ -1269,10 +1270,11 @@ def pdfs_default_effort(cfg, run, cases=None):
     tool, per_mib = Tool(cfg['engine'], cfg, default=True), cfg['pdf']['default_time_per_mib']
     say(f"pdfs: again at the default settings ({n} threads on {cores()} cores)")
     fails = pdfs(cfg, run, tool, tag=tags[0], threads=n, per_mib=per_mib, cases=cases)
-    # Only what passed (an archive restored exactly): a refused unpack of the same bytes then passes.
-    first = {(r['file'], r['op']): r.get('sha256', '') for r in read_tsv(run.path(tags[0] + 'pdfs.tsv')) if r.get('result') == 'PASS'}
+    rows = read_tsv(run.path(tags[0] + 'pdfs.tsv'))
+    first = {(r['file'], r['op']): r.get('sha256', '') for r in rows}
+    proven = {(r['file'], r['op']): r.get('sha256', '') for r in rows if r.get('result') == 'PASS'}
     say("pdfs: again at the default settings, each file under an address-space limit of its own memory bound")
-    return fails + pdfs(cfg, run, tool, tag=tags[1], threads=n, same_as=first, per_mib=per_mib, fit=True, cases=cases)
+    return fails + pdfs(cfg, run, tool, tag=tags[1], threads=n, same_as=first, per_mib=per_mib, fit=True, cases=cases, proven=proven)
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -1569,7 +1571,8 @@ def selfcheck(cfg, run):
     # notes every call's flags and whether its address-space limit is the file's memory bound, and copies its input
     # unless told otherwise. The passes must give no effort or thread flag and hold optimize, pack and pack's unpack to
     # that bound in the second pass only; other bytes there fail; a refused unpack there passes for the archive the
-    # first pass restored, and fails for one it did not make; an optimize there that exits 0 without an output fails.
+    # first pass restored, and fails for one it did not make or did not restore; an optimize there that exits 0 without
+    # an output fails.
     tiny = os.path.join(run.work, 'sc_tiny.pdf')
     with open(tiny, 'wb') as f:
         f.write(b"%PDF-1.4\n% the self-check's file\n")
@@ -1610,6 +1613,13 @@ def selfcheck(cfg, run):
     record('default-settings-unpack-unproven', [r['verdict'] for r in got] == ['smaller', 'UNPACK-REFUSED-UNPROVEN'], True, v)
     seen, got, v = default_passes('default-no-output', 'if limited and op == "optimize": print("x\\tSMALLER\\t0"); sys.exit(0)')
     record('default-settings-no-output', [r['verdict'] for r in got] == ['NO-OUTPUT', 'packed-exact'], True, v)
+    # The first pass's archive does not restore exactly: under the limit, a refusal of it fails, and so do other bytes.
+    not_exact = 'if op == "unpack" and not limited: data += mark\n'
+    seen, got, v = default_passes('default-not-exact', not_exact + refuse)
+    record('default-settings-refused-not-restored', [r['verdict'] for r in got] == ['smaller', 'UNPACK-REFUSED-UNPROVEN'], True, v)
+    seen, got, v = default_passes('default-not-exact-other', not_exact + 'if op == "pack" and limited: data += mark\n'
+                                                              'if op == "unpack" and limited: data = data[:-len(mark)]')
+    record('default-settings-other-bytes-not-restored', [r['verdict'] for r in got] == ['smaller', 'THREADS-DIFFER'], True, v)
     # A clean run of the real engine on a valid pack must not be flagged.
     seed = os.path.join(run.work, 'sc_seed.bin')
     with open(seed, 'wb') as f:
@@ -1751,7 +1761,8 @@ def report(cfg, run):
         L += ['### Mutation fuzzing', '',
               f"Mutated corpus files ({len(kept)} seeds under {fz['max_seed_bytes'] / 1e6:.1f} MB whose clean pack peaks under "
               f"{fz['mem_mib'] * fz['seed_mem_fraction']:.0f} MiB; 1 to {fz['edits']} random edits each: bit flips, byte "
-              f"changes, cuts, inserts, copied chunks, runs) through each entry point, one process at a time, with a hard "
+              f"changes, cuts, inserts, copied chunks, runs) through optimize and pack, and the archives of the first "
+              f"{fz['archive_seeds']} through unpack, one process at a time, with a hard "
               f"{fz['mem_mib']} MiB address space and {cfg['hang']:.0f} s. A crash, an allocation failure, a hang, a panic "
               f"(uncaught, exit 101, or caught by the library's guard, exit 4: a bug either way) or (unpack) a wrong file is a "
               f"failure, and the input is saved under `failures/fuzz/` with the engine's stderr.", '',
@@ -1807,9 +1818,10 @@ def report(cfg, run):
     if sc:
         good = all(r['ok'] == 'ok' for r in sc)
         L += ['### The suite tests itself', '',
-              'Planted failures (a wrong file returned with exit 0, a crash, a hang, a 600 MiB blow-up, an allocation failure, a '
-              'GPL licence, an unsafe block without a reason, and in the passes at the default settings other bytes under the '
-              'limit, a refused unpack of an archive not proven and an optimize that exits 0 without an output) must each be '
+              'Planted failures (a wrong file returned with exit 0, a crash, a panic the library\'s guard caught, a hang, a 600 '
+              'MiB blow-up, an allocation failure, a GPL licence, an unsafe block without a reason, and in the passes at the '
+              'default settings other bytes under the limit, a refused unpack of an archive the first pass did not make or did '
+              'not restore, other bytes for an archive it did not restore, and an optimize that exits 0 without an output) must each be '
               'caught, and clean runs must pass (a real pack and unpack; in the passes at the default settings, a fake engine '
               'that must see no effort or thread flag and the file\'s memory bound in the second pass only, and a refused '
               'unpack of the archive the first pass restored): '

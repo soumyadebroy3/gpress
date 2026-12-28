@@ -1447,7 +1447,7 @@ Passed 64 of 64 runs.
 
 ### Mutation fuzzing
 
-Mutated corpus files (40 seeds under 1.5 MB whose clean pack peaks under 256 MiB; 1 to 8 random edits each: bit flips, byte changes, cuts, inserts, copied chunks, runs) through each entry point, one process at a time, with a hard 512 MiB address space and 60 s. A crash, an allocation failure, a hang, a panic (uncaught, exit 101, or caught by the library's guard, exit 4: a bug either way) or (unpack) a wrong file is a failure, and the input is saved under `failures/fuzz/` with the engine's stderr.
+Mutated corpus files (40 seeds under 1.5 MB whose clean pack peaks under 256 MiB; 1 to 8 random edits each: bit flips, byte changes, cuts, inserts, copied chunks, runs) through optimize and pack, and the archives of the first 12 through unpack, one process at a time, with a hard 512 MiB address space and 60 s. A crash, an allocation failure, a hang, a panic (uncaught, exit 101, or caught by the library's guard, exit 4: a bug either way) or (unpack) a wrong file is a failure, and the input is saved under `failures/fuzz/` with the engine's stderr.
 
 | Entry point | Seeds | Seconds | Iterations | Crashes | Allocation failures | Hangs | Wrong files | Panics |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1468,7 +1468,7 @@ Mutated corpus files (40 seeds under 1.5 MB whose clean pack peaks under 256 MiB
 
 ### The suite tests itself
 
-Planted failures (a wrong file returned with exit 0, a crash, a hang, a 600 MiB blow-up, an allocation failure, a GPL licence, an unsafe block without a reason, and in the passes at the default settings other bytes under the limit, a refused unpack of an archive not proven and an optimize that exits 0 without an output) must each be caught, and clean runs must pass (a real pack and unpack; in the passes at the default settings, a fake engine that must see no effort or thread flag and the file's memory bound in the second pass only, and a refused unpack of the archive the first pass restored): all as expected.
+Planted failures (a wrong file returned with exit 0, a crash, a panic the library's guard caught, a hang, a 600 MiB blow-up, an allocation failure, a GPL licence, an unsafe block without a reason, and in the passes at the default settings other bytes under the limit, a refused unpack of an archive the first pass did not make or did not restore, other bytes for an archive it did not restore, and an optimize that exits 0 without an output) must each be caught, and clean runs must pass (a real pack and unpack; in the passes at the default settings, a fake engine that must see no effort or thread flag and the file's memory bound in the second pass only, and a refused unpack of the archive the first pass restored): all as expected.
 
 - wrong-file: caught (ok, WRONG-FILE)
 - crash: caught (ok, crash:SIGSEGV)
@@ -1484,6 +1484,8 @@ Planted failures (a wrong file returned with exit 0, a crash, a hang, a 600 MiB 
 - default-settings-unpack-refused: passed (ok, optimize:smaller pack:unpack-refused)
 - default-settings-unpack-unproven: caught (ok, optimize:smaller pack:UNPACK-REFUSED-UNPROVEN)
 - default-settings-no-output: caught (ok, optimize:NO-OUTPUT pack:packed-exact)
+- default-settings-refused-not-restored: caught (ok, optimize:smaller pack:UNPACK-REFUSED-UNPROVEN)
+- default-settings-other-bytes-not-restored: caught (ok, optimize:smaller pack:THREADS-DIFFER)
 - clean-run-not-flagged: passed (ok, restored)
 
 ### C library
@@ -1569,18 +1571,20 @@ None.
 ### Notes on the failures
 
 Run on build main-2cb3017 (2026-12-28, 4 CPUs), every section measured again: 0 failures. New since the October
-runs: the hostile PDFs at the default thread count and at the default settings, twice (the last three hostile PDF
-tables), eighteen more hostile files, and five kinds of damaged archive (100 cases: a declared decoded total of
-zero, at the budget, over it and of 1 TiB, and a crafted archive whose one part claims the whole budget). Two of the
-new files are shaped like the gaps the default effort had. In `images_multi.pdf` (sixteen 60 MiB images, no two
-alike), optimize at the default settings took 75.2 s of CPU, the most of any run, against a bound of 349 s; under
-its limit it ran on one thread, in 58.9 s and 79 MiB. In `flate_nested_multi.pdf` (twenty two-stage Flate streams of
-60 MiB), the file's 12,680 bytes leave the full search no room for any of them, so optimize keeps them as they are
-in 0.6 s. Under the limits no run ended with an error or an abort, and every output was the same bytes as without
-them. The two corpus files left out of the fuzz seeds in October now pack clean under 256 MiB (236 and 235 MiB), so
-the fuzzing of optimize and pack uses all 40 seeds (and of unpack, the archives of 12 of them). The supply chain
-section finds three `unsafe` blocks, each with its reason: two in `src/bin/gpress.rs` (glibc's `mallopt`, its
-declaration and its call) and one in `src/flate/parse.rs`. The paragraphs below are about the earlier runs.
+runs: the hostile PDFs at the default thread count and at the default settings, twice (the second to fourth hostile
+PDF tables), eighteen more hostile files, and five kinds of damaged archive (100 cases: a declared decoded total of
+zero, at the budget, over it and of 1 TiB, and a crafted archive whose one part claims the whole budget), fuzzing
+for 600 s per entry point (120 s then), a check that every dependency comes from crates.io, and eight more
+self-checks. Two of the new files are shaped like the gaps the default effort had. In `images_multi.pdf` (sixteen 60
+MiB images, no two alike), optimize at the default settings took 75.2 s of CPU, the most of any run, against a bound
+of 349 s; under its limit it ran on one thread, in 58.9 s and 79 MiB. In `flate_nested_multi.pdf` (twenty two-stage
+Flate streams of 60 MiB), the file's 12,680 bytes leave the full search no room for any of them, so optimize keeps
+them as they are in 0.6 s. Under the limits no run ended with an error or an abort, and every output was the same
+bytes as without them. The two corpus files left out of the fuzz seeds in October now pack clean under 256 MiB (236
+and 235 MiB), so the fuzzing of optimize and pack uses all 40 seeds (and of unpack, the archives of 12 of them). The
+supply chain section finds three `unsafe` blocks, each with its reason: two in `src/bin/gpress.rs` (glibc's
+`mallopt`, its declaration and its call) and one in `src/flate/parse.rs`. The paragraphs below are about the earlier
+runs.
 
 Since this run (the review fixes on main, format version 8): the decoded-bytes budget the spec asked for is
 in after all, on both sides. The reviewers showed that `pack`'s memory followed the sum of what a file's

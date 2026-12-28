@@ -13,4 +13,6 @@ default-settings-other-bytes	caught	ok	optimize:THREADS-DIFFER pack:THREADS-DIFF
 default-settings-unpack-refused	passed	ok	optimize:smaller pack:unpack-refused
 default-settings-unpack-unproven	caught	ok	optimize:smaller pack:UNPACK-REFUSED-UNPROVEN
 default-settings-no-output	caught	ok	optimize:NO-OUTPUT pack:packed-exact
+default-settings-refused-not-restored	caught	ok	optimize:smaller pack:UNPACK-REFUSED-UNPROVEN
+default-settings-other-bytes-not-restored	caught	ok	optimize:smaller pack:THREADS-DIFFER
 clean-run-not-flagged	passed	ok	restored
