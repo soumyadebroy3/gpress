@@ -1,9 +1,28 @@
 Every pull request merged into `main` (or into a branch that reached it), newest first, with its title as it stands on GitHub. Dates are UTC. What the recent ones give is on [Status and roadmap](Status-and-roadmap).
 
+## 2026-12-28
+
+| Pull request | Change |
+| --- | --- |
+| [#119](https://github.com/soumyadebroy3/gpress/pull/119) | Security suite: the hostile PDFs at the default settings, also under each file's memory bound |
+| [#118](https://github.com/soumyadebroy3/gpress/pull/118) | With Lepton, the archive no longer depends on the memory there is |
+| [#117](https://github.com/soumyadebroy3/gpress/pull/117) | Bounds test: the far-apart filter object numbered 12,000, not 120,000 |
+| [#116](https://github.com/soumyadebroy3/gpress/pull/116) | Pack fits its threads to an address-space limit as optimize does, and a Flate stream's buffer stops at its limit |
+
+## 2026-12-27
+
+| Pull request | Change |
+| --- | --- |
+| [#115](https://github.com/soumyadebroy3/gpress/pull/115) | Under an address-space limit, count a heap for each of T helper threads, and helpers keep their slot |
+| [#114](https://github.com/soumyadebroy3/gpress/pull/114) | Stream jobs start as the budget leaves room, no more at once than threads, and a job waiting holds no thread (D3) |
+| [#113](https://github.com/soumyadebroy3/gpress/pull/113) | Out of memory in a stream job's Flate encoder and most of its other buffers is error code 11, not an abort (D3) |
+| [#111](https://github.com/soumyadebroy3/gpress/pull/111) | Out of memory for the copies a stream's predictor search and new data make is error code 11, not an abort (D3) |
+
 ## 2026-12-26
 
 | Pull request | Change |
 | --- | --- |
+| [#112](https://github.com/soumyadebroy3/gpress/pull/112) | Size tables, benchmark notes and wiki after #89 to #108 |
 | [#108](https://github.com/soumyadebroy3/gpress/pull/108) | Stream jobs decode at most 128 MiB at once; threads fit an address-space limit |
 | [#103](https://github.com/soumyadebroy3/gpress/pull/103) | Command line: hold glibc's mmap threshold at 640 KiB and its trim threshold at 1 MiB unless the host set either |
 | [#104](https://github.com/soumyadebroy3/gpress/pull/104) | CI and release hardening: seeded fuzz runs, checked tests, pinned tools, provenance and an SBOM |
