@@ -1,0 +1,65 @@
+file	op	result	verdict	wall_s	cpu_s	maxrss_mib	bytes_in	bytes_out	time_bound_s	mem_bound_mib	saved	what	sha256
+nested_array.pdf	optimize	PASS	untouched	0.00	0.00	3	200344	200344	95	896		array nested 100,000 deep	ce9f31e7d9a5b0a677faa005181a011319caffb50e2a8f7501bcabcbf207196f
+nested_array.pdf	pack	PASS	packed-exact	0.03	0.03	22	200344	114	95	896		array nested 100,000 deep	e69627b41508e3e7b229b5de939a76f8c99d36dbf7c24dba7e45a03687aabde2
+nested_dict.pdf	optimize	PASS	untouched	0.00	0.00	5	900344	900344	322	896		dictionary nested 100,000 deep	11646a531135a79f060ab9932e2ab9eeb0caa62a1c9b5a9b64384fa06754bb57
+nested_dict.pdf	pack	PASS	packed-exact	0.08	0.08	33	900344	151	322	896		dictionary nested 100,000 deep	6bb8662c86a186f549c7e3f698ebcc3b7c68e76229b489379b4e72d622997fa9
+wide_dict.pdf	optimize	PASS	smaller	2.50	4.59	110	7827340	901631	2568	896		dictionary of 200,000 keys beside 100,000 small ones	799d71cb5ee1618c7a3e1603addc8568aead62bed2e34e601661926507c4f674
+wide_dict.pdf	pack	PASS	packed-exact	9.23	14.34	324	7827340	110633	2568	896		dictionary of 200,000 keys beside 100,000 small ones	67f9ac8539f9f24f2358106e6d17492c1355ac76907645c798d4655cc8ed6464
+wide_trailer.pdf	optimize	PASS	smaller	0.16	0.16	58	1730432	1730430	591	896		trailer of 200,000 keys	cb503835c7da399543262ad21c9788833121618f738b3445c35a410dcc5d3886
+wide_trailer.pdf	pack	PASS	packed-exact	2.72	4.29	100	1730432	43718	591	896		trailer of 200,000 keys	0cd7ed976e811dce34b0b50c91dc865d5e96f039f7b92f25ff5873b7e64bc8f1
+length_overflow.pdf	optimize	PASS	untouched	0.00	0.00	3	426	426	30	896		/Length 9,999,999,999 on a 3-byte stream	beac9cc8d5f191836965d09b76e5bbd99b727b7f809222606df576926a22d9f7
+length_overflow.pdf	pack	PASS	packed-exact	0.02	0.02	13	426	103	30	896		/Length 9,999,999,999 on a 3-byte stream	9354824efc63600523375b4ce60fc158b54ffc2ad212caf7bbb1d20180f3343b
+huge_image.pdf	optimize	PASS	smaller	0.00	0.01	5	570	533	30	896		image 100,000 x 100,000 with 64 bytes of data	bbbb12b965b8f6de6b0ad4fc9ba666154077f605312863ed77889f403e2e2788
+huge_image.pdf	pack	PASS	packed-exact	0.02	0.02	14	570	124	30	896		image 100,000 x 100,000 with 64 bytes of data	60c509bfb522212064379c75e26115de9a563c3fcf8c70139f6346f04af29868
+flate_bomb.pdf	optimize	PASS	smaller	0.03	0.03	9	1044090	1044075	369	896		Flate stream of 1019 KiB that decodes to 1024 MiB	3661f46a7dbb1dcb7e3ef40ceb4b78178724b23c17a31c48b117393283c6d895
+flate_bomb.pdf	pack	PASS	packed-exact	0.26	0.26	260	1044090	278	369	896		Flate stream of 1019 KiB that decodes to 1024 MiB	b0cf6a3fac30084cc378123d57a63dbedeb065ffe12d6c5b1fabc0b8b1d9b2aa
+flate_bomb_multi.pdf	optimize	PASS	smaller	0.66	0.76	92	491193	490923	189	896		8 Flate streams of 59 KiB each decoding to 60 MiB, 480 MiB in all	584f336be3125240274a7379459e8a25fc7408a62fcfddae95ae430462f59bd5
+flate_bomb_multi.pdf	pack	PASS	packed-exact	1.69	2.81	247	491193	3284	189	896		8 Flate streams of 59 KiB each decoding to 60 MiB, 480 MiB in all	fcaa863e4dfa03d7c2eb62dc8af86da24c47c56ebdb51ecf888fb80dfc10feef
+ascii85_bomb_multi.pdf	optimize	PASS	smaller	0.23	0.45	124	245479	245386	110	896		4 [/FlateDecode /ASCII85Decode] streams of 59 KiB each: 60 MiB of ASCII85 "z" that would decode to 240 MiB each	bea453e6d4959b0b427f746e1a11c94007061c7bb6b9f394cc7b5963018e8f1a
+ascii85_bomb_multi.pdf	pack	PASS	packed-exact	1.41	1.91	246	245479	3251	110	896		4 [/FlateDecode /ASCII85Decode] streams of 59 KiB each: 60 MiB of ASCII85 "z" that would decode to 240 MiB each	9fd1bf20e415b3dc725c5eaa55ca157d63867f4954f6663a2dc0f0fda12768d0
+flate_bomb_nested.pdf	optimize	PASS	smaller	0.03	0.03	6	1017	994	30	896		two-stage Flate (564 B) decoding to 256 MiB	54b42b6af13c86d3de285332a001bc03c210c9fd64f1bde6340811ddf692c1b7
+flate_bomb_nested.pdf	pack	PASS	packed-exact	0.03	0.03	14	1017	247	30	896		two-stage Flate (564 B) decoding to 256 MiB	d139f4d010f3aeeb7469a4131c763ce6d3bd13956483a2ebfc1803b29f2de2aa
+flate_nested_multi.pdf	optimize	PASS	smaller	0.17	0.64	6	12680	12130	34	896		20 two-stage Flate streams decoding to 60 MiB each, each a little different	c00f248cf83ce1f601fa71feab484e94446883a1fe1fdeadf98b4738a839f853
+flate_nested_multi.pdf	pack	PASS	packed-exact	0.12	0.12	16	12680	2552	34	896		20 two-stage Flate streams decoding to 60 MiB each, each a little different	88b6766cd3569df32cb608102073a0309ecae6bedea0b6402bbb8bf7d11c5cff
+images_multi.pdf	optimize	PASS	smaller	34.74	75.15	182	984277	983717	349	896		16 RGB images of 60 MiB each behind Flate, no two alike	d22c7b19d2740109d2f55fe2af5755ce136c42d2ebcdb61c629179440e9c4194
+images_multi.pdf	pack	PASS	packed-exact	2.03	4.08	248	984277	4559	349	896		16 RGB images of 60 MiB each behind Flate, no two alike	b1cf5fb78f8ca2ed614f2674d7e04d113ca6a039177280b5d7852055e43a7291
+lzw_bomb.pdf	optimize	PASS	smaller	0.10	0.20	36	5847	4057	32	896		LZW stream of 5409 B that keeps repeating one byte	9bb670d801c7ffc733081e9f4557fc632fe421013092f36d891abe06ab4c9e69
+lzw_bomb.pdf	pack	PASS	packed-exact	0.03	0.03	14	5847	5023	32	896		LZW stream of 5409 B that keeps repeating one byte	7558f8c4154c729bacb2762b6831f81e791a28196a94475399b06805924636f9
+runlength_bomb.pdf	optimize	PASS	smaller	0.08	0.08	22	2097603	1458	710	896		RunLength stream of 2 MiB expanding 128x	87b35cf82aea9caa0197244f8e05f9a0a45b5032deb0db8bc3ca1ac54b0e856d
+runlength_bomb.pdf	pack	PASS	packed-exact	0.15	0.15	77	2097603	230	710	896		RunLength stream of 2 MiB expanding 128x	50e98b0137360eb8ba8ae5277180fd9a3ed7aa2ee6070ae7e15ba20415647e9c
+bad_utf16_name.pdf	optimize	PASS	smaller	0.00	0.01	6	492	414	30	896		invalid UTF-16 strings and #-escaped names	08053a8602fb4997048dc7720b533b5afefa6bbd0ee9051e16ad73ba09af3971
+bad_utf16_name.pdf	pack	PASS	packed-exact	0.02	0.02	13	492	151	30	896		invalid UTF-16 strings and #-escaped names	3b21d4147a7a604f6fe60b61ef022897659db4dce80d3cae46117e11ab7d4025
+prev_loop.pdf	optimize	PASS	untouched	0.00	0.00	3	263	263	30	896		/Prev pointing in a loop (classic tables)	48fcb7d2a61e1502057001a1916e14c0548f361a0ecf4384b3d31b1ac3bfe6d8
+prev_loop.pdf	pack	PASS	packed-exact	0.02	0.02	13	263	71	30	896		/Prev pointing in a loop (classic tables)	4cfb51772877703bf7769ab735cc4a1670e6514df368afd6c34983d7c56385df
+xref_stream_loop.pdf	optimize	PASS	untouched	0.00	0.00	3	223	223	30	896		xref stream whose /Prev is itself and /XRefStm points back	3315d2b7e6d58863df2ca4d18ec65920bb9b4d54323ccc691fd53393e5c33371
+xref_stream_loop.pdf	pack	PASS	packed-exact	0.02	0.02	14	223	101	30	896		xref stream whose /Prev is itself and /XRefStm points back	b95219e468031353bc878098f34f6a5c01c2033b744fef1c2b6ce1eb213d5873
+objstm_selfref.pdf	optimize	PASS	untouched	0.00	0.00	3	165	165	30	896		xref stream saying an object lives inside object stream 2: itself	08cf04d0deab155e6235e22ac2dd2a443df9ff3865b3f888942eeda920fa90db
+objstm_selfref.pdf	pack	PASS	packed-exact	0.02	0.02	14	165	86	30	896		xref stream saying an object lives inside object stream 2: itself	2035eff74289b09de67460d9cea4c3bf84e70f73e57a126de157c6d79a44ab96
+objstm_loop.pdf	optimize	PASS	untouched	0.00	0.00	3	401	401	30	896		object stream that contains itself and /Extends itself	6558662823296af7e9c5388b4c90c8d106dd3c7ca12b5fc9a8935a4be01f47e0
+objstm_loop.pdf	pack	PASS	packed-exact	0.02	0.02	14	401	138	30	896		object stream that contains itself and /Extends itself	aec59b268923df4d34d9a968a1d04e0cb2280f9ed4575b45a97a5471c6ec897f
+million_objects.pdf	optimize	PASS	smaller	7.52	19.12	552	52778080	4490085	17143	1189		1,000,000 tiny objects reachable from the catalog	0e0cc7d7885ec88556d00c0dff48f98de9ca45c05d39cb3bf978d0e7b8e56301
+million_objects.pdf	pack	PASS	packed-exact	34.85	59.20	557	52778080	333712	17143	1189		1,000,000 tiny objects reachable from the catalog	288cb71c3c4cd0dcc3622e89b8a2801df56dd65940b6c573c09acac6463d7e94
+objstm_bomb_big.pdf	optimize	PASS	untouched	0.04	0.04	67	6624	6624	32	896		8 object streams decoding to 200 MiB each, past max_stream	368c5ca948861435c8b8f1eb57b716a045d177a817492fb16e94efd37693c1ed
+objstm_bomb_big.pdf	pack	PASS	packed-exact	0.07	0.07	16	6624	590	32	896		8 object streams decoding to 200 MiB each, past max_stream	38809bd376e094ab70229b8cfb82b01ec56b12e37c7aa448a606e9c71faf23b9
+objstm_bomb_held.pdf	optimize	PASS	untouched	0.32	0.32	272	6299125	6299125	2072	896		12 object streams of 60 MiB, none ever read through (each lists an object nothing refers to), in a 6 MiB file	dd18bf11070c7b0f85e6c76d4e1b04234876c15ca52aa7d2a4360b297498a8c0
+objstm_bomb_held.pdf	pack	PASS	packed-exact	11.07	20.29	362	6299125	6299151	2072	896		12 object streams of 60 MiB, none ever read through (each lists an object nothing refers to), in a 6 MiB file	23c1fd4050cbe3422c17951608dd932985ee5517dc303393311c385617af3ba0
+objstm_bomb_many.pdf	optimize	PASS	untouched	0.32	0.31	64	365277	365277	148	896		160 object streams of 60 MiB, each read through: 9,600 MiB in all	1115efe8beaf51a83854a1412a3ee63880f9fcd76ce218745195decbbab6c933
+objstm_bomb_many.pdf	pack	PASS	packed-exact	0.32	0.37	35	365277	3474	148	896		160 object streams of 60 MiB, each read through: 9,600 MiB in all	64c61ba9c1af4fb637afd8a34e18be276269b2b414822c61416ced4193346e93
+objstm_alias.pdf	optimize	PASS	untouched	0.18	0.18	140	1845	1845	31	896		100 object stream entries at one offset, before an array of 8 MiB	d66465ad071043ff7251864fef3842e83480b4ddd7107e78c0ee0d4723a9f87d
+objstm_alias.pdf	pack	PASS	packed-exact	0.03	0.03	14	1845	526	31	896		100 object stream entries at one offset, before an array of 8 MiB	e6796df2a743c8a9514d54e4eac86b57d76677fce01b7c023c6c4660a531f1af
+objstm_alias_alternate.pdf	optimize	PASS	untouched	0.18	0.18	140	1864	1864	31	896		100 object stream entries taking turns between two offsets, half of them at an array of 8 MiB	e29b825dd45ec8ad30fb4e19a69025e64f9e82fb47045bf484890533ec8f798f
+objstm_alias_alternate.pdf	pack	PASS	packed-exact	0.03	0.03	14	1864	541	31	896		100 object stream entries taking turns between two offsets, half of them at an array of 8 MiB	a6bf2c3323458589f4a1cf1bc6ca32ab459b019bdc99b635b6c92c3d9e093d47
+objstm_nested.pdf	optimize	PASS	untouched	0.12	0.12	56	21796918	21796918	7098	896		128,000 object streams, each holding the next one whole in its stored bytes	216ce6a7cbb2d5d0f9475aa79ec3c3c97a21fcc145de57d6492c35cc864a0f3f
+objstm_nested.pdf	pack	PASS	packed-exact	20.29	33.10	429	21796918	983268	7098	896		128,000 object streams, each holding the next one whole in its stored bytes	30f4d037b7caea20f894013e4a521a32d8fbc68584dd1b9724c65d4c5f1a2191
+small_arrays.pdf	optimize	PASS	untouched	0.27	0.27	223	896	896	30	896		object stream of 60 MiB: one array of [0] arrays	822d05ea15a703bc8279db945d60108e3724c8c6c3e5bc41b15fbfa92d0cf3dc
+small_arrays.pdf	pack	PASS	packed-exact	0.02	0.02	14	896	381	30	896		object stream of 60 MiB: one array of [0] arrays	9a522f5d3be00ea57cd10890731e4e10b3a335f3234e832f6fa46ccdbaf83340
+nested_streams.pdf	optimize	PASS	untouched	0.01	0.01	8	684152	684152	252	896		8,000 streams, each holding the next one whole in its bytes	76f2f7b3a0784c7ca2289c3aa4ac16db7baf52ead59da8410d73de29dcb934b8
+nested_streams.pdf	pack	PASS	packed-exact	0.65	0.88	60	684152	29136	252	896		8,000 streams, each holding the next one whole in its bytes	79121ceca535ff6ba49331216c04dd41931698dccb47ee5a405461a5b441dd6f
+xrefstm_shared.pdf	optimize	PASS	untouched	0.43	0.42	55	69653	69653	53	896		1,000 cross-reference sections naming the white space before one stream that decodes to 26 MiB	63d1113ac247a7653d2aa3a1578fd309824be55d672cc8ece4a75baf97736a5b
+xrefstm_shared.pdf	pack	PASS	packed-exact	0.08	0.08	18	69653	2008	53	896		1,000 cross-reference sections naming the white space before one stream that decodes to 26 MiB	990b09ee12aa05bfa04b3a94c30cb984fe308605f55cdcefa4b55574d80fadf9
+unlinked_saves.pdf	optimize	PASS	untouched	0.42	0.42	56	326125	326125	136	896		62 saves nothing links, each with 15 cross-reference streams decoding to 26 MiB	427404706eab1bcab55893feb515d363b55afbe7ef24abec05643d1dc14c568a
+unlinked_saves.pdf	pack	PASS	packed-exact	0.82	0.98	48	326125	4381	136	896		62 saves nothing links, each with 15 cross-reference streams decoding to 26 MiB	086e6b89190b0879d3e213c9d7ee77d380d2b13336e093e6851963ed51dc59f7
+shared_colour_space.pdf	optimize	PASS	smaller	0.57	1.43	72	2928177	795586	979	896		3,000 images over one colour space of 300,000 names	7c5de62f63f8c3ecf38ac820ed695818b9467c3290b32a21b9a28500b927ddff
+shared_colour_space.pdf	pack	PASS	packed-exact	3.27	5.45	176	2928177	85884	979	896		3,000 images over one colour space of 300,000 names	2ccc0369649302f330fc9e307567563fa2732b60f9d815022e158c4aa019d290
+shared_fax_parms.pdf	optimize	PASS	smaller	0.51	0.67	50	2297422	701634	775	896		2,000 fax streams with one dictionary of 200,000 parameters	84ed1025856bcad8cd0f3e3722717b04b81ce91afe2da71f32c68d86e45ca5f1
+shared_fax_parms.pdf	pack	PASS	packed-exact	2.87	4.62	180	2297422	207436	775	896		2,000 fax streams with one dictionary of 200,000 parameters	1b1cc4ce35ef411d397ff57a60d8411b1b53e586ef47de16b46c99a4c8a7dc3b

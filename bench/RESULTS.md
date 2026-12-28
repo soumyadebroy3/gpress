@@ -1242,26 +1242,31 @@ segment.
 
 ## Security (hostile input)
 
-Every number here comes from `bench/security.py` (run `security`, build main-d86b799, 2026-10-08 17:45:03 UTC), engine at effort 0 with 1 thread, each command its own process measured by bench/measure.c (parent under 1 MB); address-space limit by prlimit. Time bounds apply to the child's CPU time. The bounds: a damaged archive is refused in under 5 s with a peak under 512 MiB; a hostile PDF returns (untouched, or smaller and proven by the engine's own self-check) or gives a clean error in under 30 s plus 5 s per MiB of input, with a peak under 512 MiB or 16 bytes per input byte, whichever is more; a run past 60 s of wall time (2x its bound when that is more) is a hang. The fuzzer runs with a hard 512 MiB address space.
+Every number here comes from `bench/security.py` (run `security`, build main-2cb3017, 2026-12-28 07:17:47 UTC), engine at effort 0 with 1 thread unless a section says otherwise, and a decoded-bytes budget (`--max-decoded`) of 64 MiB for every pack and unpack (the setting a service makes; an archive declaring more is refused before anything is decoded), each command its own process measured by bench/measure.c (parent under 1 MB); address-space limit by prlimit. Time bounds apply to the child's CPU time. The bounds: a damaged archive is refused in under 5 s with a peak under 512 MiB; a hostile PDF returns (untouched, or smaller and proven by the engine's own self-check) or gives a clean error in under 30 s plus 5 s per MiB of input, with a peak under 512 MiB or 16 bytes per input byte, whichever is more; a run past 60 s of wall time (2x its bound when that is more) is a hang. The fuzzer runs with a hard 512 MiB address space.
 
 ### Damaged archives
 
-1506 damaged versions of 20 packs (bit flips at 3 bits of 17 positions, cuts at every 1/16 of the length, trailing garbage, a garbage body, a future version and the older versions 0 and 2 with this body, a declared length of 16 GiB, over the format's maximum, and zero, the checksum flipped and zeroed). unpack must error or restore the exact original.
+1609 damaged versions of 20 packs (bit flips at 3 bits of 17 positions, cuts at every 1/16 of the length, trailing garbage, a garbage body, a future version and the older versions 0 and 2 with this body, a declared length of 16 GiB, over the format's maximum, and zero, the checksum flipped and zeroed, a declared decoded total of zero, at the budget, over it and of 1 TiB, and a crafted archive whose one part claims the whole budget). unpack must error or restore the exact original.
 
 | Result | Cases | Slowest refusal | Peak memory |
 | --- | ---: | ---: | ---: |
-| Passed (1476 refused, 30 restored exactly) | 1506 | 1.00 s (1.03 s wall) | 167 MiB |
+| Passed (1542 refused, 67 restored exactly) | 1609 | 1.01 s (1.01 s wall) | 87 MiB |
 | Failed (wrong file, crash, hang or over bound) | 0 | | |
 
 | Damage | Passed | Failed |
 | --- | ---: | ---: |
 | checksum_flipped | 20 | 0 |
 | checksum_zeroed | 20 | 0 |
+| crafted_claim_at_max | 20 | 0 |
 | cut | 300 | 0 |
 | declared_16gb | 20 | 0 |
+| declared_decoded_at_max | 20 | 0 |
+| declared_decoded_huge | 20 | 0 |
+| declared_decoded_over_max | 20 | 0 |
+| declared_decoded_zero | 20 | 0 |
 | declared_over_max | 20 | 0 |
 | declared_zero | 20 | 0 |
-| flip | 966 | 0 |
+| flip | 969 | 0 |
 | future_version | 20 | 0 |
 | garbage_body | 20 | 0 |
 | trailing_garbage | 20 | 0 |
@@ -1272,63 +1277,215 @@ Every number here comes from `bench/security.py` (run `security`, build main-d86
 
 ### Hostile PDFs
 
-28 runs over the files below, each through optimize and pack (pack's archive is then unpacked and compared). Verdicts: `untouched` or `smaller` (optimize), `packed-exact`, `clean-error`, or the failure.
+64 runs over the files below, each through optimize and pack (pack's archive is then unpacked and compared). Verdicts: `untouched` or `smaller` (optimize), `packed-exact`, `clean-error`, or the failure.
 
 | File | What it is | Bytes | optimize | pack | Bound |
 | --- | --- | ---: | --- | --- | --- |
-| `nested_array.pdf` | array nested 100,000 deep | 200,344 | untouched (0.00 s, 4 MiB) | packed-exact (0.06 s, 17 MiB) | 31 s, 512 MiB |
-| `nested_dict.pdf` | dictionary nested 100,000 deep | 900,344 | untouched (0.00 s, 5 MiB) | packed-exact (0.13 s, 36 MiB) | 34 s, 512 MiB |
-| `length_overflow.pdf` | /Length 9,999,999,999 on a 3-byte stream | 426 | untouched (0.00 s, 3 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `huge_image.pdf` | image 100,000 x 100,000 with 64 bytes of data | 570 | smaller (0.01 s, 5 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `flate_bomb.pdf` | Flate stream of 1019 KiB that decodes to 1024 MiB | 1,044,090 | untouched (0.44 s, 70 MiB) | packed-exact (0.97 s, 260 MiB) | 35 s, 512 MiB |
-| `flate_bomb_nested.pdf` | two-stage Flate (564 B) decoding to 256 MiB | 1,017 | untouched (0.44 s, 68 MiB) | packed-exact (0.05 s, 16 MiB) | 30 s, 512 MiB |
-| `lzw_bomb.pdf` | LZW stream of 5409 B that keeps repeating one byte | 5,847 | smaller (0.38 s, 32 MiB) | packed-exact (0.06 s, 14 MiB) | 30 s, 512 MiB |
-| `runlength_bomb.pdf` | RunLength stream of 2 MiB expanding 128x | 2,097,603 | smaller (0.13 s, 29 MiB) | packed-exact (0.27 s, 92 MiB) | 40 s, 512 MiB |
-| `bad_utf16_name.pdf` | invalid UTF-16 strings and #-escaped names | 492 | smaller (0.01 s, 5 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `prev_loop.pdf` | /Prev pointing in a loop (classic tables) | 263 | untouched (0.00 s, 3 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `xref_stream_loop.pdf` | xref stream whose /Prev is itself and /XRefStm points back | 223 | untouched (0.00 s, 3 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `objstm_selfref.pdf` | xref stream saying an object lives inside object stream 2: itself | 165 | untouched (0.00 s, 3 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `objstm_loop.pdf` | object stream that contains itself and /Extends itself | 401 | untouched (0.00 s, 4 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `million_objects.pdf` | 1,000,000 tiny objects reachable from the catalog | 52,778,080 | smaller (25.13 s, 523 MiB) | packed-exact (117.10 s, 470 MiB) | 282 s, 805 MiB |
+| `nested_array.pdf` | array nested 100,000 deep | 200,344 | untouched (0.00 s, 4 MiB) | packed-exact (0.03 s, 16 MiB) | 31 s, 512 MiB |
+| `nested_dict.pdf` | dictionary nested 100,000 deep | 900,344 | untouched (0.00 s, 5 MiB) | packed-exact (0.08 s, 33 MiB) | 34 s, 512 MiB |
+| `wide_dict.pdf` | dictionary of 200,000 keys beside 100,000 small ones | 7,827,340 | smaller (0.91 s, 108 MiB) | packed-exact (11.28 s, 175 MiB) | 67 s, 512 MiB |
+| `wide_trailer.pdf` | trailer of 200,000 keys | 1,730,432 | smaller (0.14 s, 57 MiB) | packed-exact (2.77 s, 54 MiB) | 38 s, 512 MiB |
+| `length_overflow.pdf` | /Length 9,999,999,999 on a 3-byte stream | 426 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `huge_image.pdf` | image 100,000 x 100,000 with 64 bytes of data | 570 | smaller (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `flate_bomb.pdf` | Flate stream of 1019 KiB that decodes to 1024 MiB | 1,044,090 | smaller (0.01 s, 7 MiB) | packed-exact (0.24 s, 260 MiB) | 35 s, 512 MiB |
+| `flate_bomb_multi.pdf` | 8 Flate streams of 59 KiB each decoding to 60 MiB, 480 MiB in all | 491,193 | smaller (0.01 s, 5 MiB) | packed-exact (3.47 s, 83 MiB) | 32 s, 512 MiB |
+| `ascii85_bomb_multi.pdf` | 4 [/FlateDecode /ASCII85Decode] streams of 59 KiB each: 60 MiB of ASCII85 "z" that would decode to 240 MiB each | 245,479 | smaller (0.38 s, 64 MiB) | packed-exact (2.31 s, 77 MiB) | 31 s, 512 MiB |
+| `flate_bomb_nested.pdf` | two-stage Flate (564 B) decoding to 256 MiB | 1,017 | smaller (0.00 s, 4 MiB) | packed-exact (0.03 s, 15 MiB) | 30 s, 512 MiB |
+| `flate_nested_multi.pdf` | 20 two-stage Flate streams decoding to 60 MiB each, each a little different | 12,680 | smaller (0.05 s, 4 MiB) | packed-exact (0.13 s, 17 MiB) | 30 s, 512 MiB |
+| `images_multi.pdf` | 16 RGB images of 60 MiB each behind Flate, no two alike | 984,277 | smaller (0.13 s, 7 MiB) | packed-exact (5.21 s, 95 MiB) | 35 s, 512 MiB |
+| `lzw_bomb.pdf` | LZW stream of 5409 B that keeps repeating one byte | 5,847 | smaller (0.08 s, 10 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 512 MiB |
+| `runlength_bomb.pdf` | RunLength stream of 2 MiB expanding 128x | 2,097,603 | smaller (0.04 s, 11 MiB) | packed-exact (0.15 s, 77 MiB) | 40 s, 512 MiB |
+| `bad_utf16_name.pdf` | invalid UTF-16 strings and #-escaped names | 492 | smaller (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `prev_loop.pdf` | /Prev pointing in a loop (classic tables) | 263 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `xref_stream_loop.pdf` | xref stream whose /Prev is itself and /XRefStm points back | 223 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_selfref.pdf` | xref stream saying an object lives inside object stream 2: itself | 165 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_loop.pdf` | object stream that contains itself and /Extends itself | 401 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `million_objects.pdf` | 1,000,000 tiny objects reachable from the catalog | 52,778,080 | smaller (3.71 s, 541 MiB) | packed-exact (59.54 s, 342 MiB) | 282 s, 805 MiB |
+| `objstm_bomb_big.pdf` | 8 object streams decoding to 200 MiB each, past max_stream | 6,624 | untouched (0.04 s, 67 MiB) | packed-exact (0.07 s, 16 MiB) | 30 s, 512 MiB |
+| `objstm_bomb_held.pdf` | 12 object streams of 60 MiB, none ever read through (each lists an object nothing refers to), in a 6 MiB file | 6,299,125 | untouched (0.31 s, 272 MiB) | packed-exact (1.09 s, 137 MiB) | 60 s, 512 MiB |
+| `objstm_bomb_many.pdf` | 160 object streams of 60 MiB, each read through: 9,600 MiB in all | 365,277 | untouched (0.30 s, 64 MiB) | packed-exact (0.37 s, 32 MiB) | 32 s, 512 MiB |
+| `objstm_alias.pdf` | 100 object stream entries at one offset, before an array of 8 MiB | 1,845 | untouched (0.17 s, 140 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_alias_alternate.pdf` | 100 object stream entries taking turns between two offsets, half of them at an array of 8 MiB | 1,864 | untouched (0.16 s, 140 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_nested.pdf` | 128,000 object streams, each holding the next one whole in its stored bytes | 21,796,918 | untouched (0.11 s, 56 MiB) | packed-exact (30.67 s, 246 MiB) | 134 s, 512 MiB |
+| `small_arrays.pdf` | object stream of 60 MiB: one array of [0] arrays | 896 | untouched (0.26 s, 223 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `nested_streams.pdf` | 8,000 streams, each holding the next one whole in its bytes | 684,152 | untouched (0.01 s, 7 MiB) | packed-exact (0.62 s, 33 MiB) | 33 s, 512 MiB |
+| `xrefstm_shared.pdf` | 1,000 cross-reference sections naming the white space before one stream that decodes to 26 MiB | 69,653 | untouched (0.43 s, 56 MiB) | packed-exact (0.08 s, 15 MiB) | 30 s, 512 MiB |
+| `unlinked_saves.pdf` | 62 saves nothing links, each with 15 cross-reference streams decoding to 26 MiB | 326,125 | untouched (0.43 s, 56 MiB) | packed-exact (1.00 s, 47 MiB) | 32 s, 512 MiB |
+| `shared_colour_space.pdf` | 3,000 images over one colour space of 300,000 names | 2,928,177 | smaller (0.24 s, 56 MiB) | packed-exact (4.99 s, 95 MiB) | 44 s, 512 MiB |
+| `shared_fax_parms.pdf` | 2,000 fax streams with one dictionary of 200,000 parameters | 2,297,422 | smaller (0.19 s, 49 MiB) | packed-exact (4.71 s, 99 MiB) | 41 s, 512 MiB |
 
-Passed 28 of 28 runs.
+Passed 64 of 64 runs.
+
+### Hostile PDFs at the default thread count (`--threads 0`: 4 threads here)
+
+64 runs over the files below, each through optimize and pack (pack's archive is then unpacked and compared). Verdicts: `untouched` or `smaller` (optimize), `packed-exact`, `clean-error`, or the failure.
+
+| File | What it is | Bytes | optimize | pack | Bound |
+| --- | --- | ---: | --- | --- | --- |
+| `nested_array.pdf` | array nested 100,000 deep | 200,344 | untouched (0.00 s, 3 MiB) | packed-exact (0.03 s, 22 MiB) | 31 s, 896 MiB |
+| `nested_dict.pdf` | dictionary nested 100,000 deep | 900,344 | untouched (0.00 s, 5 MiB) | packed-exact (0.08 s, 33 MiB) | 34 s, 896 MiB |
+| `wide_dict.pdf` | dictionary of 200,000 keys beside 100,000 small ones | 7,827,340 | smaller (1.05 s, 110 MiB) | packed-exact (11.57 s, 324 MiB) | 67 s, 896 MiB |
+| `wide_trailer.pdf` | trailer of 200,000 keys | 1,730,432 | smaller (0.15 s, 57 MiB) | packed-exact (3.30 s, 100 MiB) | 38 s, 896 MiB |
+| `length_overflow.pdf` | /Length 9,999,999,999 on a 3-byte stream | 426 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 896 MiB |
+| `huge_image.pdf` | image 100,000 x 100,000 with 64 bytes of data | 570 | smaller (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `flate_bomb.pdf` | Flate stream of 1019 KiB that decodes to 1024 MiB | 1,044,090 | smaller (0.01 s, 7 MiB) | packed-exact (0.25 s, 260 MiB) | 35 s, 896 MiB |
+| `flate_bomb_multi.pdf` | 8 Flate streams of 59 KiB each decoding to 60 MiB, 480 MiB in all | 491,193 | smaller (0.01 s, 6 MiB) | packed-exact (3.72 s, 248 MiB) | 32 s, 896 MiB |
+| `ascii85_bomb_multi.pdf` | 4 [/FlateDecode /ASCII85Decode] streams of 59 KiB each: 60 MiB of ASCII85 "z" that would decode to 240 MiB each | 245,479 | smaller (0.41 s, 124 MiB) | packed-exact (2.68 s, 246 MiB) | 31 s, 896 MiB |
+| `flate_bomb_nested.pdf` | two-stage Flate (564 B) decoding to 256 MiB | 1,017 | smaller (0.00 s, 4 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 896 MiB |
+| `flate_nested_multi.pdf` | 20 two-stage Flate streams decoding to 60 MiB each, each a little different | 12,680 | smaller (0.05 s, 4 MiB) | packed-exact (0.13 s, 16 MiB) | 30 s, 896 MiB |
+| `images_multi.pdf` | 16 RGB images of 60 MiB each behind Flate, no two alike | 984,277 | smaller (0.14 s, 8 MiB) | packed-exact (5.53 s, 248 MiB) | 35 s, 896 MiB |
+| `lzw_bomb.pdf` | LZW stream of 5409 B that keeps repeating one byte | 5,847 | smaller (0.08 s, 10 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 896 MiB |
+| `runlength_bomb.pdf` | RunLength stream of 2 MiB expanding 128x | 2,097,603 | smaller (0.04 s, 11 MiB) | packed-exact (0.16 s, 77 MiB) | 40 s, 896 MiB |
+| `bad_utf16_name.pdf` | invalid UTF-16 strings and #-escaped names | 492 | smaller (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 896 MiB |
+| `prev_loop.pdf` | /Prev pointing in a loop (classic tables) | 263 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 896 MiB |
+| `xref_stream_loop.pdf` | xref stream whose /Prev is itself and /XRefStm points back | 223 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `objstm_selfref.pdf` | xref stream saying an object lives inside object stream 2: itself | 165 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `objstm_loop.pdf` | object stream that contains itself and /Extends itself | 401 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `million_objects.pdf` | 1,000,000 tiny objects reachable from the catalog | 52,778,080 | smaller (4.76 s, 549 MiB) | packed-exact (61.47 s, 556 MiB) | 282 s, 1189 MiB |
+| `objstm_bomb_big.pdf` | 8 object streams decoding to 200 MiB each, past max_stream | 6,624 | untouched (0.04 s, 67 MiB) | packed-exact (0.07 s, 16 MiB) | 30 s, 896 MiB |
+| `objstm_bomb_held.pdf` | 12 object streams of 60 MiB, none ever read through (each lists an object nothing refers to), in a 6 MiB file | 6,299,125 | untouched (0.31 s, 272 MiB) | packed-exact (2.91 s, 238 MiB) | 60 s, 896 MiB |
+| `objstm_bomb_many.pdf` | 160 object streams of 60 MiB, each read through: 9,600 MiB in all | 365,277 | untouched (0.32 s, 64 MiB) | packed-exact (0.40 s, 35 MiB) | 32 s, 896 MiB |
+| `objstm_alias.pdf` | 100 object stream entries at one offset, before an array of 8 MiB | 1,845 | untouched (0.17 s, 139 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 896 MiB |
+| `objstm_alias_alternate.pdf` | 100 object stream entries taking turns between two offsets, half of them at an array of 8 MiB | 1,864 | untouched (0.17 s, 140 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `objstm_nested.pdf` | 128,000 object streams, each holding the next one whole in its stored bytes | 21,796,918 | untouched (0.11 s, 56 MiB) | packed-exact (39.48 s, 452 MiB) | 134 s, 896 MiB |
+| `small_arrays.pdf` | object stream of 60 MiB: one array of [0] arrays | 896 | untouched (0.28 s, 223 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 896 MiB |
+| `nested_streams.pdf` | 8,000 streams, each holding the next one whole in its bytes | 684,152 | untouched (0.01 s, 8 MiB) | packed-exact (0.90 s, 60 MiB) | 33 s, 896 MiB |
+| `xrefstm_shared.pdf` | 1,000 cross-reference sections naming the white space before one stream that decodes to 26 MiB | 69,653 | untouched (0.41 s, 55 MiB) | packed-exact (0.08 s, 18 MiB) | 30 s, 896 MiB |
+| `unlinked_saves.pdf` | 62 saves nothing links, each with 15 cross-reference streams decoding to 26 MiB | 326,125 | untouched (0.45 s, 56 MiB) | packed-exact (1.04 s, 48 MiB) | 32 s, 896 MiB |
+| `shared_colour_space.pdf` | 3,000 images over one colour space of 300,000 names | 2,928,177 | smaller (0.27 s, 58 MiB) | packed-exact (5.51 s, 176 MiB) | 44 s, 896 MiB |
+| `shared_fax_parms.pdf` | 2,000 fax streams with one dictionary of 200,000 parameters | 2,297,422 | smaller (0.20 s, 51 MiB) | packed-exact (4.62 s, 179 MiB) | 41 s, 896 MiB |
+
+Each thread beyond the first may add 128 MiB to the memory bound and 256 MiB to the address space; every output is the same bytes as the one-thread pass's (`THREADS-DIFFER` otherwise).
+
+Passed 64 of 64 runs.
+
+### Hostile PDFs at the default settings
+
+64 runs over the files below, each through optimize and pack (pack's archive is then unpacked and compared). Verdicts: `untouched` or `smaller` (optimize), `packed-exact`, `clean-error`, or the failure.
+
+| File | What it is | Bytes | optimize | pack | Bound |
+| --- | --- | ---: | --- | --- | --- |
+| `nested_array.pdf` | array nested 100,000 deep | 200,344 | untouched (0.00 s, 3 MiB) | packed-exact (0.03 s, 22 MiB) | 95 s, 896 MiB |
+| `nested_dict.pdf` | dictionary nested 100,000 deep | 900,344 | untouched (0.00 s, 5 MiB) | packed-exact (0.08 s, 33 MiB) | 322 s, 896 MiB |
+| `wide_dict.pdf` | dictionary of 200,000 keys beside 100,000 small ones | 7,827,340 | smaller (4.59 s, 110 MiB) | packed-exact (14.34 s, 324 MiB) | 2568 s, 896 MiB |
+| `wide_trailer.pdf` | trailer of 200,000 keys | 1,730,432 | smaller (0.16 s, 58 MiB) | packed-exact (4.29 s, 100 MiB) | 591 s, 896 MiB |
+| `length_overflow.pdf` | /Length 9,999,999,999 on a 3-byte stream | 426 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 896 MiB |
+| `huge_image.pdf` | image 100,000 x 100,000 with 64 bytes of data | 570 | smaller (0.01 s, 5 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `flate_bomb.pdf` | Flate stream of 1019 KiB that decodes to 1024 MiB | 1,044,090 | smaller (0.03 s, 9 MiB) | packed-exact (0.26 s, 260 MiB) | 369 s, 896 MiB |
+| `flate_bomb_multi.pdf` | 8 Flate streams of 59 KiB each decoding to 60 MiB, 480 MiB in all | 491,193 | smaller (0.76 s, 92 MiB) | packed-exact (2.81 s, 247 MiB) | 189 s, 896 MiB |
+| `ascii85_bomb_multi.pdf` | 4 [/FlateDecode /ASCII85Decode] streams of 59 KiB each: 60 MiB of ASCII85 "z" that would decode to 240 MiB each | 245,479 | smaller (0.45 s, 124 MiB) | packed-exact (1.91 s, 246 MiB) | 110 s, 896 MiB |
+| `flate_bomb_nested.pdf` | two-stage Flate (564 B) decoding to 256 MiB | 1,017 | smaller (0.03 s, 6 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 896 MiB |
+| `flate_nested_multi.pdf` | 20 two-stage Flate streams decoding to 60 MiB each, each a little different | 12,680 | smaller (0.64 s, 6 MiB) | packed-exact (0.12 s, 16 MiB) | 34 s, 896 MiB |
+| `images_multi.pdf` | 16 RGB images of 60 MiB each behind Flate, no two alike | 984,277 | smaller (75.15 s, 182 MiB) | packed-exact (4.08 s, 248 MiB) | 349 s, 896 MiB |
+| `lzw_bomb.pdf` | LZW stream of 5409 B that keeps repeating one byte | 5,847 | smaller (0.20 s, 36 MiB) | packed-exact (0.03 s, 14 MiB) | 32 s, 896 MiB |
+| `runlength_bomb.pdf` | RunLength stream of 2 MiB expanding 128x | 2,097,603 | smaller (0.08 s, 22 MiB) | packed-exact (0.15 s, 77 MiB) | 710 s, 896 MiB |
+| `bad_utf16_name.pdf` | invalid UTF-16 strings and #-escaped names | 492 | smaller (0.01 s, 6 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 896 MiB |
+| `prev_loop.pdf` | /Prev pointing in a loop (classic tables) | 263 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 896 MiB |
+| `xref_stream_loop.pdf` | xref stream whose /Prev is itself and /XRefStm points back | 223 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `objstm_selfref.pdf` | xref stream saying an object lives inside object stream 2: itself | 165 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `objstm_loop.pdf` | object stream that contains itself and /Extends itself | 401 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `million_objects.pdf` | 1,000,000 tiny objects reachable from the catalog | 52,778,080 | smaller (19.12 s, 552 MiB) | packed-exact (59.20 s, 557 MiB) | 17143 s, 1189 MiB |
+| `objstm_bomb_big.pdf` | 8 object streams decoding to 200 MiB each, past max_stream | 6,624 | untouched (0.04 s, 67 MiB) | packed-exact (0.07 s, 16 MiB) | 32 s, 896 MiB |
+| `objstm_bomb_held.pdf` | 12 object streams of 60 MiB, none ever read through (each lists an object nothing refers to), in a 6 MiB file | 6,299,125 | untouched (0.32 s, 272 MiB) | packed-exact (20.29 s, 362 MiB) | 2072 s, 896 MiB |
+| `objstm_bomb_many.pdf` | 160 object streams of 60 MiB, each read through: 9,600 MiB in all | 365,277 | untouched (0.31 s, 64 MiB) | packed-exact (0.37 s, 35 MiB) | 148 s, 896 MiB |
+| `objstm_alias.pdf` | 100 object stream entries at one offset, before an array of 8 MiB | 1,845 | untouched (0.18 s, 140 MiB) | packed-exact (0.03 s, 14 MiB) | 31 s, 896 MiB |
+| `objstm_alias_alternate.pdf` | 100 object stream entries taking turns between two offsets, half of them at an array of 8 MiB | 1,864 | untouched (0.18 s, 140 MiB) | packed-exact (0.03 s, 14 MiB) | 31 s, 896 MiB |
+| `objstm_nested.pdf` | 128,000 object streams, each holding the next one whole in its stored bytes | 21,796,918 | untouched (0.12 s, 56 MiB) | packed-exact (33.10 s, 429 MiB) | 7098 s, 896 MiB |
+| `small_arrays.pdf` | object stream of 60 MiB: one array of [0] arrays | 896 | untouched (0.27 s, 223 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 896 MiB |
+| `nested_streams.pdf` | 8,000 streams, each holding the next one whole in its bytes | 684,152 | untouched (0.01 s, 8 MiB) | packed-exact (0.88 s, 60 MiB) | 252 s, 896 MiB |
+| `xrefstm_shared.pdf` | 1,000 cross-reference sections naming the white space before one stream that decodes to 26 MiB | 69,653 | untouched (0.42 s, 55 MiB) | packed-exact (0.08 s, 18 MiB) | 53 s, 896 MiB |
+| `unlinked_saves.pdf` | 62 saves nothing links, each with 15 cross-reference streams decoding to 26 MiB | 326,125 | untouched (0.42 s, 56 MiB) | packed-exact (0.98 s, 48 MiB) | 136 s, 896 MiB |
+| `shared_colour_space.pdf` | 3,000 images over one colour space of 300,000 names | 2,928,177 | smaller (1.43 s, 72 MiB) | packed-exact (5.45 s, 176 MiB) | 979 s, 896 MiB |
+| `shared_fax_parms.pdf` | 2,000 fax streams with one dictionary of 200,000 parameters | 2,297,422 | smaller (0.67 s, 50 MiB) | packed-exact (4.62 s, 180 MiB) | 775 s, 896 MiB |
+
+The engine's own effort and thread count (no `--effort`, `--engine-effort` or `--threads`), with the bounds and address space of the pass above but 340 s per MiB of input in the time bound in place of 5: at the default effort the streams re-encoded may decode to 4,096 bytes per byte of the file (the rule `rewrite_full_decoded_factor`), each searched in full.
+
+Passed 64 of 64 runs.
+
+### Hostile PDFs at the default settings under an address-space limit
+
+64 runs over the files below, each through optimize and pack (pack's archive is then unpacked and compared). Verdicts: `untouched` or `smaller` (optimize), `packed-exact`, `clean-error`, or the failure.
+
+| File | What it is | Bytes | optimize | pack | Bound |
+| --- | --- | ---: | --- | --- | --- |
+| `nested_array.pdf` | array nested 100,000 deep | 200,344 | untouched (0.00 s, 3 MiB) | packed-exact (0.03 s, 16 MiB) | 95 s, 512 MiB |
+| `nested_dict.pdf` | dictionary nested 100,000 deep | 900,344 | untouched (0.00 s, 5 MiB) | packed-exact (0.08 s, 33 MiB) | 322 s, 512 MiB |
+| `wide_dict.pdf` | dictionary of 200,000 keys beside 100,000 small ones | 7,827,340 | smaller (3.79 s, 108 MiB) | packed-exact (10.44 s, 175 MiB) | 2568 s, 512 MiB |
+| `wide_trailer.pdf` | trailer of 200,000 keys | 1,730,432 | smaller (0.13 s, 57 MiB) | packed-exact (2.61 s, 54 MiB) | 591 s, 512 MiB |
+| `length_overflow.pdf` | /Length 9,999,999,999 on a 3-byte stream | 426 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `huge_image.pdf` | image 100,000 x 100,000 with 64 bytes of data | 570 | smaller (0.00 s, 4 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `flate_bomb.pdf` | Flate stream of 1019 KiB that decodes to 1024 MiB | 1,044,090 | smaller (0.03 s, 8 MiB) | packed-exact (0.24 s, 260 MiB) | 369 s, 512 MiB |
+| `flate_bomb_multi.pdf` | 8 Flate streams of 59 KiB each decoding to 60 MiB, 480 MiB in all | 491,193 | smaller (0.65 s, 78 MiB) | packed-exact (2.46 s, 83 MiB) | 189 s, 512 MiB |
+| `ascii85_bomb_multi.pdf` | 4 [/FlateDecode /ASCII85Decode] streams of 59 KiB each: 60 MiB of ASCII85 "z" that would decode to 240 MiB each | 245,479 | smaller (0.42 s, 64 MiB) | packed-exact (1.82 s, 77 MiB) | 110 s, 512 MiB |
+| `flate_bomb_nested.pdf` | two-stage Flate (564 B) decoding to 256 MiB | 1,017 | smaller (0.03 s, 5 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 512 MiB |
+| `flate_nested_multi.pdf` | 20 two-stage Flate streams decoding to 60 MiB each, each a little different | 12,680 | smaller (0.61 s, 5 MiB) | packed-exact (0.12 s, 16 MiB) | 34 s, 512 MiB |
+| `images_multi.pdf` | 16 RGB images of 60 MiB each behind Flate, no two alike | 984,277 | smaller (58.94 s, 79 MiB) | packed-exact (3.83 s, 94 MiB) | 349 s, 512 MiB |
+| `lzw_bomb.pdf` | LZW stream of 5409 B that keeps repeating one byte | 5,847 | smaller (0.17 s, 21 MiB) | packed-exact (0.03 s, 14 MiB) | 32 s, 512 MiB |
+| `runlength_bomb.pdf` | RunLength stream of 2 MiB expanding 128x | 2,097,603 | smaller (0.08 s, 22 MiB) | packed-exact (0.16 s, 77 MiB) | 710 s, 512 MiB |
+| `bad_utf16_name.pdf` | invalid UTF-16 strings and #-escaped names | 492 | smaller (0.00 s, 5 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `prev_loop.pdf` | /Prev pointing in a loop (classic tables) | 263 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `xref_stream_loop.pdf` | xref stream whose /Prev is itself and /XRefStm points back | 223 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_selfref.pdf` | xref stream saying an object lives inside object stream 2: itself | 165 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_loop.pdf` | object stream that contains itself and /Extends itself | 401 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `million_objects.pdf` | 1,000,000 tiny objects reachable from the catalog | 52,778,080 | smaller (17.83 s, 541 MiB) | packed-exact (59.31 s, 342 MiB) | 17143 s, 805 MiB |
+| `objstm_bomb_big.pdf` | 8 object streams decoding to 200 MiB each, past max_stream | 6,624 | untouched (0.04 s, 67 MiB) | packed-exact (0.07 s, 16 MiB) | 32 s, 512 MiB |
+| `objstm_bomb_held.pdf` | 12 object streams of 60 MiB, none ever read through (each lists an object nothing refers to), in a 6 MiB file | 6,299,125 | untouched (0.30 s, 272 MiB) | packed-exact (17.91 s, 192 MiB) | 2072 s, 512 MiB |
+| `objstm_bomb_many.pdf` | 160 object streams of 60 MiB, each read through: 9,600 MiB in all | 365,277 | untouched (0.29 s, 64 MiB) | packed-exact (0.36 s, 32 MiB) | 148 s, 512 MiB |
+| `objstm_alias.pdf` | 100 object stream entries at one offset, before an array of 8 MiB | 1,845 | untouched (0.17 s, 140 MiB) | packed-exact (0.02 s, 14 MiB) | 31 s, 512 MiB |
+| `objstm_alias_alternate.pdf` | 100 object stream entries taking turns between two offsets, half of them at an array of 8 MiB | 1,864 | untouched (0.17 s, 140 MiB) | packed-exact (0.02 s, 14 MiB) | 31 s, 512 MiB |
+| `objstm_nested.pdf` | 128,000 object streams, each holding the next one whole in its stored bytes | 21,796,918 | untouched (0.11 s, 56 MiB) | packed-exact (29.70 s, 246 MiB) | 7098 s, 512 MiB |
+| `small_arrays.pdf` | object stream of 60 MiB: one array of [0] arrays | 896 | untouched (0.26 s, 223 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `nested_streams.pdf` | 8,000 streams, each holding the next one whole in its bytes | 684,152 | untouched (0.01 s, 7 MiB) | packed-exact (0.60 s, 33 MiB) | 252 s, 512 MiB |
+| `xrefstm_shared.pdf` | 1,000 cross-reference sections naming the white space before one stream that decodes to 26 MiB | 69,653 | untouched (0.40 s, 56 MiB) | packed-exact (0.08 s, 15 MiB) | 53 s, 512 MiB |
+| `unlinked_saves.pdf` | 62 saves nothing links, each with 15 cross-reference streams decoding to 26 MiB | 326,125 | untouched (0.39 s, 56 MiB) | packed-exact (0.94 s, 46 MiB) | 136 s, 512 MiB |
+| `shared_colour_space.pdf` | 3,000 images over one colour space of 300,000 names | 2,928,177 | smaller (1.23 s, 56 MiB) | packed-exact (4.65 s, 95 MiB) | 979 s, 512 MiB |
+| `shared_fax_parms.pdf` | 2,000 fax streams with one dictionary of 200,000 parameters | 2,297,422 | smaller (0.65 s, 49 MiB) | packed-exact (3.82 s, 99 MiB) | 775 s, 512 MiB |
+
+The same runs, each under an address-space limit (`prlimit --as`) of its file's one-thread memory bound, pack's unpack too: the engine fits its threads to it, and may end with a clean error but never an abort (`oom-abort`), a crash or a panic. Every output is the same bytes as the pass above (`THREADS-DIFFER` otherwise), and an unpack may refuse (`unpack-refused`) only an archive with the bytes the pass above restored.
+
+Passed 64 of 64 runs.
 
 ### Mutation fuzzing
 
-Mutated corpus files (38 seeds under 1.5 MB whose clean pack peaks under 256 MiB; 1 to 8 random edits each: bit flips, byte changes, cuts, inserts, copied chunks, runs) through each entry point, one process at a time, with a hard 512 MiB address space and 60 s. A crash, an allocation failure, a hang, an uncaught panic or (unpack) a wrong file is a failure, and the input is saved under `failures/fuzz/` with the engine's stderr.
+Mutated corpus files (40 seeds under 1.5 MB whose clean pack peaks under 256 MiB; 1 to 8 random edits each: bit flips, byte changes, cuts, inserts, copied chunks, runs) through optimize and pack, and the archives of the first 12 through unpack, one process at a time, with a hard 512 MiB address space and 60 s. A crash, an allocation failure, a hang, a panic (uncaught, exit 101, or caught by the library's guard, exit 4: a bug either way) or (unpack) a wrong file is a failure, and the input is saved under `failures/fuzz/` with the engine's stderr.
 
 | Entry point | Seeds | Seconds | Iterations | Crashes | Allocation failures | Hangs | Wrong files | Panics |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| optimize | 38 | 120 | 2623 | 0 | 0 | 0 | 0 | 0 |
-| pack | 38 | 120 | 766 | 0 | 0 | 0 | 0 | 0 |
-| unpack | 12 | 120 | 752 | 0 | 0 | 0 | 0 | 0 |
-
-Seeds left out because their clean pack at effort 0 does not fit the limit with room to spare (a hit on the limit would then be legitimate work, not the mutation's doing); each is a memory finding in itself:
-
-- `ocrmypdf/tests__resources__enormous.pdf` (0.31 MB): the clean pack ended as oom-abort (370 MiB resident at that point, 4.33 s CPU)
-- `ocrmypdf/tests__resources__multipage.pdf` (1.12 MB): the clean pack ended as oom-abort (271 MiB resident at that point, 0.97 s CPU)
+| optimize | 40 | 600 | 99917 | 0 | 0 | 0 | 0 | 0 |
+| pack | 40 | 600 | 5521 | 0 | 0 | 0 | 0 | 0 |
+| unpack | 12 | 600 | 8556 | 0 | 0 | 0 | 0 | 0 |
 
 ### Supply chain
 
 - `cargo audit`: 0 advisories.
-- Dependencies of the measured build (`--features existing`): 43; the engine's own code has none, these come with the optional existing libraries. Licences seen: (MIT OR Apache-2.0) AND Unicode-3.0, 0BSD OR MIT OR Apache-2.0, Apache-2.0, Apache-2.0 OR MIT, BSD-2-Clause, MIT, MIT OR Apache-2.0, MIT OR Zlib OR Apache-2.0, MIT/Apache-2.0, Unlicense OR MIT, Zlib, Zlib OR Apache-2.0 OR MIT.
+- Dependencies of the measured build (`--features existing`): 53; the engine's own code has none, these come with the optional existing libraries. Licences seen: (MIT OR Apache-2.0) AND Unicode-3.0, 0BSD OR MIT OR Apache-2.0, Apache-2.0, Apache-2.0 OR MIT, BSD-2-Clause, MIT, MIT OR Apache-2.0, MIT OR Zlib OR Apache-2.0, MIT/Apache-2.0, Unlicense OR MIT, Zlib, Zlib OR Apache-2.0 OR MIT.
 - Every dependency licence is on the allowed list.
-- `unsafe` in our own code: 2 blocks, each with a reason next to it.
-  - `src/flate/parse.rs:85` (reason given) `return unsafe { parse_avx2(data, a, b, m, c, alt, nice, sc, out) };`
-  - `src/flate/parse.rs:94` (reason given) `unsafe fn parse_avx2(data: &[u8], a: usize, b: usize, m: &Matches, c: &Costs, alt: bool, nice: usize, sc: &mut ParseScra`
+- Every dependency comes from crates.io (`bench/check_dep_sources.py`; `cargo deny` skips crates marked `publish = false`, so a path or git dependency could otherwise escape it).
+- `unsafe` in our own code: 3 blocks, each with a reason next to it.
+  - `src/bin/gpress.rs:202` (reason given) `unsafe extern "C" {`
+  - `src/bin/gpress.rs:208` (reason given) `unsafe {`
+  - `src/flate/parse.rs:175` (reason given) `return unsafe { parse_avx2(data, a, b, m, c, alt, nice, sc, out) };`
 
 ### The suite tests itself
 
-Planted failures (a wrong file returned with exit 0, a crash, a hang, a 600 MiB blow-up, an allocation failure, a GPL licence, an unsafe block without a reason) must each be caught, and a clean run must pass: all as expected.
+Planted failures (a wrong file returned with exit 0, a crash, a panic the library's guard caught, a hang, a 600 MiB blow-up, an allocation failure, a GPL licence, an unsafe block without a reason, and in the passes at the default settings other bytes under the limit, a refused unpack of an archive the first pass did not make or did not restore, other bytes for an archive it did not restore, and an optimize that exits 0 without an output) must each be caught, and clean runs must pass (a real pack and unpack; in the passes at the default settings, a fake engine that must see no effort or thread flag and the file's memory bound in the second pass only, and a refused unpack of the archive the first pass restored): all as expected.
 
 - wrong-file: caught (ok, WRONG-FILE)
 - crash: caught (ok, crash:SIGSEGV)
+- panic-caught: caught (ok, panic-caught)
 - hang: caught (ok, hang)
-- memory-over-bound: caught (ok, over-bound:mem 608MiB>512)
+- memory-over-bound: caught (ok, over-bound:mem 611MiB>512)
 - oom-abort: caught (ok, oom-abort)
 - licence-gpl: caught (ok)
 - licence-dual-ok: caught (ok)
 - unsafe-without-reason: caught (ok, 2 found)
+- default-settings-flags-and-limit: passed (ok, 6 calls, 0 flags, optimize:smaller pack:packed-exact)
+- default-settings-other-bytes: caught (ok, optimize:THREADS-DIFFER pack:THREADS-DIFFER)
+- default-settings-unpack-refused: passed (ok, optimize:smaller pack:unpack-refused)
+- default-settings-unpack-unproven: caught (ok, optimize:smaller pack:UNPACK-REFUSED-UNPROVEN)
+- default-settings-no-output: caught (ok, optimize:NO-OUTPUT pack:packed-exact)
+- default-settings-refused-not-restored: caught (ok, optimize:smaller pack:UNPACK-REFUSED-UNPROVEN)
+- default-settings-other-bytes-not-restored: caught (ok, optimize:smaller pack:THREADS-DIFFER)
 - clean-run-not-flagged: passed (ok, restored)
 
 ### C library
@@ -1337,22 +1494,27 @@ The same inputs through the C API: 0 failures.
 
 #### Damaged archives through gpress_expand
 
-1506 damaged versions of 20 packs (bit flips at 3 bits of 17 positions, cuts at every 1/16 of the length, trailing garbage, a garbage body, a future version and the older versions 0 and 2 with this body, a declared length of 16 GiB, over the format's maximum, and zero, the checksum flipped and zeroed). expand must error or restore the exact original.
+1609 damaged versions of 20 packs (bit flips at 3 bits of 17 positions, cuts at every 1/16 of the length, trailing garbage, a garbage body, a future version and the older versions 0 and 2 with this body, a declared length of 16 GiB, over the format's maximum, and zero, the checksum flipped and zeroed, a declared decoded total of zero, at the budget, over it and of 1 TiB, and a crafted archive whose one part claims the whole budget). expand must error or restore the exact original.
 
 | Result | Cases | Slowest refusal | Peak memory |
 | --- | ---: | ---: | ---: |
-| Passed (1476 refused, 30 restored exactly) | 1506 | 0.99 s (1.46 s wall) | 167 MiB |
+| Passed (1542 refused, 67 restored exactly) | 1609 | 0.97 s (0.97 s wall) | 86 MiB |
 | Failed (wrong file, crash, hang or over bound) | 0 | | |
 
 | Damage | Passed | Failed |
 | --- | ---: | ---: |
 | checksum_flipped | 20 | 0 |
 | checksum_zeroed | 20 | 0 |
+| crafted_claim_at_max | 20 | 0 |
 | cut | 300 | 0 |
 | declared_16gb | 20 | 0 |
+| declared_decoded_at_max | 20 | 0 |
+| declared_decoded_huge | 20 | 0 |
+| declared_decoded_over_max | 20 | 0 |
+| declared_decoded_zero | 20 | 0 |
 | declared_over_max | 20 | 0 |
 | declared_zero | 20 | 0 |
-| flip | 966 | 0 |
+| flip | 969 | 0 |
 | future_version | 20 | 0 |
 | garbage_body | 20 | 0 |
 | trailing_garbage | 20 | 0 |
@@ -1363,32 +1525,84 @@ The same inputs through the C API: 0 failures.
 
 #### Hostile PDFs through gpress_optimize and gpress_compress
 
-28 runs over the files below, each through optimize and pack (pack's archive is then unpacked and compared). Verdicts: `untouched` or `smaller` (optimize), `packed-exact`, `clean-error`, or the failure.
+64 runs over the files below, each through optimize and pack (pack's archive is then unpacked and compared). Verdicts: `untouched` or `smaller` (optimize), `packed-exact`, `clean-error`, or the failure.
 
 | File | What it is | Bytes | optimize | pack | Bound |
 | --- | --- | ---: | --- | --- | --- |
-| `nested_array.pdf` | array nested 100,000 deep | 200,344 | untouched (0.00 s, 4 MiB) | packed-exact (0.05 s, 17 MiB) | 31 s, 512 MiB |
-| `nested_dict.pdf` | dictionary nested 100,000 deep | 900,344 | untouched (0.00 s, 5 MiB) | packed-exact (0.13 s, 36 MiB) | 34 s, 512 MiB |
-| `length_overflow.pdf` | /Length 9,999,999,999 on a 3-byte stream | 426 | untouched (0.00 s, 3 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `huge_image.pdf` | image 100,000 x 100,000 with 64 bytes of data | 570 | smaller (0.01 s, 5 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 512 MiB |
-| `flate_bomb.pdf` | Flate stream of 1019 KiB that decodes to 1024 MiB | 1,044,090 | untouched (0.42 s, 70 MiB) | packed-exact (0.98 s, 260 MiB) | 35 s, 512 MiB |
-| `flate_bomb_nested.pdf` | two-stage Flate (564 B) decoding to 256 MiB | 1,017 | untouched (0.43 s, 67 MiB) | packed-exact (0.05 s, 16 MiB) | 30 s, 512 MiB |
-| `lzw_bomb.pdf` | LZW stream of 5409 B that keeps repeating one byte | 5,847 | smaller (0.40 s, 32 MiB) | packed-exact (0.05 s, 14 MiB) | 30 s, 512 MiB |
-| `runlength_bomb.pdf` | RunLength stream of 2 MiB expanding 128x | 2,097,603 | smaller (0.13 s, 29 MiB) | packed-exact (0.31 s, 91 MiB) | 40 s, 512 MiB |
-| `bad_utf16_name.pdf` | invalid UTF-16 strings and #-escaped names | 492 | smaller (0.01 s, 5 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `prev_loop.pdf` | /Prev pointing in a loop (classic tables) | 263 | untouched (0.00 s, 3 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 512 MiB |
-| `xref_stream_loop.pdf` | xref stream whose /Prev is itself and /XRefStm points back | 223 | untouched (0.00 s, 3 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 512 MiB |
-| `objstm_selfref.pdf` | xref stream saying an object lives inside object stream 2: itself | 165 | untouched (0.00 s, 3 MiB) | packed-exact (0.05 s, 14 MiB) | 30 s, 512 MiB |
-| `objstm_loop.pdf` | object stream that contains itself and /Extends itself | 401 | untouched (0.00 s, 3 MiB) | packed-exact (0.04 s, 14 MiB) | 30 s, 512 MiB |
-| `million_objects.pdf` | 1,000,000 tiny objects reachable from the catalog | 52,778,080 | smaller (26.89 s, 523 MiB) | packed-exact (119.83 s, 471 MiB) | 282 s, 805 MiB |
+| `nested_array.pdf` | array nested 100,000 deep | 200,344 | untouched (0.00 s, 3 MiB) | packed-exact (0.03 s, 16 MiB) | 31 s, 512 MiB |
+| `nested_dict.pdf` | dictionary nested 100,000 deep | 900,344 | untouched (0.00 s, 4 MiB) | packed-exact (0.08 s, 32 MiB) | 34 s, 512 MiB |
+| `wide_dict.pdf` | dictionary of 200,000 keys beside 100,000 small ones | 7,827,340 | smaller (0.87 s, 107 MiB) | packed-exact (10.12 s, 182 MiB) | 67 s, 512 MiB |
+| `wide_trailer.pdf` | trailer of 200,000 keys | 1,730,432 | smaller (0.12 s, 56 MiB) | packed-exact (2.67 s, 53 MiB) | 38 s, 512 MiB |
+| `length_overflow.pdf` | /Length 9,999,999,999 on a 3-byte stream | 426 | untouched (0.00 s, 2 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `huge_image.pdf` | image 100,000 x 100,000 with 64 bytes of data | 570 | smaller (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `flate_bomb.pdf` | Flate stream of 1019 KiB that decodes to 1024 MiB | 1,044,090 | smaller (0.01 s, 7 MiB) | packed-exact (0.24 s, 259 MiB) | 35 s, 512 MiB |
+| `flate_bomb_multi.pdf` | 8 Flate streams of 59 KiB each decoding to 60 MiB, 480 MiB in all | 491,193 | smaller (0.01 s, 5 MiB) | packed-exact (3.39 s, 86 MiB) | 32 s, 512 MiB |
+| `ascii85_bomb_multi.pdf` | 4 [/FlateDecode /ASCII85Decode] streams of 59 KiB each: 60 MiB of ASCII85 "z" that would decode to 240 MiB each | 245,479 | smaller (0.35 s, 63 MiB) | packed-exact (2.26 s, 80 MiB) | 31 s, 512 MiB |
+| `flate_bomb_nested.pdf` | two-stage Flate (564 B) decoding to 256 MiB | 1,017 | smaller (0.00 s, 3 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 512 MiB |
+| `flate_nested_multi.pdf` | 20 two-stage Flate streams decoding to 60 MiB each, each a little different | 12,680 | smaller (0.05 s, 3 MiB) | packed-exact (0.12 s, 16 MiB) | 30 s, 512 MiB |
+| `images_multi.pdf` | 16 RGB images of 60 MiB each behind Flate, no two alike | 984,277 | smaller (0.13 s, 7 MiB) | packed-exact (5.18 s, 98 MiB) | 35 s, 512 MiB |
+| `lzw_bomb.pdf` | LZW stream of 5409 B that keeps repeating one byte | 5,847 | smaller (0.08 s, 10 MiB) | packed-exact (0.03 s, 14 MiB) | 30 s, 512 MiB |
+| `runlength_bomb.pdf` | RunLength stream of 2 MiB expanding 128x | 2,097,603 | smaller (0.04 s, 11 MiB) | packed-exact (0.15 s, 76 MiB) | 40 s, 512 MiB |
+| `bad_utf16_name.pdf` | invalid UTF-16 strings and #-escaped names | 492 | smaller (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `prev_loop.pdf` | /Prev pointing in a loop (classic tables) | 263 | untouched (0.00 s, 2 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `xref_stream_loop.pdf` | xref stream whose /Prev is itself and /XRefStm points back | 223 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_selfref.pdf` | xref stream saying an object lives inside object stream 2: itself | 165 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 13 MiB) | 30 s, 512 MiB |
+| `objstm_loop.pdf` | object stream that contains itself and /Extends itself | 401 | untouched (0.00 s, 3 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `million_objects.pdf` | 1,000,000 tiny objects reachable from the catalog | 52,778,080 | smaller (3.60 s, 547 MiB) | packed-exact (57.93 s, 377 MiB) | 282 s, 805 MiB |
+| `objstm_bomb_big.pdf` | 8 object streams decoding to 200 MiB each, past max_stream | 6,624 | untouched (0.04 s, 67 MiB) | packed-exact (0.07 s, 16 MiB) | 30 s, 512 MiB |
+| `objstm_bomb_held.pdf` | 12 object streams of 60 MiB, none ever read through (each lists an object nothing refers to), in a 6 MiB file | 6,299,125 | untouched (0.31 s, 271 MiB) | packed-exact (1.06 s, 140 MiB) | 60 s, 512 MiB |
+| `objstm_bomb_many.pdf` | 160 object streams of 60 MiB, each read through: 9,600 MiB in all | 365,277 | untouched (0.31 s, 63 MiB) | packed-exact (0.39 s, 32 MiB) | 32 s, 512 MiB |
+| `objstm_alias.pdf` | 100 object stream entries at one offset, before an array of 8 MiB | 1,845 | untouched (0.17 s, 139 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_alias_alternate.pdf` | 100 object stream entries taking turns between two offsets, half of them at an array of 8 MiB | 1,864 | untouched (0.17 s, 139 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `objstm_nested.pdf` | 128,000 object streams, each holding the next one whole in its stored bytes | 21,796,918 | untouched (0.11 s, 60 MiB) | packed-exact (30.39 s, 269 MiB) | 134 s, 512 MiB |
+| `small_arrays.pdf` | object stream of 60 MiB: one array of [0] arrays | 896 | untouched (0.29 s, 222 MiB) | packed-exact (0.02 s, 14 MiB) | 30 s, 512 MiB |
+| `nested_streams.pdf` | 8,000 streams, each holding the next one whole in its bytes | 684,152 | untouched (0.01 s, 7 MiB) | packed-exact (0.60 s, 33 MiB) | 33 s, 512 MiB |
+| `xrefstm_shared.pdf` | 1,000 cross-reference sections naming the white space before one stream that decodes to 26 MiB | 69,653 | untouched (0.26 s, 55 MiB) | packed-exact (0.08 s, 14 MiB) | 30 s, 512 MiB |
+| `unlinked_saves.pdf` | 62 saves nothing links, each with 15 cross-reference streams decoding to 26 MiB | 326,125 | untouched (0.39 s, 55 MiB) | packed-exact (1.06 s, 46 MiB) | 32 s, 512 MiB |
+| `shared_colour_space.pdf` | 3,000 images over one colour space of 300,000 names | 2,928,177 | smaller (0.23 s, 57 MiB) | packed-exact (4.65 s, 94 MiB) | 44 s, 512 MiB |
+| `shared_fax_parms.pdf` | 2,000 fax streams with one dictionary of 200,000 parameters | 2,297,422 | smaller (0.19 s, 50 MiB) | packed-exact (3.93 s, 99 MiB) | 41 s, 512 MiB |
 
-Passed 28 of 28 runs.
+Passed 64 of 64 runs.
 
 ### Failures to fix
 
 None.
 
 ### Notes on the failures
+
+Run on build main-2cb3017 (2026-12-28, 4 CPUs), every section measured again: 0 failures. New since the October
+runs: the hostile PDFs at the default thread count and at the default settings, twice (the second to fourth hostile
+PDF tables), eighteen more hostile files, and five kinds of damaged archive (100 cases: a declared decoded total of
+zero, at the budget, over it and of 1 TiB, and a crafted archive whose one part claims the whole budget), fuzzing
+for 600 s per entry point (120 s then), a check that every dependency comes from crates.io, and eight more
+self-checks. Two of the new files are shaped like the gaps the default effort had. In `images_multi.pdf` (sixteen 60
+MiB images, no two alike), optimize at the default settings took 75.2 s of CPU, the most of any run, against a bound
+of 349 s; under its limit it ran on one thread, in 58.9 s and 79 MiB. In `flate_nested_multi.pdf` (twenty two-stage
+Flate streams of 60 MiB), the file's 12,680 bytes leave the full search no room for any of them, so optimize keeps
+them as they are in 0.6 s. Under the limits no run ended with an error or an abort, and every output was the same
+bytes as without them. The two corpus files left out of the fuzz seeds in October now pack clean under 256 MiB (236
+and 235 MiB), so the fuzzing of optimize and pack uses all 40 seeds (and of unpack, the archives of 12 of them). The
+supply chain section finds three `unsafe` blocks, each with its reason: two in `src/bin/gpress.rs` (glibc's
+`mallopt`, its declaration and its call) and one in `src/flate/parse.rs`. The paragraphs below are about the earlier
+runs.
+
+Since this run (the review fixes on main, format version 8): the decoded-bytes budget the spec asked for is
+in after all, on both sides. The reviewers showed that `pack`'s memory followed the sum of what a file's
+streams decode to (a 490 KB file with eight 60 MiB Flate streams took 1.5 GB) and that `expand`'s followed
+what a crafted archive claimed (1033 bytes per byte of the declared length, up to 2 GiB per part, for the
+whole run). Now `Options::max_decoded` (256 MiB by default; the suite runs every pack and unpack with
+`--max-decoded` at 64 MiB) bounds what the parts of one archive may claim in all: compress stores streams
+past it as they are, in file order, and declares the total in the header; expand refuses an archive declaring
+more before anything is decoded and holds every part to what the header declared. The planner keeps no
+decoded data any more (a stream is inflated again when its turn comes) and the residual history lives per
+segment, so the pack of a 154 KB file with three 50 MiB streams went from 549 MB to 368 MB and its restore
+from 382 MB to 283 MB with one thread, with the same coded bytes. New cases in this suite: the header's
+declared total over, at and below the budget, a crafted archive whose one part claims the whole budget
+(`claim-archive`, refused in 1.6 s of CPU and 206 MiB at 64 MiB), and `flate_bomb_multi.pdf` (eight 60 MiB
+streams: packed-exact in 7.8 s of CPU and 266 MiB). The tool now exits with the library's code, so a panic the
+guard caught (exit 4) counts as a bug in every section, like the C harness's. These numbers are from the
+sections run on the fixed build; the tables below are still those of the stored run until the suite is run
+again in full.
 
 Run on build integration-8892b9e (preflate-rs gone, format version 7, the licence gate in): the two failures
 below are closed, with no change to the engine's bounds. `flate_bomb.pdf` through pack now ends as

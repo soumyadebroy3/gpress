@@ -1,4 +1,4 @@
 entry	seeds	seconds	iterations	crashes	oom_aborts	hangs	wrong_files	panics
-optimize	38	120	2623	0	0	0	0	0
-pack	38	120	766	0	0	0	0	0
-unpack	12	120	752	0	0	0	0	0
+optimize	40	600	99917	0	0	0	0	0
+pack	40	600	5521	0	0	0	0	0
+unpack	12	600	8556	0	0	0	0	0
