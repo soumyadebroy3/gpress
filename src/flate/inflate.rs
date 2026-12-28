@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn without_a_sink_the_buffer_grows_to_the_limit_and_slack_at_most() {
         // 1 MiB of zeros in a few KiB of Deflate, decoded with a limit just past a doubling of the buffer's start and
-        // with one that holds it all: the doubling past the limit is cut to it (a bomb's took twice the limit).
+        // with one that holds it all: the doubling past the limit is cut to it and `SLACK` (a bomb's took twice the limit).
         let zeros = vec![0u8; 1 << 20];
         let raw = crate::flate::deflate(&zeros, &crate::flate::Options::quick());
         let start = raw.len() * 4 + SLACK;
