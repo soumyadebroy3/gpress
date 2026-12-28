@@ -198,13 +198,15 @@ elements, 4 bytes each and up to 2^27 a parse, its rows' starts and gaps, 16 byt
 they grow, its end codes and a copy of the bytes after its last row), the stream written again from its image to
 check it (up to twice the stream) and, with `existing`, what Lepton holds as it encodes a JPEG and checks it: its
 output and the JPEG it gives back (up to 128 MiB each, twice that while they grow), a progressive JPEG's scan being
-written (up to twice the scan), its model (about 1 MiB a row range) and its coefficients (128 bytes an 8 x 8 block
+written (up to twice the scan), its model (about 1 MiB a row range), its header's zlib state and buffers, its copies of
+the bytes after a JPEG's end and of its header (up to 128 MiB each) and its coefficients (128 bytes an 8 x 8 block
 of each component, by the JPEG's size: 488 MiB for a 1 MB JPEG of 16000 x 16000; twice that for a progressive JPEG,
-at most `archive_lepton_max_coefficient_bytes` in all, 512 MiB, past which the JPEG is left to our model), which are
-asked for without an abort, as are its restart table (up to 64 MiB) and what std reads whole for it (the bytes after a
-JPEG's end, up to 128 MiB, and in the check its header's fields): where one has no room the pack ends with code 11 and
-no output, never another archive; the plans past one copy of the file (a record a plan, the planner's list
-of the file's parts and the order it plans them in, up to 64 bytes a part, its index of objects, every fax stream's
+at most `archive_lepton_max_coefficient_bytes` in all, 512 MiB, past which the JPEG is left to our model), of which
+only the coefficients are asked for without an abort, as are its restart table (up to 64 MiB) and what std reads
+whole for it (the bytes after a JPEG's end, up to 128 MiB, and in the check its header's fields): where one has no
+room the pack ends with code 11 and no output, never another archive; the plans past one copy of the file (a record a
+plan, the planner's list of the file's parts and the order it plans them in, up to 64 bytes a part, its index of
+objects, every fax stream's
 parse and, one at a time, the stream written again from its image to count its work (up to twice the stream), and
 beside a decrypted stream's bytes the bytes after its zlib stream or Lepton's data, which keeps the room it grew in,
 up to twice its length, so up to three copies of the file); for an encrypted file, what opening it after the plan

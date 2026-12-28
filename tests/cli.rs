@@ -752,9 +752,10 @@ fn grey_jpeg_pdf(w: u16, progressive: bool) -> Vec<u8> {
 /// whose coefficients Lepton has no room for, in the plan or where the restore checks the archive, ends the pack with
 /// exit 11 and nothing written: before, the plan left such a JPEG to our model, another archive, and the restore check
 /// stored the file as it is. Unpack too ends with exit 11 where it had none (before, "damaged"). A JPEG whose
-/// coefficients take more than `archive_lepton_max_coefficient_bytes` goes to our model at any limit. A grey 16000 x 16000 baseline JPEG
-/// (coefficients of 512,000,000 bytes, 128 a block) and an 8000 x 8000 progressive one (256,000,000, twice 128 a
-/// block), at limits from below the coefficients to above what the pack takes.
+/// coefficients take more than `archive_lepton_max_coefficient_bytes` goes to our model at any limit. A grey
+/// 16000 x 16000 baseline JPEG (coefficients of 512,000,000 bytes, 128 a block) and an 8000 x 8000 progressive one
+/// (256,000,000, twice 128 a block), at limits from below the coefficients to above what the pack takes. (The unit
+/// test `lepton_without_room_ends_the_pack_and_the_unpack` takes every path, at 2 threads, behind Flate, encrypted.)
 #[cfg(all(target_os = "linux", feature = "existing"))]
 #[test]
 fn no_memory_for_lepton_is_an_error_never_another_archive() {
@@ -775,7 +776,10 @@ fn no_memory_for_lepton_is_an_error_never_another_archive() {
     let (mut checked, mut no_room) = (0, Vec::new());
     for (w, progressive, limits, below) in [
         (16000, false, vec![300_000, 500_000, 600_000], 500_000),
-        (8000, true, (240_000..=300_000).step_by(6000).collect(), 250_000),
+        // Megabytes away from the limits where Lepton's output, which it asks for with an abort, has no room
+        // (SECURITY.md; about 256,400 and 270,200 KiB in a release build on x86-64 Linux): no room in the plan, no room
+        // in the restore check, room.
+        (8000, true, vec![240_000, 263_000, 300_000], 250_000),
     ] {
         std::fs::write(dir.join("in.pdf"), grey_jpeg_pdf(w, progressive)).unwrap();
         let (code, said, reference) = run("unlimited", &[]);
@@ -815,6 +819,29 @@ fn no_memory_for_lepton_is_an_error_never_another_archive() {
     let (code, said, capped) = run("unlimited", &cap);
     assert!(code == Some(0) && said.contains("lepton=0"), "{said}");
     assert_eq!(run("300000", &cap).2, capped);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lepton's data for a JPEG over `archive_lepton_max_coefficient_bytes` restores: the cap is the encoder's alone, so
+/// archives made before it or with the rule raised expand. A grey 11648 x 11648 progressive JPEG takes 542,703,616
+/// bytes of coefficients, more than the default 512 MiB.
+#[cfg(all(target_os = "linux", feature = "existing"))]
+#[test]
+fn lepton_data_over_the_cap_restores() {
+    let (dir, _) = folder("lepton-cap");
+    let pdf = grey_jpeg_pdf(11648, true);
+    std::fs::write(dir.join("in.pdf"), &pdf).unwrap();
+    let gpress = |args: &[&str]| {
+        let r = Command::new(env!("CARGO_BIN_EXE_gpress")).current_dir(&dir).args(args).output().unwrap();
+        (r.status.code(), format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr)))
+    };
+    let (code, said) = gpress(&["pack", "in.pdf", "default.gpz"]);
+    assert!(code == Some(0) && said.contains("lepton=0"), "{said}");
+    let raised = "archive_lepton_max_coefficient_bytes=137438953472";
+    let (code, said) = gpress(&["pack", "in.pdf", "raised.gpz", "--rule", raised]);
+    assert!(code == Some(0) && said.contains("lepton=1"), "{said}");
+    let (code, said) = gpress(&["unpack", "raised.gpz", "back.pdf"]);
+    assert!(code == Some(0) && std::fs::read(dir.join("back.pdf")).unwrap() == pdf, "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

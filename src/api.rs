@@ -509,8 +509,8 @@ pub enum Error {
     /// makes of them (an image's samples, a predictor candidate), or the working sets and the output of its encoder;
     /// a lower `max_stream` or fewer threads need less. Compress and expand (the `existing` feature): Lepton had no
     /// room for its work on a JPEG (its coefficients above all), in the plan, in the check that the archive restores or
-    /// in the restore; fewer
-    /// threads need less, and the rule `archive_lepton_max_coefficient_bytes` caps what compress lets Lepton take.
+    /// in the restore; for compress, fewer threads need less, and the rule `archive_lepton_max_coefficient_bytes` caps
+    /// what it lets Lepton take (or `use_existing_libraries` off leaves every JPEG to our model).
     /// There is no output, never one that depends on the memory there was.
     OutOfMemory,
 }

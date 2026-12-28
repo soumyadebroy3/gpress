@@ -450,7 +450,7 @@ fn main() {
             // pack::expand); prints the bytes a restore would need on top.
             let (i, o) = (pos.get(1).unwrap_or_else(|| die("need IN")), pos.get(2).unwrap_or_else(|| die("need OUT")));
             let data = std::fs::read(i).unwrap_or_else(|e| die(&format!("{i}: {e}")));
-            let (x, extra) = gpress::pack::expand(&data).unwrap_or_else(|| die("out of memory: no room for a JPEG"));
+            let (x, extra) = gpress::pack::expand(&data).unwrap_or_else(|| fail(&gpress::Error::OutOfMemory));
             save(o, &x).unwrap_or_else(|e| die(&format!("{o}: {e}")));
             println!("{i}\t{}\t{}\t{extra}", data.len(), x.len());
         }
