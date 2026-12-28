@@ -236,6 +236,10 @@ pub struct PackStats {
     /// The deadline passed before the work was done: the encoder then stored the file as it is (see
     /// `PackOptions::deadline`); the decoder gave up (see `UnpackOptions::deadline`; `damaged` is set too).
     pub timed_out: bool,
+    /// Lepton (the `existing` feature) had no room for its work on a JPEG (`lepton_no_room`: its coefficients above all):
+    /// the encoder then made no archive (the bytes it gives are none), and `compress` gives `Error::OutOfMemory`, so
+    /// that the archive never depends on the memory there is; the decoder gave up (`damaged` is set too).
+    pub out_of_memory: bool,
     /// Encoder only: the decoded bytes the parts claim in all, what the header declares and what
     /// `UnpackOptions::max_decoded` must cover on restore (at most `PackOptions::max_decoded`).
     pub claimed: u64,
@@ -827,7 +831,7 @@ enum Plan {
 
 /// What to do with each part of the file. The streams are looked at in parallel (the biggest first); the
 /// plans keep the file's order.
-fn plan(d: &[u8], opt: &PackOptions) -> Vec<Plan> {
+fn plan(d: &[u8], opt: &PackOptions) -> Result<Vec<Plan>, NoRoom> {
     let t = clock::now();
     let segs = segments(d);
     let pool = par::Pool::new(if opt.threads == 0 { par::default_threads() } else { opt.threads });
@@ -838,25 +842,27 @@ fn plan(d: &[u8], opt: &PackOptions) -> Vec<Plan> {
     let mut order: Vec<usize> = (0..segs.len()).collect();
     order.sort_by_key(|&k| (std::cmp::Reverse(size(&segs[k])), k));
     let objects = ObjIndex::new();
-    let plans = par::map(Some(&pool), segs.len(), Some(&order), |k| match segs[k] {
-        Seg::Syntax(a, b) => Plan::Syntax(a, b),
-        // Out of time: the cheapest plan (the pass is given up anyway).
-        Seg::Stream(a, b) if opt.deadline.passed() => Plan::Raw(a, b),
-        Seg::Stream(a, b) => match stream_plan(&d[a..b], opt) {
-            Some(found) => found.plan(Source::File(a, b)),
-            None => {
-                // The syntax before a stream starts at the end of the stream before it.
-                let dict = match segs[k - 1] {
-                    Seg::Syntax(s, _) | Seg::Stream(s, _) => s,
-                };
-                fax(d, dict, a, b, &objects, &opt.rules).unwrap_or(Plan::Raw(a, b))
-            }
-        },
+    let plans = par::map(Some(&pool), segs.len(), Some(&order), |k| {
+        Ok(match segs[k] {
+            Seg::Syntax(a, b) => Plan::Syntax(a, b),
+            // Out of time: the cheapest plan (the pass is given up anyway).
+            Seg::Stream(a, b) if opt.deadline.passed() => Plan::Raw(a, b),
+            Seg::Stream(a, b) => match stream_plan(&d[a..b], opt)? {
+                Some(found) => found.plan(Source::File(a, b)),
+                None => {
+                    // The syntax before a stream starts at the end of the stream before it.
+                    let dict = match segs[k - 1] {
+                        Seg::Syntax(s, _) | Seg::Stream(s, _) => s,
+                    };
+                    fax(d, dict, a, b, &objects, &opt.rules).unwrap_or(Plan::Raw(a, b))
+                }
+            },
+        })
     });
     if std::env::var_os("PDFE_DEBUG").is_some() {
         eprintln!("pack: {} parts planned in {:?}", plans.len(), clock::since(t));
     }
-    plans
+    plans.into_iter().collect()
 }
 
 /// What `stream_plan` found for a stream's bytes, before it knows where they come from.
@@ -881,10 +887,10 @@ impl Found {
 /// is). Every way of storing a stream's bytes other than as they are goes through here, so a decrypted
 /// stream gets the same choices as a plain one. The decoded data is dropped here: the stream is inflated
 /// again when it is coded.
-fn stream_plan(raw: &[u8], opt: &PackOptions) -> Option<Found> {
+fn stream_plan(raw: &[u8], opt: &PackOptions) -> Result<Option<Found>, NoRoom> {
     let r = &opt.rules;
     if let Some((params, data, tail)) = rebuild_params(raw, opt) {
-        let lep = if opt.existing { nested_lepton(&data, raw.len(), r) } else { None };
+        let lep = if opt.existing { nested_lepton(&data, raw.len(), r)? } else { None };
         // What the coding decides from all of the data (see `Plan::Rebuilt`). `plainly` is left out for a JPEG
         // inside, which goes to Lepton, and a stream larger than the whole budget, which is stored as it is
         // (`within_budget`). The planner doesn't read the dictionary, so PNG rows, TIFF samples and Type 1 fonts
@@ -892,22 +898,22 @@ fn stream_plan(raw: &[u8], opt: &PackOptions) -> Option<Found> {
         let wanted = lep.is_none() && data.len() as u64 <= opt.max_decoded;
         let allowed = (opt.effort as u64) < r.plain_below();
         let (looks, plain) = (looks_like_content(&data, r), wanted && plainly(&data, allowed, r));
-        return Some(Found::Rebuilt { params, dlen: data.len(), tail, lep, looks, plain });
+        return Ok(Some(Found::Rebuilt { params, dlen: data.len(), tail, lep, looks, plain }));
     }
     if !opt.existing {
-        return None;
+        return Ok(None);
     }
-    lepton_bytes(raw, r).map(Found::Lepton)
+    Ok(lepton_bytes(raw, r)?.map(Found::Lepton))
 }
 
 /// The plans of a file with the encoder's choices in `opt`: `plan`, with the encrypted streams of a file the
 /// empty password opens decrypted when `opt.decrypt` (see `sealed`), the fax streams within their work
 /// budget, and the decoded parts within `opt.max_decoded`. Returns the plans and the decoded bytes they
-/// claim in all, which the header declares.
-fn plans(d: &[u8], opt: &PackOptions) -> (Vec<Plan>, u64) {
-    let p = plan(d, opt);
-    let p = if opt.decrypt { sealed::crypt_plans(d, p, opt) } else { p };
-    within_budget(fax_budget(p), opt.max_decoded)
+/// claim in all, which the header declares, or `NoRoom` when Lepton had no room for its work on a JPEG.
+fn plans(d: &[u8], opt: &PackOptions) -> Result<(Vec<Plan>, u64), NoRoom> {
+    let p = plan(d, opt)?;
+    let p = if opt.decrypt { sealed::crypt_plans(d, p, opt)? } else { p };
+    Ok(within_budget(fax_budget(p), opt.max_decoded))
 }
 
 /// What a plan's part claims beyond what it restores: the decoded bytes the decoder reserves and models
@@ -987,8 +993,9 @@ fn zlib_of_zeros(n: usize) -> Vec<u8> {
 /// For measuring only: the file with every stream we can rebuild replaced by its decoded bytes (Type 1 fonts
 /// opened) and the JPEGs Lepton takes left out, plus the size of what a restore needs on top (rebuild
 /// settings, Lepton data). A general compressor on the first, plus the second, is the fair "decompress
-/// first, then compress" baseline for the gpress archive: the same preparation, without our model.
-pub fn expand(d: &[u8]) -> (Vec<u8>, usize) {
+/// first, then compress" baseline for the gpress archive: the same preparation, without our model. None when
+/// Lepton had no room for its work on a JPEG.
+pub fn expand(d: &[u8]) -> Option<(Vec<u8>, usize)> {
     // Type 1 font programs are opened, as in a pack.
     fn put(out: &mut Vec<u8>, data: &[u8]) -> usize {
         let (x, extra) = type1::expanded(out, data);
@@ -997,7 +1004,7 @@ pub fn expand(d: &[u8]) -> (Vec<u8>, usize) {
     }
     let mut out = Vec::with_capacity(d.len() * 2);
     let mut extra = 0;
-    for p in plans(d, &PackOptions::default()).0 {
+    for p in plans(d, &PackOptions::default()).ok()?.0 {
         match p {
             Plan::Syntax(a, b) => out.extend_from_slice(&d[a..b]),
             Plan::Raw(a, b) => extra += put(&mut out, &d[a..b]),
@@ -1025,7 +1032,7 @@ pub fn expand(d: &[u8]) -> (Vec<u8>, usize) {
             }
         }
     }
-    (out, extra)
+    Some((out, extra))
 }
 
 #[cfg(feature = "existing")]
@@ -1042,56 +1049,87 @@ fn lepton_features() -> lepton_jpeg::EnabledFeatures {
     }
 }
 
+/// Lepton had no room for what it asks for without an abort (see `lepton_no_room`). The pack then ends with
+/// `PackStats::out_of_memory`, never with a different archive.
+#[derive(Debug)]
+struct NoRoom;
+
 /// Decoded Flate data that is a JPEG: Lepton, when its output is at least 10% smaller than the Flate bytes
 /// (the rule `lepton_min_saving`; a JPEG that Flate shrinks a lot is better left to our model).
-fn nested_lepton(data: &[u8], flate_len: usize, r: &ArchiveRules) -> Option<Vec<u8>> {
+fn nested_lepton(data: &[u8], flate_len: usize, r: &ArchiveRules) -> Result<Option<Vec<u8>>, NoRoom> {
     let keep = 100 - r.lepton_min_saving().min(100);
-    lepton_bytes(data, r).filter(|l| (l.len() as u64) * 100 < flate_len as u64 * keep)
+    Ok(lepton_bytes(data, r)?.filter(|l| (l.len() as u64) * 100 < flate_len as u64 * keep))
+}
+
+/// What Lepton gives: None when it fails or panics, Err when it had no room (`lepton_no_room`).
+#[cfg(feature = "existing")]
+fn lepton<T>(work: impl FnOnce() -> Result<T, lepton_jpeg::LeptonError>) -> Result<Option<T>, NoRoom> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(Ok(t)) => Ok(Some(t)),
+        Ok(Err(e)) if lepton_no_room(&e) => Err(NoRoom),
+        _ => Ok(None),
+    }
+}
+
+/// Whether Lepton failed for want of room: its coefficients or its restart table (`ExitCode::OutOfMemory`), or what
+/// std reads whole for it (a header field, the bytes after a JPEG's end), whose I/O error of kind `OutOfMemory` it
+/// keeps only as `ExitCode::OsError` and the error's text. Its readers and writers here are in memory, so no other
+/// I/O error has that text.
+#[cfg(feature = "existing")]
+fn lepton_no_room(e: &lepton_jpeg::LeptonError) -> bool {
+    use lepton_jpeg::ExitCode;
+    let oom = std::io::Error::from(std::io::ErrorKind::OutOfMemory).to_string();
+    e.exit_code() == ExitCode::OutOfMemory || (e.exit_code() == ExitCode::OsError && e.message().starts_with(&oom))
 }
 
 /// A JPEG by its bytes (start of image, then a marker) of at least 1024 bytes (the rule `lepton_min_bytes`)
-/// recompressed with Lepton; kept only if smaller (by the rule `lepton_min_gain`, 1 byte by default; never
-/// larger) and restored exactly.
+/// whose coefficients take at most `lepton_max_coefficient_bytes`, recompressed with Lepton; kept only if smaller
+/// (by the rule `lepton_min_gain`, 1 byte by default; never larger) and restored exactly.
 #[cfg(feature = "existing")]
-fn lepton_bytes(raw: &[u8], r: &ArchiveRules) -> Option<Vec<u8>> {
+fn lepton_bytes(raw: &[u8], r: &ArchiveRules) -> Result<Option<Vec<u8>>, NoRoom> {
     if (raw.len() as u64) < r.lepton_min_bytes() || !raw.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return None;
+        return Ok(None);
     }
-    let pool = lepton_jpeg::SingleThreadPool {};
+    // Only the encoder reads the partition count (the rule `lepton_partitions`); a decoder takes it from the data.
+    // The cap on the coefficients is the encoder's alone too, so that archives made before it restore.
+    let f = lepton_jpeg::EnabledFeatures {
+        max_partitions: r.lepton_partitions() as u32,
+        max_jpeg_coefficient_bytes: r.lepton_max_coefficient_bytes(),
+        ..lepton_features()
+    };
     let mut out = std::io::Cursor::new(Vec::new());
-    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // Only the encoder reads the partition count (the rule `lepton_partitions`); a decoder takes it from the
-        // data.
-        let f = lepton_jpeg::EnabledFeatures { max_partitions: r.lepton_partitions() as u32, ..lepton_features() };
-        lepton_jpeg::encode_lepton(&mut std::io::Cursor::new(raw), &mut out, &f, &pool).ok()
-    }));
-    done.ok()??;
-    let data = out.into_inner();
-    if data.len() as u64 + r.lepton_min_gain() > raw.len() as u64 || unlepton(&data)? != raw {
-        return None;
+    let pool = lepton_jpeg::SingleThreadPool {};
+    if lepton(|| lepton_jpeg::encode_lepton(&mut std::io::Cursor::new(raw), &mut out, &f, &pool))?.is_none() {
+        return Ok(None);
     }
-    Some(data)
+    let data = out.into_inner();
+    if data.len() as u64 + r.lepton_min_gain() > raw.len() as u64 || unlepton(&data)?.as_deref() != Some(raw) {
+        return Ok(None);
+    }
+    Ok(Some(data))
 }
 
 #[cfg(feature = "existing")]
-fn unlepton(data: &[u8]) -> Option<Vec<u8>> {
+fn unlepton(data: &[u8]) -> Result<Option<Vec<u8>>, NoRoom> {
     let pool = lepton_jpeg::SingleThreadPool {};
     let mut out = Vec::new();
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lepton_jpeg::decode_lepton(&mut std::io::Cursor::new(data), &mut out, &lepton_features(), &pool).ok()
-    }));
-    r.ok()??;
-    Some(out)
+    let done =
+        lepton(|| lepton_jpeg::decode_lepton(&mut std::io::Cursor::new(data), &mut out, &lepton_features(), &pool))?;
+    #[cfg(test)]
+    if done.is_some() && tests::no_room_for_lepton(out.len()) {
+        return Err(NoRoom);
+    }
+    Ok(done.map(|_| out))
 }
 
 #[cfg(not(feature = "existing"))]
-fn lepton_bytes(_raw: &[u8], _r: &ArchiveRules) -> Option<Vec<u8>> {
-    None
+fn lepton_bytes(_raw: &[u8], _r: &ArchiveRules) -> Result<Option<Vec<u8>>, NoRoom> {
+    Ok(None)
 }
 
 #[cfg(not(feature = "existing"))]
-fn unlepton(_data: &[u8]) -> Option<Vec<u8>> {
-    None
+fn unlepton(_data: &[u8]) -> Result<Option<Vec<u8>>, NoRoom> {
+    Ok(None)
 }
 
 /// The file restored so far. The decoder builds it: it is the result. The encoder only counts it: each part
@@ -1579,11 +1617,12 @@ fn run<'d, C: Coder>(
                         out.keep_all(j);
                         given = Cow::Borrowed(j);
                     }
-                    None => match io.m.history(at, n).and_then(unlepton) {
-                        Some(j) => {
+                    None => match io.m.history(at, n).map(unlepton) {
+                        Some(Ok(Some(j))) => {
                             out.keep_all(&j);
                         }
-                        None => {
+                        r => {
+                            stats.out_of_memory |= matches!(r, Some(Err(NoRoom)));
                             io.damaged = true;
                             break;
                         }
@@ -1733,9 +1772,10 @@ fn payload<C: Coder>(
         if src.is_some() || io.damaged {
             return Decoded::Bytes(Vec::new());
         }
-        return match io.m.history(at, n).and_then(unlepton) {
-            Some(j) if j.len() == dlen => Decoded::Bytes(j),
-            _ => {
+        return match io.m.history(at, n).map(unlepton) {
+            Some(Ok(Some(j))) if j.len() == dlen => Decoded::Bytes(j),
+            r => {
+                stats.out_of_memory |= matches!(r, Some(Err(NoRoom)));
                 io.damaged = true;
                 Decoded::Bytes(Vec::new())
             }
@@ -2013,7 +2053,8 @@ pub fn pack(input: &[u8]) -> (Vec<u8>, PackStats) {
     pack_with(input, &PackOptions::default())
 }
 
-/// `pack` with the encoder's choices set by `opt`; any file it makes restores with `unpack`.
+/// `pack` with the encoder's choices set by `opt`; any file it makes restores with `unpack` (it makes none where
+/// `PackStats::out_of_memory`).
 pub fn pack_with(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
     // A small file at the default thread count gets the calling thread alone (rule `one_thread_below`). Under an
     // address-space limit, only as many threads as fit in it (`thread_room`): the planning pool's, and from two the
@@ -2032,6 +2073,8 @@ pub fn pack_with(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
     // can't be compressed, so a pack well below their size can only win; otherwise (above 98% of it, the rule
     // `decrypt_recheck`) the pack without decryption is made too, and the smaller kept (both are restored and
     // checked; of two equally long, the one without decryption unless the rule `decrypt_tie` says the other).
+    // A pack without room for Lepton is empty (`PackStats::out_of_memory`), so it ends both: none follows it, and it
+    // is kept over the other.
     if stats.decrypted > 0 && out.len() as u64 * 100 > stats.decrypted_bytes as u64 * opt.rules.decrypt_recheck() {
         let (plain, plain_stats) = pack_pass(input, &PackOptions { decrypt: false, ..opt.clone() });
         if plain.len() < out.len() || (plain.len() == out.len() && opt.rules.decrypt_tie() == 0) {
@@ -2048,7 +2091,10 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
     let dbg = std::env::var_os("PDFE_DEBUG").is_some();
     let t = clock::now();
     let threads = if opt.threads == 0 { par::default_threads() } else { opt.threads };
-    let (plans, claimed) = plans(input, opt);
+    let Ok((plans, claimed)) = plans(input, opt) else {
+        stats.out_of_memory = true;
+        return (Vec::new(), stats);
+    };
     stats.claimed = claimed;
     let mut plans = Some(plans);
     // Version 9 while every shared rule is at its default; else version 10, with the changed ones in the
@@ -2076,7 +2122,7 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
                     &mut st,
                     claimed,
                 );
-                !st.damaged && restored.view() == input
+                (!st.damaged && restored.view() == input, st.out_of_memory)
             })?;
             let (copy, enc) = run(
                 pipe::TeeEncoder::new(tx),
@@ -2090,10 +2136,11 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
             debug_assert!(stats.timed_out || copy.len() == input.len());
             let mut out = head();
             out.extend_from_slice(&enc.finish());
-            Some((out, check.join().unwrap_or(false)))
+            // A panic in the check (a bug) is the caller's, as when the check follows the encoder.
+            Some((out, check.join().unwrap_or_else(|p| std::panic::resume_unwind(p))))
         })
     });
-    let (out, restored) = match alongside.flatten() {
+    let (out, (restored, no_room)) = match alongside.flatten() {
         Some(r) => r,
         None => {
             let (copy, enc) =
@@ -2103,12 +2150,17 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
             out.extend_from_slice(&enc.finish());
             // The check accepts exactly what this pack declares, whatever the caller's budget was.
             let check_opt = UnpackOptions { max_decoded: claimed, ..UnpackOptions::default() };
-            let restored = !stats.timed_out && matches!(restore(&out, &check_opt, false), Ok(back) if back == input);
-            (out, restored)
+            let back = if stats.timed_out { Err(UnpackError::TimedOut) } else { restore(&out, &check_opt, false) };
+            (out, (matches!(&back, Ok(b) if b == input), back == Err(UnpackError::OutOfMemory)))
         }
     };
     if dbg {
         eprintln!("pack: planned, coded and restored in {:?} ({threads} threads)", clock::since(t));
+    }
+    // No room for Lepton where the restore checks the archive: no archive (the caller is told why).
+    stats.out_of_memory = no_room;
+    if no_room {
+        return (Vec::new(), stats);
     }
     // Out of time: the file as it is, which restores exactly and costs nothing more.
     if stats.timed_out {
@@ -2151,6 +2203,8 @@ pub enum UnpackError {
     TimedOut,
     /// Parts made with the existing library (Lepton), which this build doesn't have.
     NeedsExisting,
+    /// Lepton had no room for its work on a JPEG in the archive (its coefficients above all).
+    OutOfMemory,
     /// Parts that need a part of the engine this build leaves out (fax or encryption), or damage that reads
     /// as such a part in its place: only a build with the part can tell the two apart.
     NeedsFeature(Feature),
@@ -2182,6 +2236,7 @@ impl std::fmt::Display for UnpackError {
             UnpackError::NeedsFeature(feature) => {
                 write!(f, "this gpress archive has parts this build can't restore: {}", feature.missing())
             }
+            UnpackError::OutOfMemory => write!(f, "out of memory: no room for Lepton's work on a JPEG in the archive"),
             UnpackError::Damaged(why) => write!(f, "damaged gpress archive ({why})"),
         }
     }
@@ -2250,6 +2305,9 @@ fn restore(a: &[u8], opt: &UnpackOptions, fallible: bool) -> Result<Vec<u8>, Unp
             }
             if let Some(f) = stats.needs {
                 return Err(NeedsFeature(f));
+            }
+            if stats.out_of_memory {
+                return Err(OutOfMemory);
             }
             if stats.damaged {
                 return Err(Damaged("a part doesn't restore"));
@@ -2446,6 +2504,25 @@ mod tests {
     pub(super) fn no_room(declared: usize, want: usize) -> bool {
         let (d, up_to) = *NO_ROOM.lock().unwrap_or_else(|e| e.into_inner());
         declared == d && want > up_to
+    }
+
+    /// As if Lepton had no room to give back a JPEG of `.0` bytes once `.1` more of its decodes are done (only one
+    /// test's JPEG, as for `NO_ROOM`). A JPEG's first decode is the plan's check of what Lepton made of it.
+    #[cfg(feature = "existing")]
+    static LEPTON_ROOM: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((usize::MAX, 0));
+
+    #[cfg(feature = "existing")]
+    pub(super) fn no_room_for_lepton(len: usize) -> bool {
+        let mut room = LEPTON_ROOM.lock().unwrap_or_else(|e| e.into_inner());
+        let (jpeg, left) = &mut *room;
+        if *jpeg != len {
+            return false;
+        }
+        if *left == 0 {
+            return true;
+        }
+        *left -= 1;
+        false
     }
 
     thread_local! {
@@ -2845,5 +2922,106 @@ mod tests {
             assert!(!st.fallback && !st.stored);
         }
         assert_eq!(unpack(&one).unwrap(), pdf);
+    }
+
+    /// Lepton without room is told from its other failures: its own requests (its coefficients, its restart table),
+    /// and std's for what it reads whole, as Lepton keeps that error. Its own refusals and other I/O errors are not.
+    #[cfg(feature = "existing")]
+    #[test]
+    fn lepton_without_room_is_no_room() {
+        use lepton_jpeg::{ExitCode, LeptonError};
+        let full = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
+        let io = |e: std::io::Error| LeptonError::from(e);
+        assert!(lepton_no_room(&LeptonError::new(ExitCode::OutOfMemory, "coefficients")));
+        assert!(lepton_no_room(&io(std::io::Error::from(full))));
+        assert!(!lepton_no_room(&LeptonError::new(ExitCode::UnsupportedJpeg, "coefficient buffers require more")));
+        assert!(!lepton_no_room(&io(std::io::Error::new(std::io::ErrorKind::InvalidInput, "too many partitions"))));
+        assert!(matches!(lepton::<()>(|| Err(io(std::io::Error::from(std::io::ErrorKind::OutOfMemory)))), Err(NoRoom)));
+        assert!(matches!(lepton::<()>(|| Err(LeptonError::new(ExitCode::OsError, "out"))), Ok(None)));
+    }
+
+    /// Lepton without room for a JPEG, as it is, behind Flate or encrypted: in the plan, or in the restore check (after
+    /// the encoder or beside it), the pack makes no archive, never one without Lepton; in an unpack it is an error,
+    /// not a damaged archive.
+    #[cfg(feature = "existing")]
+    #[test]
+    fn lepton_without_room_ends_the_pack_and_the_unpack() {
+        let jpeg: &[u8] = include_bytes!("../../tests/data/jpeg/base444.jpg");
+        let one = |dict: &str, data: &[u8]| {
+            let mut d = format!("%PDF-1.4\n1 0 obj\n<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+            d.extend_from_slice(data);
+            d.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Size 2 >>\n%%EOF\n");
+            d
+        };
+        let z = zlib_stream(jpeg, Params { level: 6, window_bits: 15, mem_level: 8, filtered: false });
+        let files = [
+            one("/Filter /DCTDecode", jpeg),
+            one("/Filter [/FlateDecode /DCTDecode]", &z),
+            #[cfg(feature = "encryption")]
+            encrypted("/Filter /DCTDecode", jpeg),
+        ];
+        let mut rules = ArchiveRules::default();
+        // Behind Flate, Lepton saves a JPEG this small less than the 10% the rule asks by default.
+        assert!(rules.set("lepton_min_saving", 0));
+        let room = |left| *LEPTON_ROOM.lock().unwrap() = (jpeg.len(), left);
+        for (k, file) in files.iter().enumerate() {
+            for threads in [1, 2] {
+                let opt = PackOptions { threads, rules: rules.clone(), ..PackOptions::default() };
+                room(usize::MAX);
+                let (archive, st) = pack_with(file, &opt);
+                assert!(st.leptons == 1 && !st.out_of_memory && !st.stored, "file {k}, {threads} threads: {st:?}");
+                // No room for the plan's own check (no JPEG went to Lepton), then for the restore check (one did).
+                for left in [0, 1] {
+                    room(left);
+                    let (none, st) = pack_with(file, &opt);
+                    assert!(none.is_empty() && st.out_of_memory && st.leptons == left, "file {k}, {left}: {st:?}");
+                }
+                room(0);
+                assert_eq!(unpack(&archive), Err(UnpackError::OutOfMemory), "file {k}");
+                room(usize::MAX);
+                assert!(unpack(&archive).unwrap() == *file, "file {k}");
+            }
+        }
+        *LEPTON_ROOM.lock().unwrap() = (usize::MAX, 0);
+    }
+
+    /// `data` as the one stream (object 3, its dictionary `dict`) of a document encrypted with 128-bit RC4 (/R 3) and
+    /// the empty user password.
+    #[cfg(all(feature = "existing", feature = "encryption"))]
+    fn encrypted(dict: &str, data: &[u8]) -> Vec<u8> {
+        use crate::pdf::crypt::{key_r4, object_key, rc4, user_value_r4, Method};
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let (o, id0) = ([0x11u8; 32], [0x42u8; 16]);
+        let key = key_r4(3, 16, &o, 0xFFFF_FFFC, &id0, true);
+        let mut u = user_value_r4(3, &key, &id0);
+        u.resize(32, 0);
+        let sealed = rc4(&object_key(&key, Method::Rc4, 3, 0), data);
+        let mut d = b"%PDF-1.4\n".to_vec();
+        let mut at = Vec::new();
+        let mut obj = |d: &mut Vec<u8>, body: &[u8]| {
+            at.push(d.len());
+            d.extend_from_slice(format!("{} 0 obj\n", at.len()).as_bytes());
+            d.extend_from_slice(body);
+            d.extend_from_slice(b"\nendobj\n");
+        };
+        obj(&mut d, b"<< /Type /Catalog /Pages 2 0 R >>");
+        obj(&mut d, b"<< /Type /Pages /Kids [] /Count 0 >>");
+        let mut s = format!("<< {dict} /Length {} >>\nstream\n", sealed.len()).into_bytes();
+        s.extend_from_slice(&sealed);
+        s.extend_from_slice(b"\nendstream");
+        obj(&mut d, &s);
+        let (o, u) = (hex(&o), hex(&u));
+        obj(&mut d, format!("<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <{o}> /U <{u}> >>").as_bytes());
+        let x = d.len();
+        d.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for a in &at {
+            d.extend_from_slice(format!("{a:010} 00000 n \n").as_bytes());
+        }
+        let id = hex(&id0);
+        d.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<{id}> <{id}>] >>\nstartxref\n{x}\n%%EOF\n")
+                .as_bytes(),
+        );
+        d
     }
 }

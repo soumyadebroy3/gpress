@@ -209,6 +209,11 @@ rules! {
     /// Lepton codes a large JPEG in up to this many pieces (fewer: a little smaller). Lowest 1, one piece;
     /// highest 8, the most the Lepton readers before this one take.
     lepton_partitions = 8, 1, 8;
+    /// Lepton is tried on a JPEG only when its coefficients take at most this many bytes: 128 for each 8 x 8 block
+    /// of each component, twice that for a progressive JPEG (512 MiB, Lepton's own limit, which gpress turns off
+    /// for reading). A larger JPEG goes to our model whatever the memory there is. Lowest 0: none; highest 2^37,
+    /// more than any JPEG takes.
+    lepton_max_coefficient_bytes = 1 << 29, 0, 1 << 37;
     /// A second pack without decryption is made when the pack is above this many percent of the encrypted
     /// bytes, and the smaller kept. 0: always; 100: only when the pack is larger than those bytes.
     decrypt_recheck = 98, 0, 100;

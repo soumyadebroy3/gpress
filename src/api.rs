@@ -506,9 +506,12 @@ pub enum Error {
     /// `encryption`.)
     NeedsFeature(Feature),
     /// Optimize: memory had no room for the work on one of the file's streams: its decoded bytes, a copy its job
-    /// makes of them (an image's samples, a predictor candidate), or the working sets and the output of its encoder.
-    /// There is no output, never one that depends on the memory there was. A lower `max_stream` or fewer threads
-    /// need less.
+    /// makes of them (an image's samples, a predictor candidate), or the working sets and the output of its encoder;
+    /// a lower `max_stream` or fewer threads need less. Compress and expand (the `existing` feature): Lepton had no
+    /// room for its work on a JPEG (its coefficients above all), in the plan, in the check that the archive restores or
+    /// in the restore; for compress, fewer threads need less, and the rule `archive_lepton_max_coefficient_bytes` caps
+    /// what it lets Lepton take (or `use_existing_libraries` off leaves every JPEG to our model).
+    /// There is no output, never one that depends on the memory there was.
     OutOfMemory,
 }
 
@@ -719,6 +722,9 @@ pub fn compress(input: &[u8], opt: &Options) -> Result<Compressed, Error> {
         if st.timed_out {
             return Err(Error::TimeBudget(opt.time_budget.unwrap_or_default()));
         }
+        if st.out_of_memory {
+            return Err(Error::OutOfMemory);
+        }
         Ok(Compressed {
             data,
             stored: st.stored,
@@ -750,6 +756,7 @@ pub fn expand(archive: &[u8], opt: &Options) -> Result<Vec<u8>, Error> {
             pack::UnpackError::NeedsExisting => Error::NeedsExistingLibrary,
             pack::UnpackError::NeedsFeature(f) => Error::NeedsFeature(f),
             pack::UnpackError::TimedOut => Error::TimeBudget(opt.time_budget.unwrap_or_default()),
+            pack::UnpackError::OutOfMemory => Error::OutOfMemory,
             other => Error::Damaged(other.to_string()),
         })
     })
