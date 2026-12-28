@@ -50,9 +50,10 @@ enum {
                                             feature is left out is skipped, and an encrypted file is left
                                             untouched, with the reason) */
   GPRESS_ERR_OUT_OF_MEMORY = 11          /* optimize: memory had no room for the work on one of the
-                                            file's streams; no output (never one that depends on the
-                                            memory there was). A lower max_stream or fewer threads need
-                                            less. */
+                                            file's streams; compress and expand with the existing
+                                            library: none for Lepton's coefficients of a JPEG. No output
+                                            (never one that depends on the memory there was). A lower
+                                            max_stream or fewer threads need less. */
 };
 
 /* Outcomes in gpress_result.outcome (optimize and compress). */

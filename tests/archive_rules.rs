@@ -139,7 +139,7 @@ fn every_rule_at_its_ends_restores_and_changes_the_archive() {
     if cfg!(feature = "existing") {
         want.push("plain_distances");
     } else {
-        want.extend(["lepton_min_bytes", "lepton_min_gain", "lepton_plain"]);
+        want.extend(["lepton_max_coefficient_bytes", "lepton_min_bytes", "lepton_min_gain", "lepton_plain"]);
     }
     want.sort_unstable();
     assert_eq!(unchanged, want);
@@ -259,6 +259,8 @@ fn each_packing_choice_can_change_the_archive() {
         let dict = "/Type /XObject /Subtype /Image /Width 75 /Height 4096 /ColorSpace /DeviceRGB /BitsPerComponent 8 \
             /Filter /DCTDecode";
         cases.push(("lepton_partitions", 1, one_stream(dict, &tall_jpeg(64))));
+        // The same JPEG with Lepton's coefficients capped at 0 bytes: our model.
+        cases.push(("lepton_max_coefficient_bytes", 0, one_stream(dict, &tall_jpeg(64))));
     }
     for (name, v, doc) in &cases {
         let base = pack_by(doc, &ArchiveRules::default(), 40, 1);

@@ -9,8 +9,8 @@ use super::*;
 pub(super) enum Sealed {}
 
 /// The plans unchanged: encrypted streams are stored as they are.
-pub(super) fn crypt_plans(_d: &[u8], plans: Vec<Plan>, _opt: &PackOptions) -> Vec<Plan> {
-    plans
+pub(super) fn crypt_plans(_d: &[u8], plans: Vec<Plan>, _opt: &PackOptions) -> Result<Vec<Plan>, NoRoom> {
+    Ok(plans)
 }
 
 pub(super) fn seal_payload(s: &Sealed, _key: &[u8], _plain: &[u8]) -> Option<Vec<u8>> {

@@ -727,6 +727,87 @@ fn pack_threads_that_do_not_fit_an_address_space_limit_do_not_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A grey JPEG of `w` x `w` pixels (a multiple of 64) of one value, baseline or progressive (a scan of the first
+/// coefficients, then one of the others), in a PDF: each Huffman table has one code of one bit, so every block is a
+/// difference of 0 and an end of block, two bits in all.
+#[cfg(all(target_os = "linux", feature = "existing"))]
+fn grey_jpeg_pdf(w: u16, progressive: bool) -> Vec<u8> {
+    let one_code = |class: u8| [&[0xFF, 0xC4, 0, 20, class, 1][..], &[0; 16]].concat();
+    let mut j = [&[0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0][..], &[1; 64]].concat();
+    let [hi, lo] = w.to_be_bytes();
+    j.extend_from_slice(&[0xFF, if progressive { 0xC2 } else { 0xC0 }, 0, 11, 8, hi, lo, hi, lo, 1, 1, 0x11, 0]);
+    j.extend_from_slice(&[one_code(0), one_code(0x10)].concat());
+    let blocks = (w as usize / 8).pow(2);
+    let scans: &[[u8; 2]] = if progressive { &[[0, 0], [1, 63]] } else { &[[0, 63]] };
+    for [first, last] in scans {
+        j.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, *first, *last, 0]);
+        j.extend_from_slice(&vec![0; blocks * 2 / scans.len() / 8]);
+    }
+    j.extend_from_slice(&[0xFF, 0xD9]);
+    let dict = format!(" /Type /XObject /Subtype /Image /Width {w} /Height {w} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode");
+    page_pdf(&[stream(&dict, &j)])
+}
+
+/// With the existing library the archive never depends on the memory there is. Under an address-space limit, a JPEG
+/// whose coefficients Lepton has no room for, in the plan or where the restore checks the archive, ends the pack with
+/// exit 11 and nothing written: before, the plan left such a JPEG to our model (149 bytes for the progressive one
+/// below against Lepton's 213) and the restore check stored the file as it is. A JPEG whose coefficients take more
+/// than `archive_lepton_max_coefficient_bytes` goes to our model at any limit. A grey 16000 x 16000 baseline JPEG
+/// (coefficients of 512,000,000 bytes, 128 a block) and an 8000 x 8000 progressive one (256,000,000, twice 128 a
+/// block), at limits from below the coefficients to above what the pack takes.
+#[cfg(all(target_os = "linux", feature = "existing"))]
+#[test]
+fn no_memory_for_lepton_is_an_error_never_another_archive() {
+    let (dir, _) = folder("lepton-room");
+    let run = |limit_kib: &str, rules: &[&str]| {
+        let _ = std::fs::remove_file(dir.join("out.gpz"));
+        let r = Command::new("bash")
+            .current_dir(&dir)
+            .env("PDFE_DEBUG", "1")
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", limit_kib, env!("CARGO_BIN_EXE_gpress")])
+            .args(["pack", "in.pdf", "out.gpz", "--threads", "1"])
+            .args(rules)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+        (r.status.code(), said, std::fs::read(dir.join("out.gpz")).ok())
+    };
+    let (mut checked, mut no_room) = (0, Vec::new());
+    for (w, progressive, limits, below) in [
+        (16000, false, vec![300_000, 500_000, 600_000], 500_000),
+        (8000, true, (240_000..=300_000).step_by(6000).collect(), 250_000),
+    ] {
+        std::fs::write(dir.join("in.pdf"), grey_jpeg_pdf(w, progressive)).unwrap();
+        let (code, said, reference) = run("unlimited", &[]);
+        assert!(code == Some(0) && said.contains("lepton=1"), "{w}: {said}");
+        for limit in limits {
+            let (code, said, out) = run(&limit.to_string(), &[]);
+            match code {
+                Some(0) => assert!(out == reference, "{w} at {limit} KiB: another archive"),
+                Some(11) => {
+                    assert!(out.is_none() && said.contains("out of memory"), "{w} at {limit} KiB: {said}");
+                    no_room.push((w, limit));
+                    checked += said.contains("coded and restored") as usize;
+                }
+                _ => panic!("{w} at {limit} KiB: {code:?} {said}"),
+            }
+        }
+        // Below the coefficients alone, no room.
+        assert!(no_room.iter().any(|&(x, k)| x == w && k <= below), "{w}: {no_room:?}");
+    }
+    // On glibc, at some limits the plan had room and the restore check had none.
+    if cfg!(all(target_env = "gnu", target_pointer_width = "64")) {
+        assert!(checked > 0, "{no_room:?}");
+    }
+    // The 16000 x 16000 JPEG with the cap a byte below its coefficients: our model, with or without room for them.
+    std::fs::write(dir.join("in.pdf"), grey_jpeg_pdf(16000, false)).unwrap();
+    let cap = ["--rule", "archive_lepton_max_coefficient_bytes=511999999"];
+    let (code, said, capped) = run("unlimited", &cap);
+    assert!(code == Some(0) && said.contains("lepton=0"), "{said}");
+    assert_eq!(run("300000", &cap).2, capped);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// IN and OUT of optimize, pack and unpack may have names that are not UTF-8. Every other command refuses such a name:
 /// as text it can be the name of another file.
 #[cfg(target_os = "linux")]

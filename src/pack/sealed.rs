@@ -25,18 +25,18 @@ pub(super) struct Sealed {
 
 /// For files the empty password opens: every raw stream that decrypts, and encrypts back to exactly its stored
 /// bytes, becomes its settings followed by a plan for its decrypted payload; the file key comes first. Other
-/// files keep their plans unchanged (so they encode exactly as before).
-pub(super) fn crypt_plans(d: &[u8], plans: Vec<Plan>, opt: &PackOptions) -> Vec<Plan> {
+/// files keep their plans unchanged (so they encode exactly as before). `NoRoom` as `plans` gives it.
+pub(super) fn crypt_plans(d: &[u8], plans: Vec<Plan>, opt: &PackOptions) -> Result<Vec<Plan>, NoRoom> {
     if find(d, b"/Encrypt", 0).is_none() {
-        return plans;
+        return Ok(plans);
     }
     let doc = match xref::open_with(d, xref::Limits::once(opt.max_stream).by(opt.deadline)) {
         Ok(doc) => doc,
-        Err(_) => return plans,
+        Err(_) => return Ok(plans),
     };
     let c = match &doc.crypt {
         Some(Ok(c)) => c,
-        _ => return plans,
+        _ => return Ok(plans),
     };
     let mut out = Vec::with_capacity(plans.len() + 8);
     let mut key_sent = false;
@@ -51,13 +51,13 @@ pub(super) fn crypt_plans(d: &[u8], plans: Vec<Plan>, opt: &PackOptions) -> Vec<
                     key_sent = true;
                 }
                 out.push(Plan::Crypt(s));
-                out.push(plan_bytes(plain, dict, a, &file_resolver(d, &objects), opt));
+                out.push(plan_bytes(plain, dict, a, &file_resolver(d, &objects), opt)?);
                 continue;
             }
         }
         out.push(p);
     }
-    out
+    Ok(out)
 }
 
 /// The stream payload `d[a..b]` decrypted, with the stream's dictionary, if it is encrypted and encrypting it
@@ -89,15 +89,21 @@ fn decrypt(c: &crypt::Crypt, d: &[u8], a: usize, b: usize) -> Option<(Sealed, Di
 /// a stream's bytes (`stream_plan`, then a fax part for CCITT data with the `fax` feature), or the bytes as
 /// they are.
 #[cfg_attr(not(feature = "fax"), allow(unused_variables))]
-fn plan_bytes(raw: Vec<u8>, dict: Dict, at: usize, resolve: &dyn Fn(&Obj) -> Option<Obj>, opt: &PackOptions) -> Plan {
-    if let Some(found) = stream_plan(&raw, opt) {
-        return found.plan(Source::Bytes(raw));
+fn plan_bytes(
+    raw: Vec<u8>,
+    dict: Dict,
+    at: usize,
+    resolve: &dyn Fn(&Obj) -> Option<Obj>,
+    opt: &PackOptions,
+) -> Result<Plan, NoRoom> {
+    if let Some(found) = stream_plan(&raw, opt)? {
+        return Ok(found.plan(Source::Bytes(raw)));
     }
     #[cfg(feature = "fax")]
     if let Some(parsed) = fax_parse(&raw, dict, resolve, &opt.rules) {
-        return Plan::Fax { parsed: Box::new(parsed), at, raw: None };
+        return Ok(Plan::Fax { parsed: Box::new(parsed), at, raw: None });
     }
-    Plan::Plain(raw)
+    Ok(Plan::Plain(raw))
 }
 
 /// `N G obj <<dictionary>> stream` just before a stream's payload, which starts at the end of `d`: the object
@@ -265,8 +271,8 @@ mod tests {
     fn an_encrypted_file_is_read_within_the_deadline() {
         let d = include_bytes!("../../tests/data/enc/r3_rc4_128.pdf");
         let decrypted = |deadline| {
-            let plans = plan(d, &PackOptions { decrypt: false, ..PackOptions::default() });
-            let plans = crypt_plans(d, plans, &PackOptions { deadline, ..PackOptions::default() });
+            let plans = plan(d, &PackOptions { decrypt: false, ..PackOptions::default() }).unwrap();
+            let plans = crypt_plans(d, plans, &PackOptions { deadline, ..PackOptions::default() }).unwrap();
             plans.iter().any(|p| matches!(p, Plan::CryptKey(_)))
         };
         assert!(decrypted(crate::clock::Deadline::NONE));
@@ -279,11 +285,11 @@ mod tests {
         let d = include_bytes!("../../tests/data/enc/r3_rc4_128.pdf");
         let at = |p: &Plan| if let Plan::Raw(a, b) = *p { Some((a, b)) } else { None };
         let raw: Vec<_> =
-            plan(d, &PackOptions { decrypt: false, ..PackOptions::default() }).iter().filter_map(at).collect();
+            plan(d, &PackOptions { decrypt: false, ..PackOptions::default() }).unwrap().iter().filter_map(at).collect();
         let left = |deadline| {
             let plans = raw.iter().cycle().take(5_000).map(|&(a, b)| Plan::Raw(a, b)).collect();
             let opt = PackOptions { deadline, ..PackOptions::default() };
-            crypt_plans(d, plans, &opt).iter().filter_map(at).count()
+            crypt_plans(d, plans, &opt).unwrap().iter().filter_map(at).count()
         };
         let t = std::time::Instant::now();
         let all = left(crate::clock::Deadline::NONE);
