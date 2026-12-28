@@ -508,7 +508,8 @@ pub enum Error {
     /// Optimize: memory had no room for the work on one of the file's streams: its decoded bytes, a copy its job
     /// makes of them (an image's samples, a predictor candidate), or the working sets and the output of its encoder;
     /// a lower `max_stream` or fewer threads need less. Compress and expand (the `existing` feature): Lepton had no
-    /// room for a JPEG's coefficients, in the plan, in the check that the archive restores or in the restore; fewer
+    /// room for its work on a JPEG (its coefficients above all), in the plan, in the check that the archive restores or
+    /// in the restore; fewer
     /// threads need less, and the rule `archive_lepton_max_coefficient_bytes` caps what compress lets Lepton take.
     /// There is no output, never one that depends on the memory there was.
     OutOfMemory,

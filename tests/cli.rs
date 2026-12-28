@@ -750,9 +750,9 @@ fn grey_jpeg_pdf(w: u16, progressive: bool) -> Vec<u8> {
 
 /// With the existing library the archive never depends on the memory there is. Under an address-space limit, a JPEG
 /// whose coefficients Lepton has no room for, in the plan or where the restore checks the archive, ends the pack with
-/// exit 11 and nothing written: before, the plan left such a JPEG to our model (149 bytes for the progressive one
-/// below against Lepton's 213) and the restore check stored the file as it is. A JPEG whose coefficients take more
-/// than `archive_lepton_max_coefficient_bytes` goes to our model at any limit. A grey 16000 x 16000 baseline JPEG
+/// exit 11 and nothing written: before, the plan left such a JPEG to our model, another archive, and the restore check
+/// stored the file as it is. Unpack too ends with exit 11 where it had none (before, "damaged"). A JPEG whose
+/// coefficients take more than `archive_lepton_max_coefficient_bytes` goes to our model at any limit. A grey 16000 x 16000 baseline JPEG
 /// (coefficients of 512,000,000 bytes, 128 a block) and an 8000 x 8000 progressive one (256,000,000, twice 128 a
 /// block), at limits from below the coefficients to above what the pack takes.
 #[cfg(all(target_os = "linux", feature = "existing"))]
@@ -794,6 +794,16 @@ fn no_memory_for_lepton_is_an_error_never_another_archive() {
         }
         // Below the coefficients alone, no room.
         assert!(no_room.iter().any(|&(x, k)| x == w && k <= below), "{w}: {no_room:?}");
+        if progressive {
+            std::fs::write(dir.join("ref.gpz"), reference.unwrap()).unwrap();
+            let r = Command::new("bash")
+                .current_dir(&dir)
+                .args(["-c", "ulimit -v $0 && exec \"$@\"", "240000", env!("CARGO_BIN_EXE_gpress")])
+                .args(["unpack", "ref.gpz", "back.pdf"])
+                .output()
+                .unwrap();
+            assert_eq!(r.status.code(), Some(11), "{}", String::from_utf8_lossy(&r.stderr));
+        }
     }
     // On glibc, at some limits the plan had room and the restore check had none.
     if cfg!(all(target_env = "gnu", target_pointer_width = "64")) {

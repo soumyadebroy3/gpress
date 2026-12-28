@@ -236,7 +236,7 @@ pub struct PackStats {
     /// The deadline passed before the work was done: the encoder then stored the file as it is (see
     /// `PackOptions::deadline`); the decoder gave up (see `UnpackOptions::deadline`; `damaged` is set too).
     pub timed_out: bool,
-    /// Lepton (the `existing` feature) had no room for a JPEG's coefficients, which it asks for without an abort:
+    /// Lepton (the `existing` feature) had no room for its work on a JPEG (`lepton_no_room`: its coefficients above all):
     /// the encoder then stored the file as it is, and `compress` gives `Error::OutOfMemory`, so that the archive
     /// never depends on the memory there is; the decoder gave up (`damaged` is set too).
     pub out_of_memory: bool,
@@ -909,7 +909,7 @@ fn stream_plan(raw: &[u8], opt: &PackOptions) -> Result<Option<Found>, NoRoom> {
 /// The plans of a file with the encoder's choices in `opt`: `plan`, with the encrypted streams of a file the
 /// empty password opens decrypted when `opt.decrypt` (see `sealed`), the fax streams within their work
 /// budget, and the decoded parts within `opt.max_decoded`. Returns the plans and the decoded bytes they
-/// claim in all, which the header declares, or `NoRoom` when Lepton had no room for a JPEG's coefficients.
+/// claim in all, which the header declares, or `NoRoom` when Lepton had no room for its work on a JPEG.
 fn plans(d: &[u8], opt: &PackOptions) -> Result<(Vec<Plan>, u64), NoRoom> {
     let p = plan(d, opt)?;
     let p = if opt.decrypt { sealed::crypt_plans(d, p, opt)? } else { p };
@@ -994,7 +994,7 @@ fn zlib_of_zeros(n: usize) -> Vec<u8> {
 /// opened) and the JPEGs Lepton takes left out, plus the size of what a restore needs on top (rebuild
 /// settings, Lepton data). A general compressor on the first, plus the second, is the fair "decompress
 /// first, then compress" baseline for the gpress archive: the same preparation, without our model. None when
-/// Lepton had no room for a JPEG's coefficients.
+/// Lepton had no room for its work on a JPEG.
 pub fn expand(d: &[u8]) -> Option<(Vec<u8>, usize)> {
     // Type 1 font programs are opened, as in a pack.
     fn put(out: &mut Vec<u8>, data: &[u8]) -> usize {
@@ -1049,8 +1049,8 @@ fn lepton_features() -> lepton_jpeg::EnabledFeatures {
     }
 }
 
-/// Lepton had no room for a JPEG's coefficients, which it asks for without an abort (`ExitCode::OutOfMemory`).
-/// The pack then ends with `PackStats::out_of_memory`, never with a different archive.
+/// Lepton had no room for what it asks for without an abort (see `lepton_no_room`). The pack then ends with
+/// `PackStats::out_of_memory`, never with a different archive.
 #[derive(Debug)]
 struct NoRoom;
 
@@ -1061,14 +1061,25 @@ fn nested_lepton(data: &[u8], flate_len: usize, r: &ArchiveRules) -> Result<Opti
     Ok(lepton_bytes(data, r)?.filter(|l| (l.len() as u64) * 100 < flate_len as u64 * keep))
 }
 
-/// What Lepton gives: None when it fails or panics, Err when it had no room for the coefficients.
+/// What Lepton gives: None when it fails or panics, Err when it had no room (`lepton_no_room`).
 #[cfg(feature = "existing")]
 fn lepton<T>(work: impl FnOnce() -> Result<T, lepton_jpeg::LeptonError>) -> Result<Option<T>, NoRoom> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
         Ok(Ok(t)) => Ok(Some(t)),
-        Ok(Err(e)) if e.exit_code() == lepton_jpeg::ExitCode::OutOfMemory => Err(NoRoom),
+        Ok(Err(e)) if lepton_no_room(&e) => Err(NoRoom),
         _ => Ok(None),
     }
+}
+
+/// Whether Lepton failed for want of room: its coefficients or its restart table (`ExitCode::OutOfMemory`), or what
+/// std reads whole for it (a header field, the bytes after a JPEG's end), whose I/O error of kind `OutOfMemory` it
+/// keeps only as `ExitCode::OsError` and the error's text. Its readers and writers here are in memory, so no other
+/// I/O error has that text.
+#[cfg(feature = "existing")]
+fn lepton_no_room(e: &lepton_jpeg::LeptonError) -> bool {
+    use lepton_jpeg::ExitCode;
+    let oom = std::io::Error::from(std::io::ErrorKind::OutOfMemory).to_string();
+    e.exit_code() == ExitCode::OutOfMemory || (e.exit_code() == ExitCode::OsError && e.message().starts_with(&oom))
 }
 
 /// A JPEG by its bytes (start of image, then a marker) of at least 1024 bytes (the rule `lepton_min_bytes`)
@@ -2057,7 +2068,7 @@ pub fn pack_with(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
     // can't be compressed, so a pack well below their size can only win; otherwise (above 98% of it, the rule
     // `decrypt_recheck`) the pack without decryption is made too, and the smaller kept (both are restored and
     // checked; of two equally long, the one without decryption unless the rule `decrypt_tie` says the other).
-    // No room for Lepton's coefficients in either pack ends both (`PackStats::out_of_memory`).
+    // No room for Lepton in either pack ends both (`PackStats::out_of_memory`).
     if !stats.out_of_memory
         && stats.decrypted > 0
         && out.len() as u64 * 100 > stats.decrypted_bytes as u64 * opt.rules.decrypt_recheck()
@@ -2126,7 +2137,8 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
             debug_assert!(stats.timed_out || copy.len() == input.len());
             let mut out = head();
             out.extend_from_slice(&enc.finish());
-            Some((out, check.join().unwrap_or((false, false))))
+            // A panic in the check (a bug) is the caller's, as when the check follows the encoder.
+            Some((out, check.join().unwrap_or_else(|p| std::panic::resume_unwind(p))))
         })
     });
     let (out, (restored, no_room)) = match alongside.flatten() {
@@ -2146,7 +2158,7 @@ fn pack_pass(input: &[u8], opt: &PackOptions) -> (Vec<u8>, PackStats) {
     if dbg {
         eprintln!("pack: planned, coded and restored in {:?} ({threads} threads)", clock::since(t));
     }
-    // Out of time, or no room for Lepton's coefficients where the restore checks the archive: the file as it is,
+    // Out of time, or no room for Lepton where the restore checks the archive: the file as it is,
     // which restores exactly and costs nothing more (the caller is told why).
     stats.out_of_memory = no_room;
     if stats.timed_out || no_room {
@@ -2189,7 +2201,7 @@ pub enum UnpackError {
     TimedOut,
     /// Parts made with the existing library (Lepton), which this build doesn't have.
     NeedsExisting,
-    /// Lepton had no room for the coefficients of a JPEG in the archive, which it asks for without an abort.
+    /// Lepton had no room for its work on a JPEG in the archive (its coefficients above all).
     OutOfMemory,
     /// Parts that need a part of the engine this build leaves out (fax or encryption), or damage that reads
     /// as such a part in its place: only a build with the part can tell the two apart.
@@ -2222,7 +2234,7 @@ impl std::fmt::Display for UnpackError {
             UnpackError::NeedsFeature(feature) => {
                 write!(f, "this gpress archive has parts this build can't restore: {}", feature.missing())
             }
-            UnpackError::OutOfMemory => write!(f, "out of memory: no room for the coefficients of a JPEG in the archive"),
+            UnpackError::OutOfMemory => write!(f, "out of memory: no room for Lepton's work on a JPEG in the archive"),
             UnpackError::Damaged(why) => write!(f, "damaged gpress archive ({why})"),
         }
     }
@@ -2889,5 +2901,21 @@ mod tests {
             assert!(!st.fallback && !st.stored);
         }
         assert_eq!(unpack(&one).unwrap(), pdf);
+    }
+
+    /// Lepton without room is told from its other failures: its own requests (its coefficients, its restart table),
+    /// and std's for what it reads whole, as Lepton keeps that error. Its own refusals and other I/O errors are not.
+    #[cfg(feature = "existing")]
+    #[test]
+    fn lepton_without_room_is_no_room() {
+        use lepton_jpeg::{ExitCode, LeptonError};
+        let full = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
+        let io = |e: std::io::Error| LeptonError::from(e);
+        assert!(lepton_no_room(&LeptonError::new(ExitCode::OutOfMemory, "coefficients")));
+        assert!(lepton_no_room(&io(std::io::Error::from(full))));
+        assert!(!lepton_no_room(&LeptonError::new(ExitCode::UnsupportedJpeg, "coefficient buffers require more")));
+        assert!(!lepton_no_room(&io(std::io::Error::new(std::io::ErrorKind::InvalidInput, "too many partitions"))));
+        assert!(matches!(lepton::<()>(|| Err(io(std::io::Error::from(std::io::ErrorKind::OutOfMemory)))), Err(NoRoom)));
+        assert!(matches!(lepton::<()>(|| Err(LeptonError::new(ExitCode::OsError, "out"))), Ok(None)));
     }
 }
