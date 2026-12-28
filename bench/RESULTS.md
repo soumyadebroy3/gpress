@@ -601,33 +601,53 @@ Versions: qpdf 12.4.2 (zlib 1.3, zopfli 1.0.3), mutool 1.28.6, cpdf 2.9.3 with j
 
 ## Speed and memory, December 2026
 
-The pull requests #89 to #107 (speed, size, memory and security), measured on 2026-12-26 with three builds of `main`:
+The pull requests #89 to #119 (speed, size, memory and security), measured on 2026-12-28 with three builds of `main`:
 a1eb506 (#83); 9d44586 (#88), their base, which adds #84 to #88 (#85 ranks effort 20's image predictors with the
-fast encoder); and 9826b40 (#100), which has all of them but #99, #102, #103, #104 and #107. Release builds with
-`--features existing`, on all 907 files: `gpress optimize IN OUT --effort E --threads 1`, one file at a time pinned
-to one core, the three builds back to back on each file. CPU is user plus system time summed over the files; a
-file's peak is its process's peak resident set. The script and its rows are not in this folder.
+fast encoder); and da0cfb9 (#119), which has all of them. Release builds with `--features existing`, on all 907
+files, one file at a time, the builds back to back on each file: `gpress optimize IN OUT --effort E --threads 1`
+pinned to one core, three rounds, and `gpress optimize IN OUT --effort E` at the default thread count (4 here), two
+rounds; a1eb506 ran in the first round of each only. CPU is user plus system time and wall time the elapsed time,
+each file's smallest over its rounds summed over the files; a file's peak is its process's peak resident set, from
+the first round. 9d44586 took a third more CPU time or more on this machine than on the one of 2026-12-26, so compare
+the builds here, not these seconds with earlier ones. The script and its rows are not in this folder.
 
-| | a1eb506 | 9d44586 | 9826b40 | 9d44586 to 9826b40 |
+| | a1eb506 | 9d44586 | da0cfb9 | 9d44586 to da0cfb9 |
 | --- | ---: | ---: | ---: | ---: |
 | Effort 0, output bytes | 107,823,817 | 107,823,817 | 107,738,942 | -84,875 |
 | Effort 20, output bytes | 106,568,239 | 106,568,898 | 106,418,088 | -150,810 |
 | Effort 40, output bytes | 106,256,124 | 106,256,124 | 105,750,031 | -506,093 |
 | Files left untouched, at each effort | 177 | 177 | 174 | -3 |
-| Effort 0, CPU s | 12.9 | 12.8 | 12.8 | 0% |
-| Effort 20, CPU s | 119.6 | 101.7 | 105.2 | +3.4% |
-| Effort 40, CPU s | 239.4 | 242.2 | 247.3 | +2.1% |
-| Effort 0, highest peak of a file, MiB | 53.8 | 53.6 | 43.6 | -19% |
-| Effort 20, highest peak of a file, MiB | 69.7 | 69.2 | 68.7 | -1% |
-| Effort 40, highest peak of a file, MiB | 85.9 | 80.9 | 75.6 | -7% |
-| Effort 40, sum of the files' peaks, MiB | 6,533 | 6,167 | 6,275 | +1.8% |
+| Effort 0, CPU s, one thread | | 17.9 | 17.7 | -1.4% |
+| Effort 20, CPU s, one thread | | 136.5 | 137.7 | +0.9% |
+| Effort 40, CPU s, one thread | | 321.8 | 319.6 | -0.7% |
+| Effort 0, wall s, 4 threads | | 10.7 | 10.5 | -1.3% |
+| Effort 20, wall s, 4 threads | | 62.3 | 59.6 | -4.3% |
+| Effort 40, wall s, 4 threads | | 143.8 | 139.8 | -2.8% |
+| Effort 0, highest peak of a file, one thread, MiB | 53.1 | 53.1 | 41.5 | -22% |
+| Effort 20, highest peak of a file, one thread, MiB | 69.1 | 69.0 | 58.4 | -15% |
+| Effort 40, highest peak of a file, one thread, MiB | 85.4 | 80.8 | 73.4 | -9% |
+| Effort 0, highest peak of a file, 4 threads, MiB | 90.3 | 92.6 | 69.8 | -25% |
+| Effort 20, highest peak of a file, 4 threads, MiB | 166.3 | 178.0 | 143.3 | -19% |
+| Effort 40, highest peak of a file, 4 threads, MiB | 226.8 | 212.7 | 175.2 | -18% |
+| Effort 40, sum of the files' peaks, one thread, MiB | 5,923 | 5,890 | 6,203 | +5.3% |
 
-Most of the CPU added is new work that saves bytes: at effort 40 pdfjs/issue14814.pdf takes 5.5 s more and comes out
-121 KB smaller, and pdfjs/bug1727053.pdf takes 0.4 s more for 21 KB less (#98 follows their filter entries given
-through references). GeoTopo.pdf took 2.5 to 2.8 s more for 274 to 279 bytes less, but timed again at effort 20 in 3
-interleaved rounds over every merge it took 27.6 s before and 27.7 s after (the fastest round), so that was noise: a
-run of 30 s moves by about 10% here. Without these three files, effort 20 takes 0.7 s less and effort 40 3.4 s less
-(#90, and at effort 40 #101).
+In the first round, where all three ran, a1eb506 took 19.4, 169.8 and 345.1 CPU seconds at efforts 0, 20 and 40 on one
+thread, and 9d44586 18.9, 144.7 and 339.0. A build's total moved by up to 14% from one round to another, and the
+change from 9d44586 to da0cfb9 by up to 6 points: at effort 20 da0cfb9 took 1.1% less than 9d44586 in the first round,
+4.9% more in the second and 0.2% more in the third, so a change smaller than that is noise. The largest increases are
+new work that saves bytes: pdfjs/issue14814.pdf takes 7.64 s at effort 40 where it took 0.06 and comes out 120,819
+bytes smaller, and 1.69 s at effort 20 for 118,808 bytes less; pdfjs/bug1727053.pdf takes 0.56 s at effort 40 for
+20,876 bytes less (#98 follows their filter entries given through references, so their streams are rewritten where
+they were kept). Without these two files and GeoTopo.pdf (by far the longest run, 37 to 46 s at effort 20 and 71 to 90
+s at 40, which moved by up to a quarter between rounds), one thread takes 4.1%, 0.6% and 2.3% less CPU time at efforts
+0, 20 and 40, and 4 threads 5.3%, 6.1% and 5.9% less wall time.
+
+The highest peaks fall, but a file's peak is 0.4 MiB higher at the median, so the sum of the files' peaks grows by
+4.9 to 6.7% at each effort. On three small files the step came from the command line's allocator settings of #103
+(about 0.9 MiB, none with `MALLOC_MMAP_THRESHOLD_` set), #111 (0.3 to 0.4 MiB) and #113 (0.1 MiB), and valgrind's
+massif gives the same peak of live heap on one of them (format-v9.pdf, effort 40) before #111 and after #113,
+991.1 KB: the heap is laid out differently, it holds no more. issue14814.pdf peaks 38.4 MiB higher at effort 40 and
+bug1727053.pdf 12.9 MiB, for the work above.
 
 The web module (feature set `web`) of a1eb506, of 9826b40 and of 99568f7 (#104: all of #89 to #107 but #103, which
 changes only the command line; SIMD since #99), each built by its own tree's `crates/gpress-wasm/js/build-wasm.mjs`
@@ -646,6 +666,19 @@ with each file in a fresh instance, the highest of the files and their sum (the 
 | Engine level 100, peak linear memory, highest / sum, MiB | 87.4 / 428.9 | 67.1 / 401.1 | 67.1 / 401.1 |
 
 The outputs of 9826b40 and 99568f7 are the same (SIMD changes no byte); the -34% is against 9826b40.
+
+Measured again on 2026-12-28 on the slower machine above, beside the web module of da0cfb9 (all of #89 to #119),
+built and run the same way: their outputs are the same and their times within 1%, so the gains above hold on
+da0cfb9.
+
+| | 99568f7 | da0cfb9 | Change |
+| --- | ---: | ---: | ---: |
+| Module bytes / gzip -9 | 888,358 / 351,933 | 919,368 / 363,040 | +3.5% / +3.2% |
+| Engine level 0, CPU s | 3.26 | 3.29 | +0.9% |
+| Engine level 20, CPU s | 18.48 | 18.36 | -0.7% |
+| Engine level 100 (effort 40), CPU s | 57.69 | 57.56 | -0.2% |
+| Engine level 0, peak linear memory, highest / sum, MiB | 40.06 / 218.9 | 40.06 / 218.9 | 0 / 0 |
+| Engine level 100, peak linear memory, highest / sum, MiB | 67.1 / 401.1 | 66.9 / 400.7 | -0.2% / -0.1% |
 
 ## Archive format version 9
 
@@ -796,7 +829,21 @@ PDFs it writes) does SHA-256 and SHA-512 with its own SIMD code, which is shorte
 module's saved bytes and 4,330 of the whole module's: with sha2 held to its plain code
 (`--cfg sha2_backend="soft"`) the SIMD modules are 356,660 and 486,990 bytes of gzip, the whole one 782 more than
 without the flag.
-The web module is now 647,643 bytes (65%) under its 1 MB target.
+Recorded again on 2026-12-28, on main at da0cfb9, with the same tools (rustc 1.101.0, wasm-opt 120). "Before" is the
+record of 2026-12-26 above, so the change is main's work since then.
+
+| Build | Feature set | Raw bytes | Gzip bytes | Before: raw, gzip | Gzip change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| WebAssembly module | web | 921,623 | 364,486 | 887,416, 352,357 | +3.4% |
+| WebAssembly module | default | 1,274,119 | 495,193 | 1,238,723, 482,660 | +2.6% |
+| Native tool `gpress` | web | 1,937,800 | 863,869 | 1,868,896, 832,957 | +3.7% |
+| Native tool `gpress` | default | 2,577,600 | 1,138,547 | 2,505,624, 1,107,420 | +2.8% |
+| C library, shared (`libgpress_c.so`) | web | 1,803,408 | 804,000 | 1,737,000, 776,043 | +3.6% |
+| C library, shared (`libgpress_c.so`) | default | 2,393,832 | 1,056,669 | 2,325,112, 1,026,683 | +2.9% |
+| C library, static (`libgpress_c.a`) | web | 11,026,268 | 2,426,093 | 10,889,756, 2,388,457 | +1.6% |
+| C library, static (`libgpress_c.a`) | default | 12,025,644 | 2,722,128 | 11,885,684, 2,684,136 | +1.4% |
+
+The web module is now 635,514 bytes (64%) under its 1 MB target.
 
 The budget: CI's WebAssembly job runs `python3 -I bench/sizes.py check`, which builds the web module as the
 package does and fails when its gzip size is more than 5% over the recorded one (369,974 bytes today) or over

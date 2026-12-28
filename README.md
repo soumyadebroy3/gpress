@@ -27,7 +27,7 @@
 <p align="center">
   <strong>Archives about 20% smaller than the best of xz, Brotli and Zstandard</strong><br>
   <strong>Normal PDFs: the smallest total of six tools on the 730 files gpress rewrites, second on all 907</strong><br>
-  <strong>Efforts 0 to 40 lossless &middot; 352 KB gzipped in the browser for normal PDFs, 483 KB with the archive</strong><br>
+  <strong>Efforts 0 to 40 lossless &middot; 364 KB gzipped in the browser for normal PDFs, 495 KB with the archive</strong><br>
   <sub>Archive: 907 public test PDFs, format 9, effort 100, built with Lepton. Normal PDF: the same 907 files, build 2d3bf64 at its default effort, one thread, against qpdf 12.4.2, mutool 1.28.6, cpdf 2.9.3, pdfsizeopt 2023-04-18 and Ghostscript 10.08.0, an output counting only when PDFium, Poppler and pdf.js draw it the same: 73.3% of the input against 77.7% for qpdf with zopfli on the 730 files (all but the 173 gpress declines and the 4 where it keeps a stream over 64 MiB as it is), 81.4% against 79.6% on all 907. Browser: the gzip sizes of the two WebAssembly modules, as recorded in bench/sizes.json on 2026-12-26. <a href="#benchmarks">Details</a>.</sub>
 </p>
 
@@ -355,8 +355,10 @@ gpress_result_free(&r);
 Every function is thread-safe and never reads outside the buffers it is given. It never aborts the process on
 bad input if the calling thread has enough stack (part of the work, which parses objects nested up to 256 deep
 by recursion, runs on that thread; a 128 KiB thread stack, musl's default, may be too small), and a bug that
-panics never reaches the host: the panic guard above applies. Like any Rust code it does abort if memory runs out, so set
-the size limits to what the host can afford. Every buffer it hands out is freed with `gpress_result_free` (or
+panics never reaches the host: the panic guard above applies. No room for most of the work on one of the file's
+streams is `GPRESS_ERR_OUT_OF_MEMORY` (code 11) and no output; the rest, which SECURITY.md's out-of-memory row lists,
+still aborts the process when memory runs out, so set the size limits to what the host can afford. Every buffer it
+hands out is freed with `gpress_result_free` (or
 `gpress_free` / `gpress_free_message`, each given the field's address), which are safe on null and on a result
 already freed: a free clears what it freed, so freeing the same result twice, or a part before the whole
 result, is harmless by construction. An empty output is a null pointer with length 0. The options struct has the same
