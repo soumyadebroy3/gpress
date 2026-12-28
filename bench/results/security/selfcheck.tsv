@@ -12,4 +12,5 @@ default-settings-flags-and-limit	passed	ok	6 calls, 0 flags, optimize:smaller pa
 default-settings-other-bytes	caught	ok	optimize:THREADS-DIFFER pack:THREADS-DIFFER
 default-settings-unpack-refused	passed	ok	optimize:smaller pack:unpack-refused
 default-settings-unpack-unproven	caught	ok	optimize:smaller pack:UNPACK-REFUSED-UNPROVEN
+default-settings-no-output	caught	ok	optimize:NO-OUTPUT pack:packed-exact
 clean-run-not-flagged	passed	ok	restored

@@ -96,7 +96,7 @@ DEFAULTS = {
         # At the default effort: the streams re-encoded decode to at most 4,096 bytes per byte of the file (the rule
         # rewrite_full_decoded_factor), and the full search ran at 12.2 MiB of them a second at the slowest measured
         # (sixteen 1-bit images: 875 MiB in 71.9 s of CPU at 4 threads; sixteen content streams of 60 MiB, 12.7 MiB a
-        # second; images_multi.pdf, 15.7): 4,096 / 12.2 s is 337 s per MiB of input.
+        # second; images_multi.pdf, 15.7): 4,096 / 12.17 is 337 s per MiB of input.
         'default_time_per_mib': 340.0,
         # Shaped like the two gaps the default effort had: images different enough that none is merged with another,
         # each a job of its own on every thread (memory with threads under a limit); streams of two Flate stages, each
@@ -1269,7 +1269,8 @@ def pdfs_default_effort(cfg, run, cases=None):
     tool, per_mib = Tool(cfg['engine'], cfg, default=True), cfg['pdf']['default_time_per_mib']
     say(f"pdfs: again at the default settings ({n} threads on {cores()} cores)")
     fails = pdfs(cfg, run, tool, tag=tags[0], threads=n, per_mib=per_mib, cases=cases)
-    first = {(r['file'], r['op']): r.get('sha256', '') for r in read_tsv(run.path(tags[0] + 'pdfs.tsv'))}
+    # Only what passed (an archive restored exactly): a refused unpack of the same bytes then passes.
+    first = {(r['file'], r['op']): r.get('sha256', '') for r in read_tsv(run.path(tags[0] + 'pdfs.tsv')) if r.get('result') == 'PASS'}
     say("pdfs: again at the default settings, each file under an address-space limit of its own memory bound")
     return fails + pdfs(cfg, run, tool, tag=tags[1], threads=n, same_as=first, per_mib=per_mib, fit=True, cases=cases)
 
@@ -1568,7 +1569,7 @@ def selfcheck(cfg, run):
     # notes every call's flags and whether its address-space limit is the file's memory bound, and copies its input
     # unless told otherwise. The passes must give no effort or thread flag and hold optimize, pack and pack's unpack to
     # that bound in the second pass only; other bytes there fail; a refused unpack there passes for the archive the
-    # first pass restored, and fails for one it did not make.
+    # first pass restored, and fails for one it did not make; an optimize there that exits 0 without an output fails.
     tiny = os.path.join(run.work, 'sc_tiny.pdf')
     with open(tiny, 'wb') as f:
         f.write(b"%PDF-1.4\n% the self-check's file\n")
@@ -1607,6 +1608,8 @@ def selfcheck(cfg, run):
     record('default-settings-unpack-refused', [r['verdict'] for r in got] != ['smaller', 'unpack-refused'], False, v)
     seen, got, v = default_passes('default-unproven', refuse + '\nif not limited and op == "pack": sys.exit(7)')
     record('default-settings-unpack-unproven', [r['verdict'] for r in got] == ['smaller', 'UNPACK-REFUSED-UNPROVEN'], True, v)
+    seen, got, v = default_passes('default-no-output', 'if limited and op == "optimize": print("x\\tSMALLER\\t0"); sys.exit(0)')
+    record('default-settings-no-output', [r['verdict'] for r in got] == ['NO-OUTPUT', 'packed-exact'], True, v)
     # A clean run of the real engine on a valid pack must not be flagged.
     seed = os.path.join(run.work, 'sc_seed.bin')
     with open(seed, 'wb') as f:
@@ -1805,9 +1808,11 @@ def report(cfg, run):
         good = all(r['ok'] == 'ok' for r in sc)
         L += ['### The suite tests itself', '',
               'Planted failures (a wrong file returned with exit 0, a crash, a hang, a 600 MiB blow-up, an allocation failure, a '
-              'GPL licence, an unsafe block without a reason, and in the passes at the default settings an effort or thread '
-              'flag, a limit not applied, other bytes under the limit and a refused unpack of an archive not proven) must each '
-              'be caught, and a clean run must pass: '
+              'GPL licence, an unsafe block without a reason, and in the passes at the default settings other bytes under the '
+              'limit, a refused unpack of an archive not proven and an optimize that exits 0 without an output) must each be '
+              'caught, and clean runs must pass (a real pack and unpack; in the passes at the default settings, a fake engine '
+              'that must see no effort or thread flag and the file\'s memory bound in the second pass only, and a refused '
+              'unpack of the archive the first pass restored): '
               + ('all as expected.' if good else '**A PLANT WAS MISSED.**'), '']
         L += [f"- {r['check']}: {r['outcome']} ({r['ok']}{', ' + r['detail'] if r.get('detail') else ''})" for r in sc]
         L.append('')
@@ -1864,7 +1869,9 @@ def archive_table(arch, cfg, title, op, level='###'):
          f"{len(arch)} damaged versions of {len(seeds)} packs (bit flips at {len(cfg['archive']['flip_bits'])} bits of "
          f"{5 + cfg['archive']['flips']} positions, cuts at every 1/{cfg['archive']['cuts']} of the length, trailing garbage, "
          f"a garbage body, a future version and the older versions 0 and 2 with this body, a declared length of 16 GiB, over "
-         f"the format's maximum, and zero, the checksum flipped and zeroed). {op} must error or restore the exact original.", '',
+         f"the format's maximum, and zero, the checksum flipped and zeroed, a declared decoded total of zero, at the budget, "
+         f"over it and of 1 TiB, and a crafted archive whose one part claims the whole budget). {op} must error or restore "
+         f"the exact original.", '',
          '| Result | Cases | Slowest refusal | Peak memory |', '| --- | ---: | ---: | ---: |',
          f"| Passed ({len(refusals)} refused, {len(restored)} restored exactly) | {npass} | {slow:.2f} s ({slow_wall:.2f} s wall) | {peak} MiB |",
          f"| Failed (wrong file, crash, hang or over bound) | {nfail} | | |", '',
