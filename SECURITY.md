@@ -262,8 +262,8 @@ needs more is compared afterwards, one at a time, which Peak(1) counts.
   in each other's bytes, a cross-reference stream read a thousand times, one object that thousands of streams
   refer to, sixteen different images of 60 MiB, twenty two-stage Flate streams of 60 MiB) at effort 0, at the
   default thread count and at the default settings, then at the default settings again under an address-space limit
-  of each file's memory bound, where an error passes, an abort fails and the bytes must be the same; mutation
-  fuzzing of the three operations under a hard 512 MiB address space, the licence and source of every
+  of each file's memory bound, where an error passes, an abort, a crash or a panic fails, and the bytes must be the
+  same; mutation fuzzing of the three operations under a hard 512 MiB address space, the licence and source of every
   dependency, every `unsafe` block, and the same inputs through the C library (`bench/gpress_harness.c`). Every
   pack and unpack runs with `max_decoded` at 64 MiB, the setting a service makes. Results: `bench/RESULTS.md`.
 - Fuzzing (`fuzz/`): the archive decoder, the Flate decoder and the PDF path run under libFuzzer with a

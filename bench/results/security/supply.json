@@ -16,7 +16,7 @@
   },
   {
    "name": "aes",
-   "version": "0.9.3",
+   "version": "0.9.4",
    "license": "MIT OR Apache-2.0",
    "via": [
     "(direct)"
@@ -194,7 +194,7 @@
   },
   {
    "name": "lepton_jpeg",
-   "version": "0.5.8",
+   "version": "0.5.9",
    "license": "Apache-2.0",
    "via": [
     "(direct)"
@@ -264,17 +264,8 @@
    ]
   },
   {
-   "name": "safe_arch",
-   "version": "0.9.3",
-   "license": "Zlib OR Apache-2.0 OR MIT",
-   "via": [
-    "lepton_jpeg",
-    "wide"
-   ]
-  },
-  {
    "name": "sha2",
-   "version": "0.11.0",
+   "version": "0.11.3",
    "license": "MIT OR Apache-2.0",
    "via": [
     "(direct)"
@@ -312,7 +303,7 @@
   },
   {
    "name": "thread-priority",
-   "version": "1.2.0",
+   "version": "3.1.1",
    "license": "MIT",
    "via": [
     "lepton_jpeg"
@@ -342,7 +333,7 @@
   },
   {
    "name": "wide",
-   "version": "0.8.3",
+   "version": "1.8.0",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "via": [
     "lepton_jpeg"
@@ -378,6 +369,121 @@
    ]
   },
   {
+   "name": "windows",
+   "version": "0.62.2",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority"
+   ]
+  },
+  {
+   "name": "windows-collections",
+   "version": "0.3.2",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows"
+   ]
+  },
+  {
+   "name": "windows-core",
+   "version": "0.62.2",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows"
+   ]
+  },
+  {
+   "name": "windows-future",
+   "version": "0.3.2",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows"
+   ]
+  },
+  {
+   "name": "windows-implement",
+   "version": "0.60.2",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows",
+    "windows-core"
+   ]
+  },
+  {
+   "name": "windows-interface",
+   "version": "0.59.3",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows",
+    "windows-core"
+   ]
+  },
+  {
+   "name": "windows-link",
+   "version": "0.2.1",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows",
+    "windows-core"
+   ]
+  },
+  {
+   "name": "windows-numerics",
+   "version": "0.3.1",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows"
+   ]
+  },
+  {
+   "name": "windows-result",
+   "version": "0.4.1",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows",
+    "windows-core"
+   ]
+  },
+  {
+   "name": "windows-strings",
+   "version": "0.5.1",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows",
+    "windows-core"
+   ]
+  },
+  {
+   "name": "windows-threading",
+   "version": "0.2.1",
+   "license": "MIT OR Apache-2.0",
+   "via": [
+    "lepton_jpeg",
+    "thread-priority",
+    "windows",
+    "windows-future"
+   ]
+  },
+  {
    "name": "zlib-rs",
    "version": "0.6.8",
    "license": "Zlib",
@@ -389,16 +495,25 @@
  ],
  "unsafe": [
   {
-   "file": "src/flate/parse.rs",
-   "line": 85,
-   "text": "return unsafe { parse_avx2(data, a, b, m, c, alt, nice, sc, out) };",
+   "file": "src/bin/gpress.rs",
+   "line": 202,
+   "text": "unsafe extern \"C\" {",
+   "comment": true
+  },
+  {
+   "file": "src/bin/gpress.rs",
+   "line": 208,
+   "text": "unsafe {",
    "comment": true
   },
   {
    "file": "src/flate/parse.rs",
-   "line": 94,
-   "text": "unsafe fn parse_avx2(data: &[u8], a: usize, b: usize, m: &Matches, c: &Costs, alt: bool, nice: usize, sc: &mut ParseScra",
+   "line": 175,
+   "text": "return unsafe { parse_avx2(data, a, b, m, c, alt, nice, sc, out) };",
    "comment": true
   }
- ]
+ ],
+ "sources": {
+  "not_from_crates_io": []
+ }
 }

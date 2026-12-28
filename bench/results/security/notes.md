@@ -1,13 +1,13 @@
-Since this run (build main-2cb3017, 2026-12-28, 4 CPUs): only the hostile PDFs were run again (`security.py pdfs`),
-in the four passes above, which gave 256 runs and 0 failures. The last two passes are new: the default settings,
-then the default settings again under an address-space limit of each file's memory bound. Two new files are shaped
-like the gaps the default effort had. In `images_multi.pdf` (sixteen different 60 MiB images), optimize at the
-default settings took 65.9 s of CPU against a bound of 330 s; under its limit it ran on one thread, in 59.1 s and
-79 MiB. In `flate_nested_multi.pdf` (twenty two-stage Flate streams of 60 MiB), the file's 12,680 bytes leave the
-full search no room for one of them, so optimize keeps them as they are in 0.6 s. The costliest run at the default
-settings was the pack of `million_objects.pdf`: 84.6 s of CPU and 558 MiB, against 16,137 s and 1,189 MiB. Under
-the limits no run ended with an error or an abort, and every output was the same bytes as without them. The damaged
-archives, fuzzing, supply chain, self-check and C library tables are still those of the October runs.
+Run on build main-2cb3017 (2026-12-28, 4 CPUs), every section measured again: 0 failures. New since the October
+runs: the hostile PDFs at the default settings, twice (the last two hostile PDF tables), and two files shaped like
+the gaps the default effort had. In `images_multi.pdf` (sixteen 60 MiB images, no two alike), optimize at the default
+settings took 75.2 s of CPU, the most of any run, against a bound of 349 s; under its limit it ran on one thread, in
+58.9 s and 79 MiB. In `flate_nested_multi.pdf` (twenty two-stage Flate streams of 60 MiB), the file's 12,680 bytes
+leave the full search no room for any of them, so optimize keeps them as they are in 0.6 s. Under the limits no run
+ended with an error or an abort, and every output was the same bytes as without them. The two corpus files left out
+of the fuzz seeds in October now pack clean under 256 MiB (236 and 235 MiB), so all 40 seeds are fuzzed. The supply
+chain section finds three `unsafe` blocks, each with its reason: two in `src/bin/gpress.rs` (glibc's `mallopt`, its
+declaration and its call) and one in `src/flate/parse.rs`. The paragraphs below are about the earlier runs.
 
 Since this run (the review fixes on main, format version 8): the decoded-bytes budget the spec asked for is
 in after all, on both sides. The reviewers showed that `pack`'s memory followed the sum of what a file's

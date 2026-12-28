@@ -391,7 +391,8 @@ def part_hostile(a):
                         'skipped': rows[0].get('detail') if rows and rows[0].get('status') == 'skipped' else None}
     cost = [[name] + c for name in ('pdfs', 'threads0-pdfs', 'default-pdfs', 'default-limit-pdfs') for c in costlier(read_tsv(os.path.join(runs['base'], name + '.tsv')), read_tsv(os.path.join(runs['head'], name + '.tsv')))]
     return {'part': 'hostile', 'errors': [f'security.py {m} on head ended with exit {rc}: see hostile.log' for m, side, rc in failed if side == 'head'],
-            'base_failed': [m for m, side, _ in failed if side == 'base'], 'base_rows': len(read_tsv(os.path.join(runs['base'], 'pdfs.tsv'))),
+            'base_failed': [m for m, side, _ in failed if side == 'base'],
+            'base_rows': min(len(read_tsv(os.path.join(runs['base'], n + '.tsv'))) for n in ('pdfs', 'threads0-pdfs', 'default-pdfs', 'default-limit-pdfs')),
             'tables': tables, 'costlier': cost, 'seconds': round(time.time() - t0)}
 
 
@@ -644,13 +645,15 @@ def selftest():
     ok = {'rows': 3, 'failures': [], 'skipped': None}
     hostile = {'part': 'hostile', 'errors': [], 'base_failed': [], 'base_rows': 0, 'costlier': [], 'seconds': 1,
                'tables': {'archives': ok, 'pdfs': dict(ok, failures=[['bomb.pdf', 'optimize', 'too-slow']]),
-                          'threads0-pdfs': {'rows': 1, 'failures': [], 'skipped': 'one core'}, 'default-pdfs': ok,
+                          'threads0-pdfs': {'rows': 1, 'failures': [], 'skipped': 'one core'},
+                          'default-pdfs': dict(ok, failures=[['wide.pdf', 'optimize', 'hang']]),
                           'default-limit-pdfs': dict(ok, failures=[['big.pdf', 'pack', 'oom-abort']]), 'selfcheck': ok}}
     text = render_hostile(hostile)
-    assert red(hostile) == ['1 x failing in the hostile suite (pdfs)', '1 x failing in the hostile suite (default-limit-pdfs)'], red(hostile)
-    for word in ('Needs a reviewer', 'bomb.pdf', 'too-slow', 'skipped: one core', 'Costs not compared', 'big.pdf', 'oom-abort'):
+    assert red(hostile) == ['1 x failing in the hostile suite (pdfs)', '1 x failing in the hostile suite (default-pdfs)',
+                            '1 x failing in the hostile suite (default-limit-pdfs)'], red(hostile)
+    for word in ('Needs a reviewer', 'bomb.pdf', 'too-slow', 'skipped: one core', 'Costs not compared', 'wide.pdf', 'big.pdf', 'oom-abort'):
         assert word in text, word
-    clean = dict(hostile, base_rows=3, tables=dict(hostile['tables'], pdfs=ok, **{'default-limit-pdfs': ok}))
+    clean = dict(hostile, base_rows=3, tables=dict(hostile['tables'], pdfs=ok, **{'default-pdfs': ok, 'default-limit-pdfs': ok}))
     assert 'Costs not compared' in render_hostile(dict(clean, tables=dict(clean['tables'], pdfs=dict(ok, rows=0)))), 'head wrote no table'
     assert not red(clean) and '**No finding.**' in render_hostile(clean) and 'No hostile PDF costs head' in render_hostile(clean)
     text = render_hostile(dict(clean, costlier=[['threads0-pdfs', 'f.pdf', 'optimize', '2 -> 2.6 s of CPU']]))
