@@ -200,9 +200,9 @@ check it (up to twice the stream) and, with `existing`, what Lepton holds as it 
 output and the JPEG it gives back (up to 128 MiB each, twice that while they grow), a progressive JPEG's scan being
 written (up to twice the scan), its model (about 1 MiB a row range) and its coefficients (128 bytes an 8 x 8 block
 of each component, by the JPEG's size: 488 MiB for a 1 MB JPEG of 16000 x 16000; twice that at once while a
-progressive JPEG is checked), which are asked for without an abort, so that where there is no room the JPEG is left
-to our model and the archive differs; the plans past one copy of the file (a record a plan, the planner's list of
-the file's parts and the order it plans them in, up to 64 bytes a part, its index of objects, every fax stream's
+progressive JPEG is checked), which alone are asked for without an abort, so that where there is no room the JPEG is
+left to our model and the archive differs; the plans past one copy of the file (a record a plan, the planner's list
+of the file's parts and the order it plans them in, up to 64 bytes a part, its index of objects, every fax stream's
 parse and, one at a time, the stream written again from its image to count its work (up to twice the stream), and
 beside a decrypted stream's bytes the bytes after its zlib stream or Lepton's data, which keeps the room it grew in,
 up to twice its length, so up to three copies of the file); for an encrypted file, what opening it after the plan
