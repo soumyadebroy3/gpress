@@ -217,7 +217,8 @@ fn fixed_decoders() -> &'static Pair {
     })
 }
 
-/// Inflates a raw Deflate stream. `limit` caps the output size (protection against decompression bombs).
+/// Inflates a raw Deflate stream. `limit` caps the output size, and with `SLACK` the buffer it grows in (protection
+/// against decompression bombs).
 pub fn inflate(input: &[u8], limit: usize) -> Result<Inflated, InflateError> {
     whole(input, Out::new(input.len().saturating_mul(4).min(1 << 26), limit, None))
 }
@@ -314,9 +315,11 @@ impl<'a> Out<'a> {
         let need = self.n + more + SLACK;
         if self.buf.len() < need {
             let cap = self.buf.capacity();
-            if self.sink.is_some() && cap < need {
-                // Twice the memory, as a Vec grows by itself, but no more than is ever needed.
-                self.buf.reserve_exact((2 * cap).clamp(need, MOST_HELD) - self.buf.len());
+            if cap < need {
+                // Twice the memory, as a Vec grows by itself, but no more than is ever needed: what a sink's pieces
+                // hold, else the limit and `SLACK` (a stream that decodes to more ends there, `TooLarge`).
+                let most = if self.sink.is_some() { MOST_HELD } else { self.limit.saturating_add(SLACK) };
+                self.buf.reserve_exact((2 * cap).min(most).max(need) - self.buf.len());
             }
             // As far as there is memory already, so that a short output does not take 32 KiB.
             self.buf.resize(self.buf.capacity().clamp(need, need + WINDOW), 0);
@@ -788,6 +791,20 @@ mod tests {
             assert!(inflate_to(&raw, usize::MAX, expected).unwrap().data == text);
         }
         assert_eq!(inflate_to(&raw, n - 1, n).map(|o| o.data.len()), Err(InflateError::TooLarge));
+    }
+
+    #[test]
+    fn without_a_sink_the_buffer_grows_to_the_limit_and_slack_at_most() {
+        // 1 MiB of zeros in a few KiB of Deflate, decoded with a limit just past a doubling of the buffer's start and
+        // with one that holds it all: the doubling past the limit is cut to it and `SLACK` (a bomb's took twice the limit).
+        let zeros = vec![0u8; 1 << 20];
+        let raw = crate::flate::deflate(&zeros, &crate::flate::Options::quick());
+        let start = raw.len() * 4 + SLACK;
+        for limit in [start << 6, zeros.len()] {
+            let mut out = Out::new(raw.len() * 4, limit, None);
+            assert_eq!(run(&raw, &mut out).is_ok(), limit >= zeros.len(), "{limit}");
+            assert!(out.buf.capacity() <= limit + SLACK, "{limit}: {}", out.buf.capacity());
+        }
     }
 
     #[test]

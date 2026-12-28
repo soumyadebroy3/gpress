@@ -130,7 +130,10 @@ pub struct Options {
     /// asked when need be ([`Optimized::fewer_threads`]): each counted for the rule `rewrite_thread_memory` and,
     /// on 64-bit Linux built for glibc, a heap of 64 MiB (no more helper threads are alive under it, but for the
     /// moment one ends, `SECURITY.md`), on top of three times the larger of that budget and `max_stream`, twice the
-    /// file, and what the process maps already.
+    /// file, and what the process maps already; so does [`compress`] ([`Compressed::fewer_threads`]), each counted
+    /// for the larger of `max_stream_archive` and a model with its history (its tables, the file and `max_decoded`)
+    /// and a heap, on top of four times the file and a decoded part (at most `max_stream_archive` and
+    /// `max_decoded`).
     pub threads: usize,
     /// Largest input accepted, in bytes. Inputs over this return [`Error::TooLarge`] at once.
     pub max_input: usize,
@@ -618,6 +621,9 @@ pub struct Compressed {
     /// The decoded bytes the archive's parts claim in all, as its header declares: what `max_decoded` must
     /// cover to expand it (at most this call's `max_decoded`).
     pub declared_decoded: u64,
+    /// The threads the work ran on when an address-space limit (`ulimit -v`, Linux) had room for fewer than
+    /// asked (see [`Options::threads`]); the archive is the same.
+    pub fewer_threads: Option<usize>,
 }
 
 fn guard<T>(what: &str, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
@@ -725,6 +731,7 @@ pub fn compress(input: &[u8], opt: &Options) -> Result<Compressed, Error> {
             streams_decrypted: st.decrypted,
             decoded_bytes: st.decoded_bytes,
             declared_decoded: st.claimed,
+            fewer_threads: st.fewer_threads,
         })
     })
 }
