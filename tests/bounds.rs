@@ -586,7 +586,9 @@ fn a_filter_object_given_through_a_reference_counts_for_the_gate() {
         smaller(&quick(&pdf, &Options::effort(100)), &pdf);
         let pdf = page(5, 5, parms);
         assert_eq!(untouched(&quick(&pdf, &Options::effort(100)), &pdf), "object numbers beyond /Size", "{parms}");
-        let pdf = page(120_000, 120_001, parms);
+        // 12,000: at or above a third of the length; each number up to it is a row the writer encodes before its
+        // check refuses the file, so a higher one adds only time (120,000 took up to 1.15 s on loaded CI runners).
+        let pdf = page(12_000, 12_001, parms);
         assert_eq!(untouched(&quick(&pdf, &Options::effort(100)), &pdf), "object numbers far apart", "{parms}");
     }
 }
